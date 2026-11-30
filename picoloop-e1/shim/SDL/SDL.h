@@ -112,6 +112,9 @@ static inline int SDL_ShowCursor(int toggle) { (void)toggle; return 0; }
 static inline int SDL_FillRect(SDL_Surface *s, SDL_Rect *r, Uint32 c) { (void)s; (void)r; (void)c; return 0; }
 static inline int SDL_Flip(SDL_Surface *s) { (void)s; return 0; }
 static inline Uint32 SDL_MapRGB(SDL_Surface *s, Uint8 r, Uint8 g, Uint8 b) { (void)s; (void)r; (void)g; (void)b; return 0; }
+static inline int SDL_LoadWAV(const char *file, SDL_AudioSpec *spec, Uint8 **audio_buf, Uint32 *audio_len) {
+    (void)file; (void)spec; (void)audio_buf; (void)audio_len; return -1;
+}
 static inline SDL_Surface *SDL_CreateRGBSurface(Uint32 flags, int w, int h, int depth, Uint32 rm, Uint32 gm, Uint32 bm, Uint32 am) {
     SDL_Surface *s = (SDL_Surface *)calloc(1, sizeof(SDL_Surface));
     if (!s) return NULL;
