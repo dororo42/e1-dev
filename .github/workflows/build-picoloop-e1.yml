@@ -51,7 +51,8 @@ jobs:
               DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
                 build-essential libasound2-dev ca-certificates
               make -f Makefile.e1_headless -j2
-              file picoloop_e1_headless
+              readelf -h picoloop_e1_headless | sed -n '1,12p'
+              ls -l picoloop_e1_headless
               sha256sum picoloop_e1_headless
             '
 
