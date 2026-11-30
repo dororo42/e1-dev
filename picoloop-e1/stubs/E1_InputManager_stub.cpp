@@ -1,6 +1,9 @@
 #include "InputManager.h"
+#include "Master.h"
 #include <stdlib.h>
 #include <string.h>
+
+static int e1_headless_confirm_sent = 0;
 
 InputManager::InputManager()
     : last_key(0), last_event(0), quit(0), escape(0) {
@@ -21,7 +24,15 @@ InputManager::~InputManager() {
 }
 
 void InputManager::init() {}
-int InputManager::handleKey() { return 0; }
+int InputManager::handleKey() {
+    if (!e1_headless_confirm_sent) {
+        e1_headless_confirm_sent = 1;
+        last_key = BUTTON_A;
+        last_event = KEYPRESSED;
+        return 1;
+    }
+    return 0;
+}
 int InputManager::shouldExit() { return quit; }
 int InputManager::updateState(int symbol, int state) {
     last_key = symbol;
