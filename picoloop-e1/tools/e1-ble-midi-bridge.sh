@@ -28,8 +28,7 @@ mkfifo "$CTRL"
 } >"$CTRL" &
 CMD=$!
 
-bluetoothctl <"$CTRL" 2>&1 | awk -v log="$LOG" -v want="$CHAR_SHORT" '
-    { print $0 >> log }
+bluetoothctl <"$CTRL" 2>&1 | tee "$LOG" | awk -v want="$CHAR_SHORT" '
     {
         line = $0
         if (index(line, "Value:") && index(line, want)) {
