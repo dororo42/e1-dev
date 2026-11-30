@@ -1,0 +1,72 @@
+name: build-picoloop-e1
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+        with:
+          path: e1-dev
+
+      - name: Checkout picoloop upstream
+        uses: actions/checkout@v4
+        with:
+          repository: yoyz/picoloop
+          ref: 2fc821ff42652bbdd5e6046b9dbbeb923e04a173
+          path: picoloop
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Apply E1 headless shims
+        run: |
+          set -eu
+          SRC="$GITHUB_WORKSPACE/e1-dev/picoloop-e1"
+          DST="$GITHUB_WORKSPACE/picoloop/picoloop"
+          mkdir -p "$DST/e1_shim/SDL"
+          cp "$SRC/shim/SDL/"*.h "$DST/e1_shim/SDL/"
+          cp "$SRC/stubs/"*.cpp "$DST/"
+          cp "$SRC/Makefile.e1_headless" "$DST/"
+          cd "$DST"
+          echo 'sha256sums before build:'
+          sha256sum e1_shim/SDL/*.h E1_SDL_GUI_stub.cpp E1_InputManager_stub.cpp Makefile.e1_headless
+
+      - name: Build in arm64 Ubuntu 16.04 container
+        run: |
+          set -eu
+          docker run --rm --platform linux/arm64 \
+            -v "$GITHUB_WORKSPACE:/work" -w /work/picoloop/picoloop \
+            arm64v8/ubuntu:16.04 bash -lc '
+              set -eu
+              sed -i "s|http://archive.ubuntu.com/ubuntu|http://old-releases.ubuntu.com/ubuntu|g" /etc/apt/sources.list
+              sed -i "s|http://security.ubuntu.com/ubuntu|http://old-releases.ubuntu.com/ubuntu|g" /etc/apt/sources.list
+              apt-get -o Acquire::Check-Valid-Until=false update
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                build-essential libasound2-dev ca-certificates
+              make -f Makefile.e1_headless -j2
+              file picoloop_e1_headless
+              sha256sum picoloop_e1_headless
+            '
+
+      - name: Package artifact
+        run: |
+          set -eu
+          mkdir -p artifact
+          cp "$GITHUB_WORKSPACE/picoloop/picoloop/picoloop_e1_headless" artifact/
+          cp "$GITHUB_WORKSPACE/e1-dev/picoloop-e1/README.md" artifact/
+          cd artifact
+          sha256sum picoloop_e1_headless > SHA256SUMS
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: picoloop-e1-headless
+          path: artifact/
+          if-no-files-found: error
