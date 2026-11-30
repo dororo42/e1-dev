@@ -43,8 +43,9 @@ case "$path" in
     /)
         status=$(sh "$BASE/status.sh" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
         body=$(cat <<EOF
-<!doctype html><meta charset="utf-8"><title>E1 Audio Node</title>
+<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="3;url=/?token=$TOKEN"><title>E1 Audio Node</title>
 <h1>E1 Audio Node</h1>
+<p>Auto-refresh: 3s</p>
 <p><a href="/api/control?action=start&token=$TOKEN">START</a> |
 <a href="/api/control?action=stop&token=$TOKEN">STOP</a> |
 <a href="/api/control?action=restart&token=$TOKEN">RESTART</a></p>

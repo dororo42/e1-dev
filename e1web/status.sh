@@ -34,6 +34,10 @@ PCM=$(sed -n 's/^state: //p' /proc/asound/card0/pcm0p/sub0/status 2>/dev/null | 
 [ -n "$PCM" ] || PCM=UNKNOWN
 TRIGGERS=$(line_count "$TRIG")
 MIDIHEX=$(line_count "$HEX")
+LAST_MIDI=$(tail -n 1 "$HEX" 2>/dev/null | tr -d '\r\n' || :)
+[ -n "$LAST_MIDI" ] || LAST_MIDI=none
+LAST_TRIGGER=$(tail -n 1 "$TRIG" 2>/dev/null | tr -d '\r\n' || :)
+[ -n "$LAST_TRIGGER" ] || LAST_TRIGGER=none
 UPTIME=$(cat /proc/uptime 2>/dev/null | cut -d. -f1 || printf '0')
 
 printf 'picoloop_pid=%s\n' "$PICOPID"
@@ -42,6 +46,8 @@ printf 'inetd_pid=%s\n' "$INETDPID"
 printf 'pcm_state=%s\n' "$PCM"
 printf 'midi_packets=%s\n' "$MIDIHEX"
 printf 'trigger_events=%s\n' "$TRIGGERS"
+printf 'last_midi=%s\n' "$LAST_MIDI"
+printf 'last_trigger=%s\n' "$LAST_TRIGGER"
 printf 'uptime_s=%s\n' "$UPTIME"
 printf 'addrs='
 ifconfig 2>/dev/null | sed -n 's/.*inet addr:\([^ ]*\).*/\1/p' | tr '\n' ' '
