@@ -13,10 +13,9 @@ if [ ! -p "$FIFO" ]; then
     mkfifo "$FIFO"
 fi
 
-bluetoothctl connect "$MAC" >/dev/null 2>&1 || true
-sleep 1
-
 {
+    printf 'connect %s\n' "$MAC"
+    sleep 3
     printf 'menu gatt\n'
     printf 'select-attribute %s\n' "$CHAR"
     printf 'notify on\n'
@@ -25,23 +24,16 @@ sleep 1
 BT=$!
 
 gdbus monitor --system --dest org.bluez 2>/dev/null | awk -v path="$CHAR" '
-    index($0, path) { inpath = 1 }
-    inpath && /array of bytes \[/ { inbytes = 1; hex = ""; next }
-    inbytes && /^[[:space:]]*\]/ {
-        if (hex != "") print hex
-        inbytes = 0
-        hex = ""
-        inpath = 0
-        next
-    }
-    inbytes {
+    index($0, path) && index($0, "Value") && index($0, "@ay [") {
         line = $0
-        if (line ~ /^[[:space:]]*[0-9a-fA-F][0-9a-fA-F]([[:space:]]+[0-9a-fA-F][0-9a-fA-F])*[[:space:]]*$/) {
-            gsub(/[^0-9a-fA-F]/, "", line)
-            hex = hex line
-        }
+        sub(/^.*@ay \[/, "", line)
+        sub(/\].*$/, "", line)
+        gsub(/0x/, "", line)
+        gsub(/[^0-9a-fA-F]/, "", line)
+        if (line != "") print line
     }
 ' | while IFS= read -r hex; do
+    printf '%s\n' "$hex" >>"$BASE/ble-midi-hex.log"
     printf '%s' "$hex" | xxd -r -p >>"$FIFO"
 done &
 PIPE=$!
