@@ -34,9 +34,11 @@ jobs:
           cp "$SRC/shim/SDL/"*.h "$DST/e1_shim/SDL/"
           cp "$SRC/stubs/"*.cpp "$DST/"
           cp "$SRC/Makefile.e1_headless" "$DST/"
+          python3 "$SRC/patch_e1_midi.py" "$DST/PatternPlayer.cpp"
           cd "$DST"
           echo 'sha256sums before build:'
           sha256sum e1_shim/SDL/*.h E1_SDL_GUI_stub.cpp E1_InputManager_stub.cpp Makefile.e1_headless
+          grep -n 'E1_HEADLESS_MIDI' PatternPlayer.cpp | head -10
 
       - name: Build in arm64 Ubuntu 16.04 container
         run: |
