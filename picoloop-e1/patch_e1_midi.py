@@ -20,6 +20,7 @@ static int e1_midi_fd_global = -1;
 static int e1_midi_status = 0;
 static int e1_midi_state = 0;
 static int e1_midi_note = 0;
+static FILE *e1_midi_log = NULL;
 
 static void e1_midi_trigger_note(int note, int velocity, bool note_on)
 {
@@ -30,6 +31,13 @@ static void e1_midi_trigger_note(int note, int velocity, bool note_on)
   int vel = velocity;
   if (vel < 1) vel = 96;
   if (vel > 127) vel = 127;
+
+  if (e1_midi_log == NULL) e1_midi_log = fopen("/tmp/e1-picoloop-triggers.log", "a");
+  if (e1_midi_log != NULL)
+    {
+      fprintf(e1_midi_log, "%d %d %d\n", note, vel, note_on ? 1 : 0);
+      fflush(e1_midi_log);
+    }
 
   std::lock_guard<std::mutex> guard(lock_audiocallback);
   Machine *m = M[0];
