@@ -2,6 +2,7 @@
 set -eu
 
 BASE=${1:-/mnt/sdcard/e1-linux/e1web}
+TOKEN=$(cat "$BASE/token" 2>/dev/null || :)
 
 reply() {
     code=$1
@@ -28,17 +29,27 @@ done
 
 [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
 
+authorized=0
+case "$query" in
+    token=$TOKEN|token=$TOKEN\&*|*\&token=$TOKEN|*\&token=$TOKEN\&*) authorized=1 ;;
+esac
+if [ "$authorized" -ne 1 ]; then
+    body='<!doctype html><meta charset="utf-8"><title>E1 token</title><h1>E1 Audio Node</h1><form method="get" action="/">Token: <input name="token"><input type="submit"></form>'
+    reply '200' 'text/html; charset=utf-8' "$body"
+    exit 0
+fi
+
 case "$path" in
     /)
         status=$(sh "$BASE/status.sh" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
         body=$(cat <<EOF
 <!doctype html><meta charset="utf-8"><title>E1 Audio Node</title>
 <h1>E1 Audio Node</h1>
-<p><a href="/api/control?action=start">START</a> |
-<a href="/api/control?action=stop">STOP</a> |
-<a href="/api/control?action=restart">RESTART</a></p>
+<p><a href="/api/control?action=start&token=$TOKEN">START</a> |
+<a href="/api/control?action=stop&token=$TOKEN">STOP</a> |
+<a href="/api/control?action=restart&token=$TOKEN">RESTART</a></p>
 <pre>$status</pre>
-<p><a href="/api/status">JSON status</a></p>
+<p><a href="/api/status?token=$TOKEN">JSON status</a></p>
 EOF
 )
         reply '200' 'text/html; charset=utf-8' "$body"
@@ -68,7 +79,7 @@ EOF
         esac
         case "$action" in
             start|stop|restart)
-                result=$(sh "$BASE/control.sh" "$action" 2>&1)
+                result=$(sh "$BASE/control.sh" "$action" 2>&1 | tr '\n' ' ')
                 body=$(printf '{"action":"%s","result":"%s"}' "$action" "$result")
                 reply '200' 'application/json; charset=utf-8' "$body"
                 ;;

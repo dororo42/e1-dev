@@ -8,9 +8,10 @@ HEX="$AUDIO/ble-midi-hex.log"
 
 pid_of() {
     f=$1
+    needle=$2
     if [ -f "$f" ]; then
         p=$(cat "$f" 2>/dev/null || :)
-        if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+        if [ -n "$p" ] && kill -0 "$p" 2>/dev/null && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q "$needle"; then
             printf '%s\n' "$p"
             return
         fi
@@ -26,9 +27,9 @@ line_count() {
     fi
 }
 
-PICOPID=$(pid_of "$BASE/picoloop.pid")
-BRIDGEPID=$(pid_of "$BASE/bridge.pid")
-INETDPID=$(pid_of "$BASE/inetd.pid")
+PICOPID=$(pid_of "$BASE/picoloop.pid" 'picoloop_e1_headless')
+BRIDGEPID=$(pid_of "$BASE/bridge.pid" 'e1-ble-midi-bridge.sh')
+INETDPID=$(pid_of "$BASE/inetd.pid" '/usr/sbin/inetd')
 PCM=$(sed -n 's/^state: //p' /proc/asound/card0/pcm0p/sub0/status 2>/dev/null | head -1 || :)
 [ -n "$PCM" ] || PCM=UNKNOWN
 TRIGGERS=$(line_count "$TRIG")
