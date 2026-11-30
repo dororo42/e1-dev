@@ -5,6 +5,18 @@ BASE=/mnt/sdcard/e1-linux/e1web
 AUDIO=/mnt/sdcard/e1-linux/picoloop
 FIFO=/tmp/e1-picoloop-midi.fifo
 
+pid_valid() {
+    f=$1
+    needle=$2
+    if [ -f "$f" ]; then
+        p=$(cat "$f" 2>/dev/null || :)
+        if [ -n "$p" ] && kill -0 "$p" 2>/dev/null && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q "$needle"; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
 kill_pidfile() {
     f=$1
     if [ -f "$f" ]; then
@@ -28,16 +40,26 @@ start_engine() {
         echo "missing picoloop binary" >&2
         return 1
     fi
-    (
-        cd "$AUDIO"
-        exec ./picoloop_e1_headless
-    ) >"$BASE/picoloop.log" 2>&1 &
-    printf '%s\n' "$!" > "$BASE/picoloop.pid"
+
+    if pid_valid "$BASE/picoloop.pid" 'picoloop_e1_headless'; then
+        printf 'picoloop already running\n'
+    else
+        (
+            cd "$AUDIO"
+            exec ./picoloop_e1_headless
+        ) >"$BASE/picoloop.log" 2>&1 &
+        printf '%s\n' "$!" > "$BASE/picoloop.pid"
+    fi
+
     sleep 2
-    (
-        exec "$AUDIO/tools/e1-ble-midi-bridge.sh"
-    ) >"$BASE/bridge.log" 2>&1 &
-    printf '%s\n' "$!" > "$BASE/bridge.pid"
+    if pid_valid "$BASE/bridge.pid" 'e1-ble-midi-bridge.sh'; then
+        printf 'bridge already running\n'
+    else
+        (
+            exec "$AUDIO/tools/e1-ble-midi-bridge.sh"
+        ) >"$BASE/bridge.log" 2>&1 &
+        printf '%s\n' "$!" > "$BASE/bridge.pid"
+    fi
     printf 'started\n'
 }
 
