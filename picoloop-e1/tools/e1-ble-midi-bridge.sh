@@ -49,7 +49,14 @@ bluetoothctl <"$CTRL" 2>&1 | tee "$LOG" | awk -v want="$CHAR_SHORT" '
     }
 ' | while IFS= read -r hex; do
     printf '%s\n' "$hex" >>"$HEXLOG"
-    printf '%s' "$hex" | xxd -r -p >>"$FIFO"
+    rest=$hex
+    while [ -n "$rest" ]; do
+        byte=${rest%${rest#??}}
+        rest=${rest#??}
+        dec=$((0x$byte))
+        oct=$(printf '%03o' "$dec")
+        printf "\\$oct" >>"$FIFO"
+    done
 done &
 PIPE=$!
 
