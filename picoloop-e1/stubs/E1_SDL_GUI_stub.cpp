@@ -16,11 +16,11 @@ void SDL_GUI::smallBoxNumber(int n, int x, int y, Uint32 c) { (void)n; (void)x; 
 void SDL_GUI::fullBox(int x, int y, int w, int h, Uint32 c) { (void)x; (void)y; (void)w; (void)h; (void)c; }
 void SDL_GUI::emptyBox(int x, int y, int w, int h, Uint32 c) { (void)x; (void)y; (void)w; (void)h; (void)c; }
 void SDL_GUI::drawBoxNumber(int n, Uint32 color) { (void)n; (void)color; }
-int  SDL_GUI::openBMPFont() { return 0; }
+int  SDL_GUI::openBMPFont() { return 1; }
 void SDL_GUI::guiBMPText(int x, int y, const char *txt) { (void)x; (void)y; (void)txt; }
 void SDL_GUI::drawBMPText(int x, int y, std::string txt) { (void)x; (void)y; (void)txt; }
 void SDL_GUI::drawBMPTextNumber(int n, char *txt) { (void)n; (void)txt; }
-int  SDL_GUI::openTTFFont() { return 0; }
+int  SDL_GUI::openTTFFont() { return 1; }
 int  SDL_GUI::guiTTFText(int x, int y, const char *txt) { (void)x; (void)y; (void)txt; return 0; }
 void SDL_GUI::drawTTFTextNumberFirstLine(int n, const char *txt) { (void)n; (void)txt; }
 void SDL_GUI::drawTTFTextNumberSecondLine(int n, const char *txt) { (void)n; (void)txt; }
