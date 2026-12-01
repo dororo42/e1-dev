@@ -81,6 +81,15 @@ static void e1_midi_trigger_note(int note, int velocity, bool note_on)
 
 static void e1_midi_consume_byte(unsigned char b)
 {
+  /* System real-time (0xF8-0xFF) may interleave anywhere: ignore.
+     0xF0 starts a sysex dump (the SMC-PAD sends F0 7F 7F 06 04 F7 device
+     inquiries) — swallow it until 0xF7; treating F0 as a status byte made
+     the parser fire bogus notes from the payload bytes. */
+  if (b >= 0xF8) return;
+  if (b == 0xF0) { e1_midi_state = 5; return; }
+  if (b == 0xF7) { if (e1_midi_state == 5) e1_midi_state = 0; return; }
+  if (e1_midi_state == 5) return;
+
   switch (e1_midi_state)
     {
     case 0:
@@ -90,15 +99,15 @@ static void e1_midi_consume_byte(unsigned char b)
       e1_midi_state = 2;
       break;
     case 2:
-      if (b & 0x80) { e1_midi_status = b; e1_midi_state = 3; }
+      if (b & 0x80) { if ((b & 0xf0) <= 0xE0) { e1_midi_status = b; e1_midi_state = 3; } else e1_midi_state = 0; }
       else if (e1_midi_status) { e1_midi_note = b; e1_midi_state = 4; }
       break;
     case 3:
-      if (b & 0x80) e1_midi_status = b;
+      if (b & 0x80) { if ((b & 0xf0) <= 0xE0) e1_midi_status = b; else e1_midi_state = 0; }
       else { e1_midi_note = b; e1_midi_state = 4; }
       break;
     case 4:
-      if (b & 0x80) { e1_midi_status = b; e1_midi_state = 3; }
+      if (b & 0x80) { if ((b & 0xf0) <= 0xE0) { e1_midi_status = b; e1_midi_state = 3; } else e1_midi_state = 0; }
       else
         {
           int st = e1_midi_status & 0xf0;
