@@ -26,9 +26,11 @@ if "AudioEngine::processBuffer" in src:
         FILE *e1_ef = fopen("/tmp/e1-engine.log", "a");
         if (e1_ef != NULL)
           {
-            fprintf(e1_ef, "calls=%lu out0=%d mid=%d last=%d\n",
-                    e1_ebcalls, buffer_out_right[0],
-                    buffer_out_right[len / 2], buffer_out_right[len - 1]);
+            int t1 = AM ? AM->tick() : -777;
+            int t2 = AM ? AM->tick() : -777;
+            fprintf(e1_ef, "calls=%lu len=%d out0=%d mid=%d last=%d tick1=%d tick2=%d\n",
+                    e1_ebcalls, len, buffer_out_right[0],
+                    buffer_out_right[len / 2], buffer_out_right[len - 1], t1, t2);
             fclose(e1_ef);
           }
       }
