@@ -99,6 +99,25 @@ static void e1_midi_consume_byte(unsigned char b)
 
 static void e1_midi_poll(void)
 {
+  static unsigned long e1_probe_ticks = 0;
+  static FILE *e1_probe = NULL;
+
+  if (++e1_probe_ticks % 2000 == 0 && !M.empty() && M[0] != NULL && AM != NULL &&
+      (int)MM.size() > 0 && MM[0] != NULL)
+    {
+      if (e1_probe == NULL) e1_probe = fopen("/tmp/e1-probe.log", "a");
+      if (e1_probe != NULL)
+        {
+          /* Diagnostic: sample the mixer chain directly.  A break in the
+             audio callback thread shows up as the driver writing silence
+             while these samples are non-zero. */
+          int mm = MM[0]->tick();
+          int am = AM->tick();
+          fprintf(e1_probe, "seqloop=%lu mm0=%d mixer=%d\n", e1_probe_ticks, mm, am);
+          fflush(e1_probe);
+        }
+    }
+
   if (e1_midi_fd_global < 0)
     e1_midi_fd_global = open("/tmp/e1-picoloop-midi.fifo", O_RDONLY | O_NONBLOCK);
   if (e1_midi_fd_global < 0) return;
