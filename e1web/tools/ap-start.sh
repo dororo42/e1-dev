@@ -42,16 +42,20 @@ if ! ip addr show dev p2p0 | grep -q '172\.31\.240\.1/24'; then
 fi
 
 if [ ! -f "$BASE/hostapd.pid" ] || ! kill -0 "$(cat "$BASE/hostapd.pid")" 2>/dev/null; then
-    nohup hostapd "$BASE/hostapd.conf" > "$BASE/hostapd.log" 2>&1 &
-    printf '%s\n' "$!" > "$BASE/hostapd.pid"
+    # setsid: on this device nohup alone is not enough when the launcher
+    # terminal (adb shell) disappears; a new session survives.
+    setsid sh -c "exec nohup hostapd $BASE/hostapd.conf > $BASE/hostapd.log 2>&1" </dev/null &
+    sleep 1
+    pidof hostapd | tr ' ' '\n' | head -1 > "$BASE/hostapd.pid"
 fi
 
 sleep 3
 grep -q 'AP-ENABLED' "$BASE/hostapd.log"
 
 if [ ! -f "$BASE/dnsmasq.pid" ] || ! kill -0 "$(cat "$BASE/dnsmasq.pid")" 2>/dev/null; then
-    nohup dnsmasq -k -C "$BASE/dhcp.conf" > "$BASE/dnsmasq.log" 2>&1 &
-    printf '%s\n' "$!" > "$BASE/dnsmasq.pid"
+    setsid sh -c "exec nohup dnsmasq -k -C $BASE/dhcp.conf > $BASE/dnsmasq.log 2>&1" </dev/null &
+    sleep 1
+    pidof dnsmasq | tr ' ' '\n' | head -1 > "$BASE/dnsmasq.pid"
 fi
 
 printf 'AP started: %s\n' "$SSID"
