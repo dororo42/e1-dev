@@ -46,6 +46,9 @@ static void e1_midi_trigger_note(int note, int velocity, bool note_on)
          caused endless feedback howl after every note. */
       FX[0]->setDepth(0);
       FX[0]->setSpeed(0);
+      /* Headless has no UI to raise the master volume; DEFAULT_VOLUME=64 is
+         too quiet for a single-track MIDI node.  127 is the mixer max. */
+      AM->setAudioVolume(127);
       e1_machine_ready = 1;
     }
 
