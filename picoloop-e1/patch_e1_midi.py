@@ -21,10 +21,24 @@ static int e1_midi_status = 0;
 static int e1_midi_state = 0;
 static int e1_midi_note = 0;
 static FILE *e1_midi_log = NULL;
+static int e1_machine_ready = 0;
 
 static void e1_midi_trigger_note(int note, int velocity, bool note_on)
 {
   if (M.empty() || M[0] == NULL) return;
+
+  /* The E1 build compiles AudioMixer with -DFIXED (RK3308 has no FPU),
+     which routes every sample through Machine::tick_fixed().  Only
+     PBSynthMachine implements it; the default Picosynth falls back to
+     the base class and outputs silence.  Switch track 0 once. */
+  if (!e1_machine_ready)
+    {
+      MM[0]->setMachineType(SYNTH_PBSYNTH);
+      M[0] = MM[0]->getInput();
+      FX[0] = MM[0]->getEffect();
+      e1_machine_ready = 1;
+    }
+
   int internal = note - 52 + 25;
   if (internal < 1) internal = 1;
   if (internal > 127) internal = 127;
