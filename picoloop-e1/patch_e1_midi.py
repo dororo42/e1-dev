@@ -41,6 +41,11 @@ static void e1_midi_trigger_note(int note, int velocity, bool note_on)
       MM[0]->setAmplitude(127);
       M[0] = MM[0]->getInput();
       FX[0] = MM[0]->getEffect();
+      /* MonoMixer ctor defaults fx_depth=125 (feedback ~0.98) — the normal
+         path resets it from the pattern FX1_DEPTH (default 0).  Bypassing it
+         caused endless feedback howl after every note. */
+      FX[0]->setDepth(0);
+      FX[0]->setSpeed(0);
       e1_machine_ready = 1;
     }
 

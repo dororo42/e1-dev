@@ -38,8 +38,11 @@ if [ -f "$BASE/inetd.pid" ]; then
     fi
 fi
 if [ "$inetd_alive" -eq 0 ]; then
-    /usr/sbin/inetd -f -e "$BASE/inetd.conf" >"$BASE/inetd.log" 2>&1 &
-    printf '%s\n' "$!" > "$BASE/inetd.pid"
+    # setsid: survive the launcher terminal (adb session teardown kills
+    # plain backgrounded processes on this device).
+    setsid sh -c "exec /usr/sbin/inetd -f -e $BASE/inetd.conf >$BASE/inetd.log 2>&1" </dev/null &
+    sleep 1
+    pidof inetd | tr ' ' '\n' | head -1 > "$BASE/inetd.pid"
 fi
 
 printf 'e1web started on port %s\n' "$PORT"
