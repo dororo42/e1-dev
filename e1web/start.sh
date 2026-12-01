@@ -28,7 +28,16 @@ chmod 755 "$AUDIO/picoloop_e1_headless" "$AUDIO/tools/e1-ble-midi-bridge.sh" 2>/
 printf '0.0.0.0:%s stream tcp nowait root /bin/sh sh %s/api.sh %s\n' \
     "$PORT" "$BASE" "$BASE" > "$BASE/inetd.conf"
 
-if [ ! -f "$BASE/inetd.pid" ] || ! kill -0 "$(cat "$BASE/inetd.pid")" 2>/dev/null; then
+# Validate cmdline identity, not just PID: PID reuse must not mask a dead inetd.
+inetd_alive=0
+if [ -f "$BASE/inetd.pid" ]; then
+    p=$(cat "$BASE/inetd.pid" 2>/dev/null || :)
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null \
+        && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q "$BASE/inetd.conf"; then
+        inetd_alive=1
+    fi
+fi
+if [ "$inetd_alive" -eq 0 ]; then
     /usr/sbin/inetd -f -e "$BASE/inetd.conf" >"$BASE/inetd.log" 2>&1 &
     printf '%s\n' "$!" > "$BASE/inetd.pid"
 fi

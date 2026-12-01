@@ -46,7 +46,7 @@ start_engine() {
     else
         (
             cd "$AUDIO"
-            exec ./picoloop_e1_headless
+            exec nohup ./picoloop_e1_headless
         ) >"$BASE/picoloop.log" 2>&1 &
         printf '%s\n' "$!" > "$BASE/picoloop.pid"
     fi
@@ -55,8 +55,12 @@ start_engine() {
     if pid_valid "$BASE/bridge.pid" 'e1-ble-midi-bridge.sh'; then
         printf 'bridge already running\n'
     else
+        # Run from RAM: busybox ash re-reads the script from disk while the
+        # supervisor loop runs, and /mnt/sdcard has logged ext2 read errors.
+        cp "$AUDIO/tools/e1-ble-midi-bridge.sh" /tmp/e1-ble-midi-bridge.sh
+        chmod 755 /tmp/e1-ble-midi-bridge.sh
         (
-            exec "$AUDIO/tools/e1-ble-midi-bridge.sh"
+            exec nohup /tmp/e1-ble-midi-bridge.sh
         ) >"$BASE/bridge.log" 2>&1 &
         printf '%s\n' "$!" > "$BASE/bridge.pid"
     fi

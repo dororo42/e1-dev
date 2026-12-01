@@ -97,19 +97,21 @@ EOF
         reply '200' 'text/html; charset=utf-8' "$body"
         ;;
     /api/status)
-        sh "$BASE/status.sh" > "$BASE/status.tmp"
+        TMP="$BASE/status.tmp.$$"
+        sh "$BASE/status.sh" > "$TMP"
         body=$(awk '
             BEGIN { printf "{" }
             {
                 eq = index($0, "=")
                 k = substr($0, 1, eq - 1)
                 v = substr($0, eq + 1)
-                gsub(/"/, "", v)
+                gsub(/[\\"]/, "", v)
                 if (NR > 1) printf ","
                 printf "\"%s\":\"%s\"", k, v
             }
             END { printf "}" }
-        ' "$BASE/status.tmp")
+        ' "$TMP")
+        rm -f "$TMP"
         reply '200' 'application/json; charset=utf-8' "$body"
         ;;
     /api/control)
