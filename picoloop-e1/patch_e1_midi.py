@@ -1,10 +1,42 @@
 #!/usr/bin/env python3
-"""Patch pinned picoloop PatternPlayer.cpp with a non-blocking BLE MIDI FIFO input."""
+"""Patch pinned picoloop sources with a non-blocking BLE MIDI FIFO input.
+
+Usage:
+  patch_e1_midi.py PatternPlayer.cpp   -> MIDI input + trigger + probes
+  patch_e1_midi.py AudioEngine.cpp     -> periodic dump of buffer_out (probe)
+"""
 import sys
 from pathlib import Path
 
 path = Path(sys.argv[1])
 src = path.read_text()
+
+if "AudioEngine::processBuffer" in src:
+    anchor = "  lock_audiocallback.unlock(); \n  bufferGenerated=0;"
+    if anchor not in src:
+        raise SystemExit("processBuffer anchor not found")
+    probe = anchor + r'''
+
+  {
+    /* E1 probe: every ~200 callbacks, dump what the audio thread produced */
+    static unsigned long e1_ebcalls = 0;
+    e1_ebcalls++;
+    if (e1_ebcalls % 200 == 0)
+      {
+        FILE *e1_ef = fopen("/tmp/e1-engine.log", "a");
+        if (e1_ef != NULL)
+          {
+            fprintf(e1_ef, "calls=%lu out0=%d mid=%d last=%d\n",
+                    e1_ebcalls, buffer_out_right[0],
+                    buffer_out_right[len / 2], buffer_out_right[len - 1]);
+            fclose(e1_ef);
+          }
+      }
+  }'''
+    src = src.replace(anchor, probe, 1)
+    path.write_text(src)
+    print("patched", path, "with E1 engine probe")
+    raise SystemExit(0)
 
 include_anchor = "#include <mutex>\n"
 if include_anchor not in src:
