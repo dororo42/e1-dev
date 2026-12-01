@@ -4,7 +4,7 @@ set -eu
 BASE=/mnt/sdcard/e1-linux/e1web
 AUDIO=/mnt/sdcard/e1-linux/picoloop
 TRIG=/tmp/e1-picoloop-triggers.log
-HEX="$AUDIO/ble-midi-hex.log"
+HEX=${E1_BRIDGE_HEXLOG:-/tmp/e1-bridge/ble-midi-hex.log}
 
 pid_of() {
     f=$1

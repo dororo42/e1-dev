@@ -5,7 +5,9 @@ MAC=57:05:F9:DA:62:17
 CHAR=/org/bluez/hci0/dev_57_05_F9_DA_62_17/service0070/char0071
 CHAR_SHORT=/service0070/char0071
 FIFO=${E1_MIDI_FIFO:-/tmp/e1-picoloop-midi.fifo}
-BASE=${E1_BRIDGE_BASE:-/mnt/sdcard/e1-linux/picoloop}
+# Runtime files live in RAM: /mnt/sdcard (ext2 on eMMC) has logged read
+# errors, and a failed mkfifo/append must not kill the supervisor.
+BASE=${E1_BRIDGE_BASE:-/tmp/e1-bridge}
 LOG=$BASE/ble-midi-bridge.log
 HEXLOG=$BASE/ble-midi-hex.log
 CTRL=$BASE/ble-midi-btctl.in
@@ -28,11 +30,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'cleanup; exit 0' INT TERM
 
-# Supervisor loop: if bluetoothctl exits (BLE disconnect, BlueZ restart),
-# respawn it so MIDI input does not die silently.
-while :; do
+run_once() {
     rm -f "$CTRL"
-    mkfifo "$CTRL"
+    mkfifo "$CTRL" || return 1
 
     {
         printf 'connect %s\n' "$MAC"
@@ -76,7 +76,14 @@ while :; do
     done &
     PIPE=$!
 
-    wait "$PIPE" || :
+    wait "$PIPE"
+}
+
+# Supervisor loop: if bluetoothctl exits (BLE disconnect, BlueZ restart),
+# respawn it so MIDI input does not die silently. Transient failures (e.g.
+# FIFO errors) retry instead of killing the bridge.
+while :; do
+    run_once || :
     cleanup
     sleep 2
 done

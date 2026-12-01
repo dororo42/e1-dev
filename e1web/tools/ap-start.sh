@@ -42,7 +42,7 @@ if ! ip addr show dev p2p0 | grep -q '172\.31\.240\.1/24'; then
 fi
 
 if [ ! -f "$BASE/hostapd.pid" ] || ! kill -0 "$(cat "$BASE/hostapd.pid")" 2>/dev/null; then
-    hostapd "$BASE/hostapd.conf" > "$BASE/hostapd.log" 2>&1 &
+    nohup hostapd "$BASE/hostapd.conf" > "$BASE/hostapd.log" 2>&1 &
     printf '%s\n' "$!" > "$BASE/hostapd.pid"
 fi
 
@@ -50,7 +50,7 @@ sleep 3
 grep -q 'AP-ENABLED' "$BASE/hostapd.log"
 
 if [ ! -f "$BASE/dnsmasq.pid" ] || ! kill -0 "$(cat "$BASE/dnsmasq.pid")" 2>/dev/null; then
-    dnsmasq -k -C "$BASE/dhcp.conf" > "$BASE/dnsmasq.log" 2>&1 &
+    nohup dnsmasq -k -C "$BASE/dhcp.conf" > "$BASE/dnsmasq.log" 2>&1 &
     printf '%s\n' "$!" > "$BASE/dnsmasq.pid"
 fi
 
