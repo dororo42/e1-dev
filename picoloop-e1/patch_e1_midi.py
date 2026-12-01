@@ -49,7 +49,11 @@ static void e1_midi_trigger_note(int note, int velocity, bool note_on)
   if (e1_midi_log == NULL) e1_midi_log = fopen("/tmp/e1-picoloop-triggers.log", "a");
   if (e1_midi_log != NULL)
     {
-      fprintf(e1_midi_log, "%d %d %d\n", note, vel, note_on ? 1 : 0);
+      /* also sample the machine right after the trigger to see whether
+         note-on actually starts producing non-zero samples */
+      int m0 = M[0]->tick();
+      int mm0 = MM[0]->tick();
+      fprintf(e1_midi_log, "%d %d %d m=%d mm=%d\n", note, vel, note_on ? 1 : 0, m0, mm0);
       fflush(e1_midi_log);
     }
 
@@ -113,7 +117,10 @@ static void e1_midi_poll(void)
              while these samples are non-zero. */
           int mm = MM[0]->tick();
           int am = AM->tick();
-          fprintf(e1_probe, "seqloop=%lu mm0=%d mixer=%d\n", e1_probe_ticks, mm, am);
+          int mx = M[0]->tick();
+          int fx = ((int)FX.size() > 0 && FX[0] != NULL) ? FX[0]->process_one_sample(8000) : -999;
+          fprintf(e1_probe, "seqloop=%lu mm0=%d mixer=%d machine=%d fx=%d\n",
+                  e1_probe_ticks, mm, am, mx, fx);
           fflush(e1_probe);
         }
     }
