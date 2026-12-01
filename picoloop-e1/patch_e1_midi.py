@@ -1,44 +1,10 @@
 #!/usr/bin/env python3
-"""Patch pinned picoloop sources with a non-blocking BLE MIDI FIFO input.
-
-Usage:
-  patch_e1_midi.py PatternPlayer.cpp   -> MIDI input + trigger + probes
-  patch_e1_midi.py AudioEngine.cpp     -> periodic dump of buffer_out (probe)
-"""
+"""Patch pinned picoloop PatternPlayer.cpp with a non-blocking BLE MIDI FIFO input."""
 import sys
 from pathlib import Path
 
 path = Path(sys.argv[1])
 src = path.read_text()
-
-if "AudioEngine::processBuffer" in src:
-    anchor = "  lock_audiocallback.unlock(); \n  bufferGenerated=0;"
-    if anchor not in src:
-        raise SystemExit("processBuffer anchor not found")
-    probe = anchor + r'''
-
-  {
-    /* E1 probe: every ~200 callbacks, dump what the audio thread produced */
-    static unsigned long e1_ebcalls = 0;
-    e1_ebcalls++;
-    if (e1_ebcalls % 200 == 0)
-      {
-        FILE *e1_ef = fopen("/tmp/e1-engine.log", "a");
-        if (e1_ef != NULL)
-          {
-            int t1 = AM ? AM->tick() : -777;
-            int t2 = AM ? AM->tick() : -777;
-            fprintf(e1_ef, "calls=%lu len=%d out0=%d mid=%d last=%d tick1=%d tick2=%d\n",
-                    e1_ebcalls, len, buffer_out_right[0],
-                    buffer_out_right[len / 2], buffer_out_right[len - 1], t1, t2);
-            fclose(e1_ef);
-          }
-      }
-  }'''
-    src = src.replace(anchor, probe, 1)
-    path.write_text(src)
-    print("patched", path, "with E1 engine probe")
-    raise SystemExit(0)
 
 include_anchor = "#include <mutex>\n"
 if include_anchor not in src:
@@ -68,6 +34,11 @@ static void e1_midi_trigger_note(int note, int velocity, bool note_on)
   if (!e1_machine_ready)
     {
       MM[0]->setMachineType(SYNTH_PBSYNTH);
+      /* init_monomixer_and_machine() sets every track amplitude to 0
+         ("avoid trashing speakers"); only seq_update_track raises it from the
+         pattern AMP parameter.  We bypass seq_update_track, so raise it here
+         or the machine output is multiplied by zero. */
+      MM[0]->setAmplitude(127);
       M[0] = MM[0]->getInput();
       FX[0] = MM[0]->getEffect();
       e1_machine_ready = 1;
@@ -83,11 +54,7 @@ static void e1_midi_trigger_note(int note, int velocity, bool note_on)
   if (e1_midi_log == NULL) e1_midi_log = fopen("/tmp/e1-picoloop-triggers.log", "a");
   if (e1_midi_log != NULL)
     {
-      /* also sample the machine right after the trigger to see whether
-         note-on actually starts producing non-zero samples */
-      int m0 = M[0]->tick();
-      int mm0 = MM[0]->tick();
-      fprintf(e1_midi_log, "%d %d %d m=%d mm=%d\n", note, vel, note_on ? 1 : 0, m0, mm0);
+      fprintf(e1_midi_log, "%d %d %d\n", note, vel, note_on ? 1 : 0);
       fflush(e1_midi_log);
     }
 
@@ -137,28 +104,6 @@ static void e1_midi_consume_byte(unsigned char b)
 
 static void e1_midi_poll(void)
 {
-  static unsigned long e1_probe_ticks = 0;
-  static FILE *e1_probe = NULL;
-
-  if (++e1_probe_ticks % 2000 == 0 && !M.empty() && M[0] != NULL && AM != NULL &&
-      (int)MM.size() > 0 && MM[0] != NULL)
-    {
-      if (e1_probe == NULL) e1_probe = fopen("/tmp/e1-probe.log", "a");
-      if (e1_probe != NULL)
-        {
-          /* Diagnostic: sample the mixer chain directly.  A break in the
-             audio callback thread shows up as the driver writing silence
-             while these samples are non-zero. */
-          int mm = MM[0]->tick();
-          int am = AM->tick();
-          int mx = M[0]->tick();
-          int fx = ((int)FX.size() > 0 && FX[0] != NULL) ? FX[0]->process_one_sample(8000) : -999;
-          fprintf(e1_probe, "seqloop=%lu mm0=%d mixer=%d machine=%d fx=%d\n",
-                  e1_probe_ticks, mm, am, mx, fx);
-          fflush(e1_probe);
-        }
-    }
-
   if (e1_midi_fd_global < 0)
     e1_midi_fd_global = open("/tmp/e1-picoloop-midi.fifo", O_RDONLY | O_NONBLOCK);
   if (e1_midi_fd_global < 0) return;
