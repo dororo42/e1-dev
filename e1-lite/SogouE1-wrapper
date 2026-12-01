@@ -1,0 +1,6 @@
+#!/bin/sh
+BASE=/userdata/system/e1-lite
+if [ -f "$BASE/disabled" ] || [ ! -x "$BASE/start.sh" ]; then
+    exec /usr/bin/SogouE1 "$@"
+fi
+exec "$BASE/start.sh" "$@"

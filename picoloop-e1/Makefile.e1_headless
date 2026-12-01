@@ -1,0 +1,52 @@
+include Makefile_sources
+
+CXX=aarch64-linux-gnu-g++
+
+SYNTH=
+SYNTH+= -DENABLE_SYNTH_PICOSYNTH
+SYNTH+= -DENABLE_SYNTH_PICODRUM
+SYNTH+= -DENABLE_SYNTH_OPL2
+SYNTH+= -DENABLE_SYNTH_PBSYNTH
+
+CXXFLAGS=-c -std=c++11 -O3 -D__LINUX__ -DLINUX -I. -Ie1_shim \
+	-D__SDL12__ -D__RTAUDIO__ -DLINUX_RASPI1 -D__LINUX_ALSA__ \
+	-DFIXED -DHAVE_GETTIMEOFDAY -DDUMP_AUDIO=0 -DE1_HEADLESS_MIDI=1 \
+	-fpermissive -Wno-write-strings ${SYNTH}
+
+LDFLAGS=-lasound -lpthread -ldl
+
+E1_BASE_SOURCES=$(filter-out SDL_GUI.cpp InputManager.cpp,$(SOURCES_PICOLOOP))
+
+SOURCES= $(E1_BASE_SOURCES) \
+	RtAudio.cpp \
+	AudioDriverRTAudio.cpp \
+	SYSTEMLINUX.cpp \
+	$(SOURCES_PICOSYNTH) \
+	$(SOURCES_PICOSYNTHUI) \
+	$(SOURCES_PICODRUM) \
+	$(SOURCES_PICODRUMUI) \
+	$(SOURCES_DBOPL) \
+	$(SOURCES_DBOPLUI) \
+	$(SOURCES_PBSYNTH) \
+	$(SOURCES_PBSYNTHUI) \
+	$(SOURCES_LGPTSAMPLERSYNTH) \
+	$(SOURCES_LGPTSAMPLERSYNTHUI) \
+	E1_SDL_GUI_stub.cpp \
+	E1_InputManager_stub.cpp
+
+OBJDIR=e1_headless_obj
+OBJECTS=$(SOURCES:.cpp=.o)
+OBJECTSINOBJDIR=$(addprefix $(OBJDIR)/,$(OBJECTS))
+EXECUTABLE=picoloop_e1_headless
+
+all: $(EXECUTABLE)
+
+$(EXECUTABLE): $(OBJECTSINOBJDIR)
+	$(CXX) $(OBJECTSINOBJDIR) -o $@ $(LDFLAGS)
+
+$(OBJDIR)/%.o: %.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $< -o $@
+
+clean:
+	rm -rf $(OBJDIR) $(EXECUTABLE)
