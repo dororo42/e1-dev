@@ -46,7 +46,7 @@ start_engine() {
     else
         (
             cd "$AUDIO"
-            exec ./picoloop_e1_headless
+            exec nohup ./picoloop_e1_headless
         ) >"$BASE/picoloop.log" 2>&1 &
         printf '%s\n' "$!" > "$BASE/picoloop.pid"
     fi
@@ -56,7 +56,7 @@ start_engine() {
         printf 'bridge already running\n'
     else
         (
-            exec "$AUDIO/tools/e1-ble-midi-bridge.sh"
+            exec nohup "$AUDIO/tools/e1-ble-midi-bridge.sh"
         ) >"$BASE/bridge.log" 2>&1 &
         printf '%s\n' "$!" > "$BASE/bridge.pid"
     fi
