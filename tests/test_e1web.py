@@ -51,8 +51,15 @@ class ApiAuthTests(unittest.TestCase):
             "#!/bin/sh\nprintf 'stub %s\\n' \"$1\"\n"
         )
         self.tone_file = self.base / "tone-live.conf"
+        self.map_file = self.base / "map-live.conf"
+        self.state_file = self.base / "state.json"
+        self.cmd_fifo = self.base / "cmd.fifo"
+        os.mkfifo(self.cmd_fifo)
         self.env = dict(os.environ)
         self.env["E1_TONE_FILE"] = str(self.tone_file)
+        self.env["E1_MAP_FILE"] = str(self.map_file)
+        self.env["E1_STATE_FILE"] = str(self.state_file)
+        self.env["E1_CMD_FIFO"] = str(self.cmd_fifo)
 
     def tearDown(self):
         shutil.rmtree(self.base, ignore_errors=True)
@@ -105,7 +112,7 @@ class ApiAuthTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertNotIn("Token:", body)
-        self.assertIn("START", body)
+        self.assertIn("E1 Stage", body)
 
     def test_wrong_cookie_is_rejected(self):
         status, _, body = self.api(
@@ -190,12 +197,135 @@ class ApiAuthTests(unittest.TestCase):
         status, _, body = self.api(b"GET /tone HTTP/1.1\r\nHost: e1\r\n\r\n")
         self.assertEqual(status, 200)
         self.assertIn("Token:", body)
-        status, _, body = self.api(
+        # query token on an HTML page is promoted to a cookie session
+        status, headers, _ = self.api(
             f"GET /tone?token={TOKEN} HTTP/1.1\r\nHost: e1\r\n\r\n".encode()
+        )
+        self.assertEqual(status, 302)
+        self.assertIn(f"e1tok={TOKEN}", headers["set-cookie"])
+        status, _, body = self.api(
+            b"GET /tone HTTP/1.1\r\nHost: e1\r\n"
+            + f"Cookie: e1tok={TOKEN}".encode()
+            + b"\r\n\r\n"
         )
         self.assertEqual(status, 200)
         self.assertIn("<textarea", body)
         self.assertIn("/api/tone?csrf=", body)
+
+
+class StageApiTests(unittest.TestCase):
+    def setUp(self):
+        self.base = pathlib.Path(tempfile.mkdtemp(prefix="e1stage-"))
+        (self.base / "token").write_text(TOKEN + "\n")
+        (self.base / "status.sh").write_text("#!/bin/sh\nprintf 'x=1\\n'\n")
+        (self.base / "control.sh").write_text("#!/bin/sh\nprintf 'stub %s\\n' \"$1\"\n")
+        self.cmd_fifo = self.base / "cmd.fifo"
+        os.mkfifo(self.cmd_fifo)
+        self.state_file = self.base / "state.json"
+        self.env = dict(os.environ)
+        self.env["E1_CMD_FIFO"] = str(self.cmd_fifo)
+        self.env["E1_STATE_FILE"] = str(self.state_file)
+        self.env["E1_MAP_FILE"] = str(self.base / "map-live.conf")
+
+    def tearDown(self):
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def api(self, request: bytes):
+        return run_api(self.base, request, env=self.env)
+
+    def read_fifo_line(self, reader, timeout=10):
+        import threading
+
+        got = []
+
+        def rd():
+            with open(self.cmd_fifo, "r") as f:
+                got.append(f.readline())
+
+        th = threading.Thread(target=rd, daemon=True)
+        th.start()
+        request = reader()
+        status, _, body = self.api(request)
+        th.join(timeout)
+        return status, body, (got[0].strip() if got else None)
+
+    def test_state_requires_auth(self):
+        status, _, body = self.api(b"GET /api/state HTTP/1.1\r\nHost: e1\r\n\r\n")
+        self.assertEqual(status, 401)
+
+    def test_state_returns_engine_json(self):
+        self.state_file.write_text('{"seq":7,"playing":1,"bpm":120}')
+        status, _, body = self.api(
+            f"GET /api/state HTTP/1.1\r\nHost: e1\r\nCookie: e1tok={TOKEN}\r\n\r\n".encode()
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["seq"], 7)
+
+    def test_state_missing_file_reports_no_state(self):
+        status, _, body = self.api(
+            f"GET /api/state HTTP/1.1\r\nHost: e1\r\nCookie: e1tok={TOKEN}\r\n\r\n".encode()
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["error"], "no_state")
+
+    def test_cmd_requires_csrf(self):
+        payload = b"play 1"
+        status, _, body = self.api(
+            b"POST /api/cmd HTTP/1.1\r\nContent-Length: "
+            + str(len(payload)).encode()
+            + b"\r\n\r\n"
+            + payload
+        )
+        self.assertEqual(status, 403)
+
+    def test_cmd_line_reaches_fifo(self):
+        def req():
+            payload = b"step 0 4 1"
+            return (
+                b"POST /api/cmd?csrf=" + TOKEN.encode() + b" HTTP/1.1\r\nContent-Length: "
+                + str(len(payload)).encode()
+                + b"\r\n\r\n"
+                + payload
+            )
+
+        status, body, line = self.read_fifo_line(req)
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        self.assertEqual(line, "step 0 4 1")
+
+    def test_home_serves_stage_console_with_cookie(self):
+        status, _, body = self.api(
+            f"GET / HTTP/1.1\r\nHost: e1\r\nCookie: e1tok={TOKEN}\r\n\r\n".encode()
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("E1 Stage", body)
+        self.assertIn("/api/cmd?csrf=", body)
+        self.assertIn("/api/state", body)
+
+    def test_legacy_query_token_promoted_to_cookie(self):
+        status, headers, _ = self.api(
+            f"GET /?token={TOKEN} HTTP/1.1\r\nHost: e1\r\n\r\n".encode()
+        )
+        self.assertEqual(status, 302)
+        self.assertIn(f"e1tok={TOKEN}", headers["set-cookie"])
+        self.assertEqual(headers["location"], "/")
+
+    def test_map_endpoints(self):
+        status, _, body = self.api(
+            f"GET /api/map HTTP/1.1\r\nHost: e1\r\nCookie: e1tok={TOKEN}\r\n\r\n".encode()
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("pad_base=52", body)
+        self.assertIn("knob1=bpm", body)
+        payload = b"pad_base=36 pad_mode=1"
+        status, _, body = self.api(
+            b"POST /api/map?csrf=" + TOKEN.encode() + b" HTTP/1.1\r\nContent-Length: "
+            + str(len(payload)).encode()
+            + b"\r\n\r\n"
+            + payload
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("pad_base=36", (self.base / "map-live.conf").read_text())
 
 
 class ApiJsonSafetyTests(unittest.TestCase):

@@ -4,6 +4,7 @@ set -eu
 BASE=/mnt/sdcard/e1-linux/e1web
 AUDIO=/mnt/sdcard/e1-linux/picoloop
 FIFO=/tmp/e1-picoloop-midi.fifo
+CMD_FIFO=/tmp/e1-cmd.fifo
 
 pid_valid() {
     f=$1
@@ -32,9 +33,16 @@ kill_pidfile() {
 
 start_engine() {
     mkdir -p "$BASE" "$AUDIO/tools"
-    # /tmp is wiped on reboot; restore the persisted tone from sdcard.
+    # /tmp is wiped on reboot; restore the persisted tone/map from sdcard.
     if [ -f "$BASE/tone.conf" ]; then
         cp "$BASE/tone.conf" /tmp/e1-tone.conf
+    fi
+    if [ -f "$BASE/map.conf" ]; then
+        cp "$BASE/map.conf" /tmp/e1-map.conf
+    fi
+    if [ ! -p "$CMD_FIFO" ]; then
+        rm -f "$CMD_FIFO"
+        mkfifo "$CMD_FIFO"
     fi
     if [ ! -p "$FIFO" ]; then
         rm -f "$FIFO"

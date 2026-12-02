@@ -4,7 +4,14 @@ set -eu
 BASE=${1:-/mnt/sdcard/e1-linux/e1web}
 TOKEN=$(cat "$BASE/token" 2>/dev/null || :)
 TONE_FILE=${E1_TONE_FILE:-/tmp/e1-tone.conf}
+MAP_FILE=${E1_MAP_FILE:-/tmp/e1-map.conf}
+STATE_FILE=${E1_STATE_FILE:-/tmp/e1-state.json}
+CMD_FIFO=${E1_CMD_FIFO:-/tmp/e1-cmd.fifo}
 cr=$(printf '\r')
+
+default_map() {
+    printf 'pad_base=52 pad_mode=0 track=0 cc_first=1\nknob1=bpm knob2=cutoff knob3=resonance knob4=attack knob5=decay knob6=sustain knob7=release knob8=vol\nbtn_play=-1 btn_stop=-1 btn_mode=-1 btn_track=-1 btn_clear=-1\n'
+}
 
 # Must match the engine defaults in patch_e1_midi.py (8-bit lead).
 default_tone() {
@@ -37,12 +44,16 @@ has_csrf() {
 # Session auth: ?token=... (legacy), e1tok cookie (set after first token-path
 # visit) — so a single bookmark like http://<ip>:18080/<TOKEN> works from
 # then on with no query string in any URL.
-is_authed() {
-    has_query_token "$1" && return 0
+has_cookie() {
     case " $(printf '%s' "$cookie_hdr" | tr ';' ' ') " in
         *" e1tok=$TOKEN "*) return 0 ;;
         *) return 1 ;;
     esac
+}
+
+is_authed() {
+    has_query_token "$1" && return 0
+    has_cookie
 }
 
 cookie_hdr=
@@ -89,6 +100,17 @@ if [ -n "$TOKEN" ] && { [ "$path" = "/$TOKEN" ] || [ "${path#/$TOKEN/}" != "$pat
     exit 0
 fi
 
+# legacy ?token= entry on HTML pages: promote to a cookie session and drop
+# the query.  /api/* keeps working with ?token= directly (curl-friendly).
+if [ -n "$TOKEN" ] && ! has_cookie && has_query_token "$query"; then
+    case "$path" in
+        /|/tone|/map)
+            printf 'HTTP/1.1 302 Found\r\nSet-Cookie: e1tok=%s; Path=/; Max-Age=2592000; SameSite=Lax\r\nLocation: %s\r\nConnection: close\r\n\r\n' "$TOKEN" "$path"
+            exit 0
+            ;;
+    esac
+fi
+
 case "$path" in
     /|/api/status)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
@@ -110,7 +132,7 @@ case "$path" in
             exit 0
         }
         ;;
-    /api/tone)
+    /api/tone|/api/map)
         if [ "$method" = GET ]; then
             is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
         elif [ "$method" = POST ]; then
@@ -120,6 +142,22 @@ case "$path" in
             exit 0
         fi
         ;;
+    /api/state)
+        [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
+        is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+        ;;
+    /api/cmd)
+        [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
+        has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+        ;;
+    /map)
+        [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
+        is_authed "$query" || {
+            body='<!doctype html><meta charset="utf-8"><title>E1 token</title><h1>E1 Audio Node</h1><form method="get" action="/map">Token: <input name="token"><input type="submit"></form>'
+            reply '200' 'text/html; charset=utf-8' "$body"
+            exit 0
+        }
+        ;;
     *)
         reply '404' 'text/plain' 'not found'
         exit 0
@@ -128,22 +166,157 @@ esac
 
 case "$path" in
     /)
-        status=$(sh "$BASE/status.sh" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
         body=$(cat <<EOF
-<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="3;url=/?token=$TOKEN"><title>E1 Audio Node</title>
-<h1>E1 Audio Node</h1>
-<p>Auto-refresh: 3s</p>
-<form method="post" action="/api/control">
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>E1 Stage</title>
+<style>
+:root{color-scheme:dark}
+body{font-family:system-ui,sans-serif;background:#101418;color:#dfe6ee;margin:0;padding:12px}
+button{background:#1c2733;color:#dfe6ee;border:1px solid #33475c;border-radius:6px;padding:8px 14px;font-size:14px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
+.grid{display:grid;grid-template-columns:34px repeat(16,1fr);gap:4px;margin:10px 0}
+.cell{aspect-ratio:1;background:#182028;border:1px solid #2a3a4c;border-radius:4px;padding:0}
+.cell.on{background:#3fa66b}
+.cell.play{outline:2px solid #ffd54f}
+.pads{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;max-width:380px}
+.pad{aspect-ratio:1.4;background:#1c2733;border:1px solid #33475c;border-radius:8px;display:flex;align-items:center;justify-content:center;user-select:none;touch-action:none}
+.pad.hit{background:#c98b2e}
+pre{background:#0b0f13;border:1px solid #223;border-radius:6px;padding:8px;overflow:auto;max-height:140px;font-size:12px}
+label{display:inline-flex;align-items:center;gap:4px;font-size:13px}
+input[type=range]{width:90px}
+a{color:#7fb3e0}
+h1{font-size:18px;margin:4px 0}
+small{color:#8aa}
+</style>
+<h1>E1 Stage <small id="hb">connecting…</small></h1>
+<div class="row">
+<button id="play">▶ Play</button>
+<button id="stop">■ Stop</button>
+BPM <input id="bpmr" type="range" min="20" max="500" step="1"><span id="bpmt">–</span>
+<button id="mode">LIVE</button>
+<button id="trk">T1</button>
+</div>
+<div class="grid" id="grid"></div>
+<div class="row"><b>Live pads</b> <small>hold to sustain (note-off stops)</small></div>
+<div class="pads" id="pads"></div>
+<div class="row">
+<button id="clr">Clear track</button>
+<a href="/tone">Tone</a><a href="/map">Pad map</a><a href="/api/status">JSON status</a>
+</div>
+<div class="row" id="sliders"></div>
+<div class="row"><b>MIDI learn</b> <small>last events the pad sent</small></div>
+<pre id="midi">–</pre>
+<div class="row">
+<form method="post" action="/api/control" style="display:inline">
 <input type="hidden" name="csrf" value="$TOKEN">
-<button name="action" value="start">START</button>
-<button name="action" value="stop">STOP</button>
-<button name="action" value="restart">RESTART</button>
+<button name="action" value="start">Engine start</button>
+<button name="action" value="stop">Engine stop</button>
+<button name="action" value="restart">Engine restart</button>
 </form>
-<pre>$status</pre>
-<p><a href="/tone?token=$TOKEN">Tone editor</a> &middot; <a href="/api/status?token=$TOKEN">JSON status</a></p>
+</div>
+<script>
+var TOK='$TOKEN',S=null,tone={},slidersBox=document.getElementById('sliders');
+function cmd(c){fetch('/api/cmd?csrf='+TOK,{method:'POST',body:c})}
+var g=document.getElementById('grid'),cells=[];
+for(var t=0;t<4;t++){
+  var lab=document.createElement('div');lab.textContent='T'+(t+1);g.appendChild(lab);
+  cells[t]=[];
+  for(var i=0;i<16;i++){
+    var b=document.createElement('button');b.className='cell';
+    b.dataset.t=t;b.dataset.i=i;
+    g.appendChild(b);cells[t].push(b);
+  }
+}
+g.addEventListener('click',function(e){
+  var b=e.target;if(!b.classList.contains('cell'))return;
+  var t=b.dataset.t,i=b.dataset.i,on=!b.classList.contains('on');
+  b.classList.toggle('on',on);cmd('step '+t+' '+i+' '+(on?1:0));
+});
+var pads=document.getElementById('pads');
+for(var i=0;i<16;i++){
+  var d=document.createElement('div');d.className='pad';d.textContent=52+i;
+  d.dataset.n=52+i;pads.appendChild(d);
+}
+pads.addEventListener('pointerdown',function(e){
+  var d=e.target.closest('.pad');if(!d)return;e.preventDefault();
+  d.classList.add('hit');cmd('trig 0 '+d.dataset.n+' on');
+});
+function padUp(e){
+  var d=e.target.closest('.pad');if(!d)return;
+  d.classList.remove('hit');cmd('trig 0 '+d.dataset.n+' off');
+}
+pads.addEventListener('pointerup',padUp);
+pads.addEventListener('pointercancel',padUp);
+pads.addEventListener('pointerleave',function(e){
+  var d=e.target.closest('.pad');if(d)d.classList.remove('hit');
+});
+['cutoff','resonance','attack','decay','sustain','release','vol'].forEach(function(k){
+  var l=document.createElement('label');
+  l.innerHTML=k+' <input type="range" min="0" max="127" data-k="'+k+'">';
+  slidersBox.appendChild(l);
+});
+var toneTimer=null;
+slidersBox.addEventListener('input',function(e){
+  var k=e.target.dataset.k;if(!k)return;
+  tone[k]=e.target.value;
+  clearTimeout(toneTimer);toneTimer=setTimeout(pushTone,500);
+});
+function pushTone(){
+  var base=S&&S.tone?JSON.parse(JSON.stringify(S.tone)):{};
+  for(var k in tone)base[k]=tone[k];
+  var s=[];for(var k in base)s.push(k+'='+base[k]);
+  fetch('/api/tone?csrf='+TOK,{method:'POST',body:s.join('\n')});
+}
+document.getElementById('play').onclick=function(){cmd('play 1')};
+document.getElementById('stop').onclick=function(){cmd('play 0')};
+document.getElementById('mode').onclick=function(){cmd('mode '+((S&&S.mode)?0:1))};
+document.getElementById('trk').onclick=function(){cmd('track '+(((S?S.track:0)+1)%4))};
+document.getElementById('clr').onclick=function(){cmd('clr '+(S?S.track:0))};
+var bpmr=document.getElementById('bpmr');
+bpmr.addEventListener('change',function(){cmd('bpm '+bpmr.value)});
+function render(s){
+  document.getElementById('hb').textContent=s.playing?'playing':'stopped';
+  document.getElementById('bpmt').textContent=s.bpm;
+  if(document.activeElement!==bpmr)bpmr.value=s.bpm;
+  document.getElementById('mode').textContent=s.mode?'GRID':'LIVE';
+  document.getElementById('trk').textContent='T'+(s.track+1);
+  for(var t=0;t<Math.min(4,s.tracks.length);t++){
+    var tr=s.tracks[t];
+    for(var i=0;i<16;i++){
+      cells[t][i].classList.toggle('on',(tr.cells||'')[i]==='1');
+      cells[t][i].classList.toggle('play',i===tr.step);
+    }
+  }
+  document.getElementById('midi').textContent=(s.midi||[]).join('\n')||'–';
+}
+function poll(){
+  fetch('/api/state').then(function(r){return r.json()}).then(function(s){
+    if(s.error){document.getElementById('hb').textContent='engine offline';return}
+    S=s;render(s);
+  }).catch(function(){document.getElementById('hb').textContent='engine offline'});
+}
+setInterval(poll,400);poll();
+</script>
 EOF
 )
         reply '200' 'text/html; charset=utf-8' "$body"
+        ;;
+    /api/state)
+        if [ -f "$STATE_FILE" ]; then
+            reply '200' 'application/json; charset=utf-8' "$(cat "$STATE_FILE")"
+        else
+            reply '200' 'application/json; charset=utf-8' '{"error":"no_state"}'
+        fi
+        ;;
+    /api/cmd)
+        cmd_line=$(printf '%s' "$body_in" | tr -d '\r' | head -c 200)
+        # non-blocking fifo write: fails fast when the engine is not reading
+        if printf '%s\n' "$cmd_line" | dd bs=256 of="$CMD_FIFO" oflag=nonblock 2>/dev/null; then
+            reply '200' 'application/json; charset=utf-8' '{"ok":true}'
+        else
+            ( printf '%s\n' "$cmd_line" > "$CMD_FIFO" 2>/dev/null & )
+            reply '200' 'application/json; charset=utf-8' '{"ok":true,"queued":true}'
+        fi
         ;;
     /api/status)
         TMP="$BASE/status.tmp.$$"
@@ -222,6 +395,68 @@ EOF
         else
             printf '%s\n' "$body_in" > "$TONE_FILE"
             cp "$TONE_FILE" "$BASE/tone.conf" 2>/dev/null || :
+            reply '200' 'application/json; charset=utf-8' '{"ok":true}'
+        fi
+        ;;
+    /map)
+        if [ -f "$MAP_FILE" ]; then
+            map=$(cat "$MAP_FILE")
+        else
+            map=$(default_map)
+        fi
+        map=$(printf '%s' "$map" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/')
+        body=$(cat <<EOF
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>E1 pad map</title>
+<style>
+:root{color-scheme:dark}
+body{font-family:system-ui,sans-serif;background:#101418;color:#dfe6ee;margin:0;padding:12px}
+textarea{width:100%;max-width:640px;background:#0b0f13;color:#dfe6ee;border:1px solid #33475c;border-radius:6px;font-family:monospace;padding:8px}
+button{background:#1c2733;color:#dfe6ee;border:1px solid #33475c;border-radius:6px;padding:8px 14px}
+a{color:#7fb3e0}
+</style>
+<h1>Pad map (/tmp/e1-map.conf)</h1>
+<form id="f">
+<textarea id="t" rows="10">$map</textarea>
+<p><button type="submit">Apply</button> <span id="msg"></span></p>
+</form>
+<p>pad_base: first pad note (16 pads) &middot; pad_mode 0=live 1=grid &middot; track 0-3<br>
+cc_first: first knob CC &middot; knob1..8 = bpm vol cutoff resonance attack decay sustain release lfo env_depth osc1 osc2 osc2_scale fx_depth<br>
+btn_*: note number of function button (-1 = off)</p>
+<h2>MIDI learn</h2>
+<pre id="midi">loading…</pre>
+<p><a href="/">back</a></p>
+<script>
+var TOK='$TOKEN';
+document.getElementById('f').onsubmit=function(e){
+  e.preventDefault();
+  fetch('/api/map?csrf='+TOK,{method:'POST',headers:{'Content-Type':'text/plain'},
+    body:document.getElementById('t').value})
+  .then(function(r){return r.json()})
+  .then(function(j){document.getElementById('msg').textContent=j.ok?'saved':'error: '+(j.error||'?')})
+  .catch(function(){document.getElementById('msg').textContent='fetch failed'});
+};
+function poll(){
+  fetch('/api/state').then(function(r){return r.json()}).then(function(s){
+    document.getElementById('midi').textContent=(s.midi||['no events yet']).join('\n');
+  }).catch(function(){});
+}
+setInterval(poll,1000);poll();
+</script>
+EOF
+)
+        reply '200' 'text/html; charset=utf-8' "$body"
+        ;;
+    /api/map)
+        if [ "$method" = GET ]; then
+            if [ -f "$MAP_FILE" ]; then
+                reply '200' 'text/plain; charset=utf-8' "$(cat "$MAP_FILE")"
+            else
+                reply '200' 'text/plain; charset=utf-8' "$(default_map)"
+            fi
+        else
+            printf '%s\n' "$body_in" > "$MAP_FILE"
+            cp "$MAP_FILE" "$BASE/map.conf" 2>/dev/null || :
             reply '200' 'application/json; charset=utf-8' '{"ok":true}'
         fi
         ;;
