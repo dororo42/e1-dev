@@ -171,48 +171,63 @@ case "$path" in
 <title>E1 Stage</title>
 <style>
 :root{color-scheme:dark}
-body{font-family:system-ui,sans-serif;background:#101418;color:#dfe6ee;margin:0;padding:12px}
-button{background:#1c2733;color:#dfe6ee;border:1px solid #33475c;border-radius:6px;padding:8px 14px;font-size:14px}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
-.grid{display:grid;grid-template-columns:34px repeat(16,16px);gap:3px;margin:10px 0;width:max-content}
-.cell{width:16px;height:16px;background:#182028;border:1px solid #2a3a4c;border-radius:3px;padding:0}
-.cell.on{background:#3fa66b}
-.cell.play{outline:2px solid #ffd54f}
-.pads{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;max-width:380px}
-.pad{aspect-ratio:1.4;background:#1c2733;border:1px solid #33475c;border-radius:8px;display:flex;align-items:center;justify-content:center;user-select:none;touch-action:none}
-.pad.hit{background:#c98b2e}
-pre{background:#0b0f13;border:1px solid #223;border-radius:6px;padding:8px;overflow:auto;max-height:140px;font-size:12px}
-label{display:inline-flex;align-items:center;gap:4px;font-size:13px}
-input[type=range]{width:90px}
-a{color:#7fb3e0}
-h1{font-size:18px;margin:4px 0}
-small{color:#8aa}
+body{font-family:ui-monospace,'Cascadia Mono',Consolas,monospace;background:#0a0e12;color:#e6f0f6;margin:0;padding:14px}
+h1{font-size:15px;letter-spacing:4px;margin:0 0 12px;font-weight:700}
+h1 b{color:#35e07a}
+.st{font-size:11px;letter-spacing:2px;color:#5c7484}
+.st.on{color:#35e07a}
+button{font-family:inherit;background:#12181f;color:#e6f0f6;border:2px solid #2a3b4c;padding:7px 13px;font-size:12px;letter-spacing:1px;cursor:pointer}
+button:hover{border-color:#35e07a}
+button:active{transform:translate(1px,1px)}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.sec{font-size:10px;letter-spacing:3px;color:#5c7484;margin:16px 0 6px;border-bottom:1px solid #16212b;padding-bottom:3px}
+.bpm b{color:#fbbf24;font-size:15px}
+input[type=range]{accent-color:#35e07a;width:140px}
+.grid{display:grid;grid-template-columns:30px repeat(16,16px);gap:3px;width:max-content}
+.lbl{color:#5c7484;font-size:10px;align-self:center;letter-spacing:1px}
+.cell{width:16px;height:16px;background:#141c24;border:2px solid #223140;padding:0}
+.cell.on{background:#35e07a;border-color:#35e07a}
+.cell.play{border-color:#fbbf24}
+.pads{display:grid;grid-template-columns:repeat(4,74px);gap:6px}
+.pad{height:46px;background:#12181f;border:2px solid #2a3b4c;display:flex;align-items:center;justify-content:center;font-size:12px;color:#9fb6c7;user-select:none;touch-action:none;cursor:pointer}
+.pad.hit{background:#fbbf24;color:#0a0e12;border-color:#fbbf24}
+.fxs{display:grid;grid-template-columns:repeat(2,minmax(190px,280px));gap:8px 30px;width:max-content}
+.fx{display:flex;align-items:center;gap:8px;font-size:12px}
+.fx span{width:34px;color:#7c93a5;letter-spacing:1px}
+.fx b{width:26px;text-align:right;color:#fbbf24;font-weight:400}
+.fx input{flex:1;min-width:90px}
+pre{background:#0d1319;border:2px solid #1d2a36;padding:8px;overflow:auto;max-height:130px;font-size:11px;line-height:1.5;color:#9fe8c0}
+a{color:#35e07a;text-decoration:none;border-bottom:1px dotted #1e4a30;font-size:12px;letter-spacing:1px}
 </style>
-<h1>E1 Stage <small id="hb">connecting…</small></h1>
+<h1>E1<b>▮</b>STAGE <span id="hb" class="st">…</span></h1>
 <div class="row">
-<button id="play">▶ Play</button>
-<button id="stop">■ Stop</button>
-BPM <input id="bpmr" type="range" min="20" max="500" step="1"><span id="bpmt">–</span>
+<button id="play">▶</button>
+<button id="stop">■</button>
+<span class="bpm">BPM <b id="bpmt">–</b></span>
+<input id="bpmr" type="range" min="20" max="500" step="1">
 <button id="mode">LIVE</button>
 <button id="trk">T1</button>
 </div>
+<div class="sec">SEQUENCER</div>
 <div class="grid" id="grid"></div>
-<div class="row"><b>Live pads</b> <small>hold to sustain (note-off stops)</small></div>
+<div class="sec">PADS · hold = sustain</div>
 <div class="pads" id="pads"></div>
+<div class="sec">EFFECTS</div>
+<div class="fxs" id="sliders"></div>
 <div class="row">
-<button id="clr">Clear track</button>
-<button id="reton">Apply tone to grid</button>
-<a href="/tone">Tone</a><a href="/map">Pad map</a><a href="/api/status">JSON status</a>
+<button id="clr">CLR</button>
+<button id="reton">RETONIZE</button>
+<a href="/tone">TONE</a><a href="/map">PADMAP</a><a href="/api/status">JSON</a>
 </div>
-<div class="row" id="sliders"></div>
-<div class="row"><b>MIDI learn</b> <small>last events the pad sent</small></div>
+<div class="sec">MIDI LEARN</div>
 <pre id="midi">–</pre>
+<div class="sec">ENGINE</div>
 <div class="row">
 <form method="post" action="/api/control" style="display:inline">
 <input type="hidden" name="csrf" value="$TOKEN">
-<button name="action" value="start">Engine start</button>
-<button name="action" value="stop">Engine stop</button>
-<button name="action" value="restart">Engine restart</button>
+<button name="action" value="start">START</button>
+<button name="action" value="stop">STOP</button>
+<button name="action" value="restart">RESTART</button>
 </form>
 </div>
 <script>
@@ -220,7 +235,7 @@ var TOK='$TOKEN',S=null,tone={},slidersBox=document.getElementById('sliders');
 function cmd(c){fetch('/api/cmd?csrf='+TOK,{method:'POST',body:c})}
 var g=document.getElementById('grid'),cells=[];
 for(var t=0;t<4;t++){
-  var lab=document.createElement('div');lab.textContent='T'+(t+1);g.appendChild(lab);
+  var lab=document.createElement('div');lab.className='lbl';lab.textContent='T'+(t+1);g.appendChild(lab);
   cells[t]=[];
   for(var i=0;i<16;i++){
     var b=document.createElement('button');b.className='cell';
@@ -251,15 +266,17 @@ pads.addEventListener('pointercancel',padUp);
 pads.addEventListener('pointerleave',function(e){
   var d=e.target.closest('.pad');if(d)d.classList.remove('hit');
 });
-['cutoff','resonance','attack','decay','sustain','release','vol'].forEach(function(k){
-  var l=document.createElement('label');
-  l.innerHTML=k+' <input type="range" min="0" max="127" data-k="'+k+'">';
-  slidersBox.appendChild(l);
+[['CTO','cutoff'],['RES','resonance'],['ATT','attack'],['DEC','decay'],
+ ['SUS','sustain'],['REL','release'],['VOL','vol']].forEach(function(p){
+  var d=document.createElement('div');d.className='fx';
+  d.innerHTML='<span>'+p[0]+'</span><input type="range" min="0" max="127" data-k="'+p[1]+'" title="'+p[1]+'"><b>–</b>';
+  slidersBox.appendChild(d);
 });
 var toneTimer=null;
 slidersBox.addEventListener('input',function(e){
   var k=e.target.dataset.k;if(!k)return;
   tone[k]=e.target.value;
+  e.target.parentNode.querySelector('b').textContent=e.target.value;
   clearTimeout(toneTimer);toneTimer=setTimeout(pushTone,500);
 });
 function pushTone(){
@@ -278,8 +295,20 @@ document.getElementById('reton').onclick=function(){cmd('retonize')};
 var bpmr=document.getElementById('bpmr');
 bpmr.addEventListener('change',function(){cmd('bpm '+bpmr.value)});
 function render(s){
-  document.getElementById('hb').textContent=s.playing?'playing':'stopped';
+  var hb=document.getElementById('hb');
+  hb.textContent=s.playing?'● PLAYING':'○ STOPPED';
+  hb.className='st'+(s.playing?' on':'');
   document.getElementById('bpmt').textContent=s.bpm;
+  if(s.tone){
+    var inps=slidersBox.querySelectorAll('input');
+    for(var q=0;q<inps.length;q++){
+      var k=inps[q].dataset.k;
+      if(s.tone[k]!=null&&document.activeElement!==inps[q]){
+        inps[q].value=s.tone[k];
+        inps[q].parentNode.querySelector('b').textContent=s.tone[k];
+      }
+    }
+  }
   if(document.activeElement!==bpmr)bpmr.value=s.bpm;
   document.getElementById('mode').textContent=s.mode?'GRID':'LIVE';
   document.getElementById('trk').textContent='T'+(s.track+1);
@@ -362,15 +391,28 @@ EOF
         fi
         tone=$(printf '%s' "$tone" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/')
         body=$(cat <<EOF
-<!doctype html><meta charset="utf-8"><title>E1 tone</title>
-<h1>Tone</h1>
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>E1 TONE</title>
+<style>
+:root{color-scheme:dark}
+body{font-family:ui-monospace,'Cascadia Mono',Consolas,monospace;background:#0a0e12;color:#e6f0f6;margin:0;padding:14px}
+h1{font-size:15px;letter-spacing:4px;margin:0 0 12px}
+h1 b{color:#35e07a}
+textarea{width:100%;max-width:640px;background:#0d1319;color:#9fe8c0;border:2px solid #1d2a36;font-family:inherit;font-size:13px;padding:8px}
+button{font-family:inherit;background:#12181f;color:#e6f0f6;border:2px solid #2a3b4c;padding:7px 13px;font-size:12px;letter-spacing:1px;cursor:pointer}
+button:hover{border-color:#35e07a}
+p{font-size:12px;color:#7c93a5;line-height:1.7}
+a{color:#35e07a;text-decoration:none;border-bottom:1px dotted #1e4a30;font-size:12px;letter-spacing:1px}
+#msg{color:#fbbf24}
+</style>
+<h1>E1<b>▮</b>TONE</h1>
 <form id="f">
-<textarea id="t" rows="8" cols="60" style="width:100%;max-width:640px;font-family:monospace">$tone</textarea>
-<p><button type="submit">Apply</button> <span id="msg"></span></p>
+<textarea id="t" rows="8" cols="60">$tone</textarea>
+<p><button type="submit">APPLY</button> <span id="msg"></span></p>
 </form>
 <p>keys (0-127): osc1 osc2 osc2_scale attack decay sustain release cutoff resonance env_depth lfo trig_time duration vol<br>
 osc: 0=square 1=triangle 2=saw &middot; trig_time=0 sustains while the pad key is held</p>
-<p><a href="/?token=$TOKEN">back</a></p>
+<p><a href="/">◂ STAGE</a></p>
 <script>
 document.getElementById('f').onsubmit=function(e){
   e.preventDefault();
@@ -410,18 +452,24 @@ EOF
 <title>E1 pad map</title>
 <style>
 :root{color-scheme:dark}
-body{font-family:system-ui,sans-serif;background:#101418;color:#dfe6ee;margin:0;padding:12px}
-textarea{width:100%;max-width:640px;background:#0b0f13;color:#dfe6ee;border:1px solid #33475c;border-radius:6px;font-family:monospace;padding:8px}
-button{background:#1c2733;color:#dfe6ee;border:1px solid #33475c;border-radius:6px;padding:8px 14px}
-a{color:#7fb3e0}
+body{font-family:ui-monospace,'Cascadia Mono',Consolas,monospace;background:#0a0e12;color:#e6f0f6;margin:0;padding:14px}
+h1{font-size:15px;letter-spacing:4px;margin:0 0 12px}
+h1 b{color:#35e07a}
+h2{font-size:10px;letter-spacing:3px;color:#5c7484;margin:16px 0 6px;border-bottom:1px solid #16212b;padding-bottom:3px}
+textarea{width:100%;max-width:640px;background:#0d1319;color:#9fe8c0;border:2px solid #1d2a36;font-family:inherit;font-size:13px;padding:8px}
+button{font-family:inherit;background:#12181f;color:#e6f0f6;border:2px solid #2a3b4c;padding:7px 13px;font-size:12px;letter-spacing:1px;cursor:pointer}
+button:hover{border-color:#35e07a}
+a{color:#35e07a;text-decoration:none;border-bottom:1px dotted #1e4a30;font-size:12px;letter-spacing:1px}
+p{font-size:12px;color:#7c93a5;line-height:1.7}
+pre{background:#0d1319;border:2px solid #1d2a36;padding:8px;overflow:auto;max-height:130px;font-size:11px;line-height:1.5;color:#9fe8c0}
+#msg{color:#fbbf24}
 .padgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;max-width:520px}
-.padcell{display:flex;gap:4px;align-items:center;background:#0b0f13;border:1px solid #223;border-radius:6px;padding:4px 6px}
-.padcell span{color:#8aa;font-size:12px;min-width:22px}
-.padcell input{width:54px;background:#101418;color:#dfe6ee;border:1px solid #33475c;border-radius:4px;padding:4px}
+.padcell{display:flex;gap:4px;align-items:center;background:#0d1319;border:2px solid #1d2a36;padding:4px 6px}
+.padcell span{color:#5c7484;font-size:11px;min-width:24px;letter-spacing:1px}
+.padcell input{width:54px;background:#12181f;color:#e6f0f6;border:2px solid #2a3b4c;padding:4px;font-family:inherit}
 .padcell button{padding:2px 7px;font-size:12px}
-h2{font-size:15px;margin:14px 0 6px}
 </style>
-<h1>Pad map (/tmp/e1-map.conf)</h1>
+<h1>E1<b>▮</b>PADMAP <span style="font-size:10px;color:#5c7484">/tmp/e1-map.conf</span></h1>
 <h2>Pad notes</h2>
 <div id="pads" class="padgrid"></div>
 <h2>Full config</h2>
