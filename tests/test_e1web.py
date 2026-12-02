@@ -75,6 +75,46 @@ class ApiAuthTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), {"picoloop_pid": "1", "last_trigger": "66 64 0"})
 
+    def test_token_in_path_sets_cookie_and_redirects(self):
+        status, headers, _ = self.api(
+            f"GET /{TOKEN} HTTP/1.1\r\nHost: e1\r\n\r\n".encode()
+        )
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["location"], "/")
+        self.assertIn(f"e1tok={TOKEN}", headers["set-cookie"])
+
+    def test_token_in_path_with_subpath_redirects_to_subpath(self):
+        status, headers, _ = self.api(
+            f"GET /{TOKEN}/tone HTTP/1.1\r\nHost: e1\r\n\r\n".encode()
+        )
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["location"], "/tone")
+
+    def test_cookie_session_authenticates_without_query_token(self):
+        status, _, body = self.api(
+            b"GET /api/status HTTP/1.1\r\nHost: e1\r\n"
+            + f"Cookie: e1tok={TOKEN}".encode()
+            + b"\r\n\r\n"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["picoloop_pid"], "1")
+        status, _, body = self.api(
+            b"GET / HTTP/1.1\r\nHost: e1\r\n"
+            + f"Cookie: e1tok={TOKEN}; other=1".encode()
+            + b"\r\n\r\n"
+        )
+        self.assertEqual(status, 200)
+        self.assertNotIn("Token:", body)
+        self.assertIn("START", body)
+
+    def test_wrong_cookie_is_rejected(self):
+        status, _, body = self.api(
+            b"GET /api/status HTTP/1.1\r\nHost: e1\r\n"
+            b"Cookie: e1tok=deadbeefdeadbeefdeadbeef\r\n\r\n"
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("Token:", body)
+
     def test_control_post_without_csrf_is_forbidden(self):
         status, _, body = run_api(
             self.base,

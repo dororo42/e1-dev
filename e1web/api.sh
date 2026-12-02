@@ -34,6 +34,19 @@ has_csrf() {
     esac
 }
 
+# Session auth: ?token=... (legacy), e1tok cookie (set after first token-path
+# visit) — so a single bookmark like http://<ip>:18080/<TOKEN> works from
+# then on with no query string in any URL.
+is_authed() {
+    has_query_token "$1" && return 0
+    case " $(printf '%s' "$cookie_hdr" | tr ';' ' ') " in
+        *" e1tok=$TOKEN "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+cookie_hdr=
+
 IFS= read -r -t 3 -n 1024 line || exit 0
 line=${line%"$cr"}
 method=${line%% *}
@@ -54,6 +67,9 @@ while [ "$count" -lt 24 ]; do
             value=$(printf '%s' "$header" | cut -d: -f2 | tr -d ' ')
             case "$value" in ''|*[!0-9]*) content_length=0 ;; *) content_length=$value ;; esac
             ;;
+        cookie:*)
+            cookie_hdr=$(printf '%s' "$header" | cut -d: -f2-)
+            ;;
     esac
     count=$((count + 1))
 done
@@ -64,10 +80,19 @@ if [ "$content_length" -gt 0 ]; then
     body_in=$(dd bs=1 count="$content_length" 2>/dev/null || :)
 fi
 
+# Token-in-path entry: /<TOKEN> or /<TOKEN>/rest...  -> set session cookie,
+# 302 to the clean path.  Bookmark once; no ?token= anywhere afterwards.
+if [ -n "$TOKEN" ] && { [ "$path" = "/$TOKEN" ] || [ "${path#/$TOKEN/}" != "$path" ]; }; then
+    subpath=${path#/$TOKEN}
+    [ -n "$subpath" ] || subpath=/
+    printf 'HTTP/1.1 302 Found\r\nSet-Cookie: e1tok=%s; Path=/; Max-Age=2592000; SameSite=Lax\r\nLocation: %s\r\nConnection: close\r\n\r\n' "$TOKEN" "$subpath"
+    exit 0
+fi
+
 case "$path" in
     /|/api/status)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
-        has_query_token "$query" || {
+        is_authed "$query" || {
             body='<!doctype html><meta charset="utf-8"><title>E1 token</title><h1>E1 Audio Node</h1><form method="get" action="/">Token: <input name="token"><input type="submit"></form>'
             reply '200' 'text/html; charset=utf-8' "$body"
             exit 0
@@ -79,7 +104,7 @@ case "$path" in
         ;;
     /tone)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
-        has_query_token "$query" || {
+        is_authed "$query" || {
             body='<!doctype html><meta charset="utf-8"><title>E1 token</title><h1>E1 Audio Node</h1><form method="get" action="/tone">Token: <input name="token"><input type="submit"></form>'
             reply '200' 'text/html; charset=utf-8' "$body"
             exit 0
@@ -87,7 +112,7 @@ case "$path" in
         ;;
     /api/tone)
         if [ "$method" = GET ]; then
-            has_query_token "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
         elif [ "$method" = POST ]; then
             has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
         else
