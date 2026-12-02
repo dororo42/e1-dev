@@ -112,6 +112,9 @@ if [ -n "$TOKEN" ] && ! has_cookie && has_query_token "$query"; then
 fi
 
 case "$path" in
+    /style.css)
+        [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
+        ;;
     /|/api/status)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
         is_authed "$query" || {
@@ -165,41 +168,77 @@ case "$path" in
 esac
 
 case "$path" in
+    /style.css)
+        body=$(cat <<'CSSEOF'
+:root,[data-theme=dark]{
+ --bg:#0a0e12;--panel:#12181f;--deep:#0d1319;--line:#2a3b4c;--line2:#1d2a36;
+ --txt:#e6f0f6;--dim:#5c7484;--acc:#35e07a;--acc2:#fbbf24;--ink:#0a0e12;
+ --glow:none;--scan:none}
+[data-theme=light]{
+ --bg:#eef1f5;--panel:#ffffff;--deep:#e6ebf1;--line:#b9c6d3;--line2:#d5dee7;
+ --txt:#17222e;--dim:#75869a;--acc:#0d9150;--acc2:#b26a00;--ink:#ffffff;
+ --glow:none;--scan:none}
+[data-theme=cyber]{
+ --bg:#090016;--panel:#170a2f;--deep:#120726;--line:#4321a8;--line2:#2a1568;
+ --txt:#eadeff;--dim:#9d86c9;--acc:#00e5ff;--acc2:#ff2ec4;--ink:#090016;
+ --glow:0 0 8px var(--acc);--scan:linear-gradient(rgba(255,46,196,.05) 50%,rgba(0,229,255,.05) 50%)}
+html{color-scheme:dark}
+[data-theme=light]{color-scheme:light}
+body{font-family:ui-monospace,'Cascadia Mono',Consolas,monospace;background:var(--bg);
+ background-image:var(--scan);background-size:100% 4px;color:var(--txt);margin:0;padding:14px}
+main{width:min(600px,100%)}
+h1{font-size:15px;letter-spacing:4px;margin:0 0 12px;font-weight:700;display:flex;align-items:center;gap:8px}
+h1 b{color:var(--acc)}
+h2{font-size:10px;letter-spacing:3px;color:var(--dim);margin:16px 0 6px;border-bottom:1px solid var(--line2);padding-bottom:3px}
+.st{font-size:11px;letter-spacing:2px;color:var(--dim)}
+.st.on{color:var(--acc)}
+button{font-family:inherit;background:var(--panel);color:var(--txt);border:2px solid var(--line);
+ padding:7px 13px;font-size:12px;letter-spacing:1px;cursor:pointer}
+button:hover{border-color:var(--acc)}
+button:active{transform:translate(1px,1px)}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.sec{font-size:10px;letter-spacing:3px;color:var(--dim);margin:16px 0 6px;border-bottom:1px solid var(--line2);padding-bottom:3px}
+#thm{margin-left:auto;font-size:10px;padding:4px 8px}
+.bpm b{color:var(--acc2);font-size:15px}
+input[type=range]{accent-color:var(--acc);width:140px}
+.grid{display:grid;grid-template-columns:34px repeat(16,1fr);gap:4px;width:100%}
+.lbl{color:var(--dim);font-size:10px;align-self:center;letter-spacing:1px}
+.cell{aspect-ratio:1;background:var(--deep);border:2px solid var(--line2);padding:0}
+.cell.on{background:var(--acc);border-color:var(--acc);box-shadow:var(--glow)}
+.cell.play{border-color:var(--acc2)}
+.pads{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;width:100%}
+.pad{height:56px;background:var(--panel);border:2px solid var(--line);display:flex;align-items:center;
+ justify-content:center;font-size:12px;color:var(--dim);user-select:none;touch-action:none;cursor:pointer}
+.pad.hit{background:var(--acc2);color:var(--ink);border-color:var(--acc2);box-shadow:var(--glow)}
+.fxs{display:grid;grid-template-columns:repeat(2,1fr);gap:8px 30px;width:100%}
+.fx{display:flex;align-items:center;gap:8px;font-size:12px}
+.fx span{width:34px;color:var(--dim);letter-spacing:1px}
+.fx b{width:28px;text-align:right;color:var(--acc2);font-weight:400}
+.fx input{flex:1;min-width:80px;width:auto}
+pre{background:var(--deep);border:2px solid var(--line2);padding:8px;overflow:auto;max-height:130px;
+ font-size:11px;line-height:1.5;color:var(--acc);margin:0}
+a{color:var(--acc);text-decoration:none;border-bottom:1px dotted var(--line);font-size:12px;letter-spacing:1px}
+p{font-size:12px;color:var(--dim);line-height:1.7}
+textarea{width:100%;max-width:600px;background:var(--deep);color:var(--acc);border:2px solid var(--line2);
+ font-family:inherit;font-size:13px;padding:8px;box-sizing:border-box}
+#msg{color:var(--acc2)}
+.padgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;width:100%}
+.padcell{display:flex;gap:4px;align-items:center;background:var(--deep);border:2px solid var(--line2);padding:4px 6px}
+.padcell span{color:var(--dim);font-size:11px;min-width:24px;letter-spacing:1px}
+.padcell input{width:54px;background:var(--panel);color:var(--txt);border:2px solid var(--line);padding:4px;font-family:inherit}
+.padcell button{padding:2px 7px;font-size:12px}
+CSSEOF
+)
+        reply '200' 'text/css; charset=utf-8' "$body"
+        ;;
     /)
         body=$(cat <<EOF
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>E1 Stage</title>
-<style>
-:root{color-scheme:dark}
-body{font-family:ui-monospace,'Cascadia Mono',Consolas,monospace;background:#0a0e12;color:#e6f0f6;margin:0;padding:14px}
-h1{font-size:15px;letter-spacing:4px;margin:0 0 12px;font-weight:700}
-h1 b{color:#35e07a}
-.st{font-size:11px;letter-spacing:2px;color:#5c7484}
-.st.on{color:#35e07a}
-button{font-family:inherit;background:#12181f;color:#e6f0f6;border:2px solid #2a3b4c;padding:7px 13px;font-size:12px;letter-spacing:1px;cursor:pointer}
-button:hover{border-color:#35e07a}
-button:active{transform:translate(1px,1px)}
-.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0}
-.sec{font-size:10px;letter-spacing:3px;color:#5c7484;margin:16px 0 6px;border-bottom:1px solid #16212b;padding-bottom:3px}
-.bpm b{color:#fbbf24;font-size:15px}
-input[type=range]{accent-color:#35e07a;width:140px}
-.grid{display:grid;grid-template-columns:30px repeat(16,16px);gap:3px;width:max-content}
-.lbl{color:#5c7484;font-size:10px;align-self:center;letter-spacing:1px}
-.cell{width:16px;height:16px;background:#141c24;border:2px solid #223140;padding:0}
-.cell.on{background:#35e07a;border-color:#35e07a}
-.cell.play{border-color:#fbbf24}
-.pads{display:grid;grid-template-columns:repeat(4,74px);gap:6px}
-.pad{height:46px;background:#12181f;border:2px solid #2a3b4c;display:flex;align-items:center;justify-content:center;font-size:12px;color:#9fb6c7;user-select:none;touch-action:none;cursor:pointer}
-.pad.hit{background:#fbbf24;color:#0a0e12;border-color:#fbbf24}
-.fxs{display:grid;grid-template-columns:repeat(2,minmax(190px,280px));gap:8px 30px;width:max-content}
-.fx{display:flex;align-items:center;gap:8px;font-size:12px}
-.fx span{width:34px;color:#7c93a5;letter-spacing:1px}
-.fx b{width:26px;text-align:right;color:#fbbf24;font-weight:400}
-.fx input{flex:1;min-width:90px}
-pre{background:#0d1319;border:2px solid #1d2a36;padding:8px;overflow:auto;max-height:130px;font-size:11px;line-height:1.5;color:#9fe8c0}
-a{color:#35e07a;text-decoration:none;border-bottom:1px dotted #1e4a30;font-size:12px;letter-spacing:1px}
-</style>
-<h1>E1<b>▮</b>STAGE <span id="hb" class="st">…</span></h1>
+<link rel=stylesheet href=/style.css>
+<script>(function(){var t=localStorage.e1theme||'dark';document.documentElement.dataset.theme=t})()</script>
+<h1>E1<b>▮</b>STAGE <span id="hb" class="st">…</span><button id="thm">DARK</button></h1>
+<main>
 <div class="row">
 <button id="play">▶</button>
 <button id="stop">■</button>
@@ -230,6 +269,7 @@ a{color:#35e07a;text-decoration:none;border-bottom:1px dotted #1e4a30;font-size:
 <button name="action" value="restart">RESTART</button>
 </form>
 </div>
+</main>
 <script>
 var TOK='$TOKEN',S=null,tone={},slidersBox=document.getElementById('sliders');
 function cmd(c){fetch('/api/cmd?csrf='+TOK,{method:'POST',body:c})}
@@ -328,6 +368,11 @@ function poll(){
   }).catch(function(){document.getElementById('hb').textContent='engine offline'});
 }
 setInterval(poll,400);poll();
+var th=document.getElementById('thm'),themes=['dark','light','cyber'];
+th.textContent=(localStorage.e1theme||'dark').toUpperCase();
+th.onclick=function(){var i=themes.indexOf(document.documentElement.dataset.theme||'dark');
+ var t=themes[(i+1)%themes.length];document.documentElement.dataset.theme=t;
+ localStorage.e1theme=t;th.textContent=t.toUpperCase()};
 </script>
 EOF
 )
@@ -393,19 +438,10 @@ EOF
         body=$(cat <<EOF
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>E1 TONE</title>
-<style>
-:root{color-scheme:dark}
-body{font-family:ui-monospace,'Cascadia Mono',Consolas,monospace;background:#0a0e12;color:#e6f0f6;margin:0;padding:14px}
-h1{font-size:15px;letter-spacing:4px;margin:0 0 12px}
-h1 b{color:#35e07a}
-textarea{width:100%;max-width:640px;background:#0d1319;color:#9fe8c0;border:2px solid #1d2a36;font-family:inherit;font-size:13px;padding:8px}
-button{font-family:inherit;background:#12181f;color:#e6f0f6;border:2px solid #2a3b4c;padding:7px 13px;font-size:12px;letter-spacing:1px;cursor:pointer}
-button:hover{border-color:#35e07a}
-p{font-size:12px;color:#7c93a5;line-height:1.7}
-a{color:#35e07a;text-decoration:none;border-bottom:1px dotted #1e4a30;font-size:12px;letter-spacing:1px}
-#msg{color:#fbbf24}
-</style>
-<h1>E1<b>▮</b>TONE</h1>
+<link rel=stylesheet href=/style.css>
+<script>(function(){var t=localStorage.e1theme||'dark';document.documentElement.dataset.theme=t})()</script>
+<h1>E1<b>▮</b>TONE<button id="thm">DARK</button></h1>
+<main>
 <form id="f">
 <textarea id="t" rows="8" cols="60">$tone</textarea>
 <p><button type="submit">APPLY</button> <span id="msg"></span></p>
@@ -413,7 +449,13 @@ a{color:#35e07a;text-decoration:none;border-bottom:1px dotted #1e4a30;font-size:
 <p>keys (0-127): osc1 osc2 osc2_scale attack decay sustain release cutoff resonance env_depth lfo trig_time duration vol<br>
 osc: 0=square 1=triangle 2=saw &middot; trig_time=0 sustains while the pad key is held</p>
 <p><a href="/">◂ STAGE</a></p>
+</main>
 <script>
+var th=document.getElementById('thm'),themes=['dark','light','cyber'];
+th.textContent=(localStorage.e1theme||'dark').toUpperCase();
+th.onclick=function(){var i=themes.indexOf(document.documentElement.dataset.theme||'dark');
+ var t=themes[(i+1)%themes.length];document.documentElement.dataset.theme=t;
+ localStorage.e1theme=t;th.textContent=t.toUpperCase()};
 document.getElementById('f').onsubmit=function(e){
   e.preventDefault();
   fetch('/api/tone?csrf=$TOKEN',{method:'POST',headers:{'Content-Type':'text/plain'},
@@ -449,27 +491,11 @@ EOF
         map=$(printf '%s' "$map" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/')
         body=$(cat <<EOF
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>E1 pad map</title>
-<style>
-:root{color-scheme:dark}
-body{font-family:ui-monospace,'Cascadia Mono',Consolas,monospace;background:#0a0e12;color:#e6f0f6;margin:0;padding:14px}
-h1{font-size:15px;letter-spacing:4px;margin:0 0 12px}
-h1 b{color:#35e07a}
-h2{font-size:10px;letter-spacing:3px;color:#5c7484;margin:16px 0 6px;border-bottom:1px solid #16212b;padding-bottom:3px}
-textarea{width:100%;max-width:640px;background:#0d1319;color:#9fe8c0;border:2px solid #1d2a36;font-family:inherit;font-size:13px;padding:8px}
-button{font-family:inherit;background:#12181f;color:#e6f0f6;border:2px solid #2a3b4c;padding:7px 13px;font-size:12px;letter-spacing:1px;cursor:pointer}
-button:hover{border-color:#35e07a}
-a{color:#35e07a;text-decoration:none;border-bottom:1px dotted #1e4a30;font-size:12px;letter-spacing:1px}
-p{font-size:12px;color:#7c93a5;line-height:1.7}
-pre{background:#0d1319;border:2px solid #1d2a36;padding:8px;overflow:auto;max-height:130px;font-size:11px;line-height:1.5;color:#9fe8c0}
-#msg{color:#fbbf24}
-.padgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;max-width:520px}
-.padcell{display:flex;gap:4px;align-items:center;background:#0d1319;border:2px solid #1d2a36;padding:4px 6px}
-.padcell span{color:#5c7484;font-size:11px;min-width:24px;letter-spacing:1px}
-.padcell input{width:54px;background:#12181f;color:#e6f0f6;border:2px solid #2a3b4c;padding:4px;font-family:inherit}
-.padcell button{padding:2px 7px;font-size:12px}
-</style>
-<h1>E1<b>▮</b>PADMAP <span style="font-size:10px;color:#5c7484">/tmp/e1-map.conf</span></h1>
+<title>E1 PADMAP</title>
+<link rel=stylesheet href=/style.css>
+<script>(function(){var t=localStorage.e1theme||'dark';document.documentElement.dataset.theme=t})()</script>
+<h1>E1<b>▮</b>PADMAP <span style="font-size:10px;color:var(--dim)">/tmp/e1-map.conf</span><button id="thm">DARK</button></h1>
+<main>
 <h2>Pad notes</h2>
 <div id="pads" class="padgrid"></div>
 <h2>Full config</h2>
@@ -484,9 +510,15 @@ btn_*: note number of function button (-1 = off)</p>
 <h2>MIDI learn</h2>
 <pre id="midi">loading…</pre>
 <p>按 pad 后这里出现事件，点表格里的 ← 把最近一条 note 分配给该 pad。</p>
-<p><a href="/">back</a></p>
+<p><a href="/">◂ STAGE</a></p>
+</main>
 <script>
 var TOK='$TOKEN',lastNote=null;
+var th=document.getElementById('thm'),themes=['dark','light','cyber'];
+th.textContent=(localStorage.e1theme||'dark').toUpperCase();
+th.onclick=function(){var i=themes.indexOf(document.documentElement.dataset.theme||'dark');
+ var t=themes[(i+1)%themes.length];document.documentElement.dataset.theme=t;
+ localStorage.e1theme=t;th.textContent=t.toUpperCase()};
 var ta=document.getElementById('t');
 function parse(){var o={};ta.value.split(/\s+/).forEach(function(kv){var i=kv.indexOf('=');if(i>0)o[kv.slice(0,i)]=kv.slice(i+1)});return o}
 function serialize(o){
