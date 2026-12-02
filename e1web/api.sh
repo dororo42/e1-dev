@@ -174,8 +174,8 @@ case "$path" in
 body{font-family:system-ui,sans-serif;background:#101418;color:#dfe6ee;margin:0;padding:12px}
 button{background:#1c2733;color:#dfe6ee;border:1px solid #33475c;border-radius:6px;padding:8px 14px;font-size:14px}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
-.grid{display:grid;grid-template-columns:34px repeat(16,1fr);gap:4px;margin:10px 0}
-.cell{aspect-ratio:1;background:#182028;border:1px solid #2a3a4c;border-radius:4px;padding:0}
+.grid{display:grid;grid-template-columns:34px repeat(16,16px);gap:3px;margin:10px 0;width:max-content}
+.cell{width:16px;height:16px;background:#182028;border:1px solid #2a3a4c;border-radius:3px;padding:0}
 .cell.on{background:#3fa66b}
 .cell.play{outline:2px solid #ffd54f}
 .pads{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;max-width:380px}
@@ -414,24 +414,69 @@ body{font-family:system-ui,sans-serif;background:#101418;color:#dfe6ee;margin:0;
 textarea{width:100%;max-width:640px;background:#0b0f13;color:#dfe6ee;border:1px solid #33475c;border-radius:6px;font-family:monospace;padding:8px}
 button{background:#1c2733;color:#dfe6ee;border:1px solid #33475c;border-radius:6px;padding:8px 14px}
 a{color:#7fb3e0}
+.padgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;max-width:520px}
+.padcell{display:flex;gap:4px;align-items:center;background:#0b0f13;border:1px solid #223;border-radius:6px;padding:4px 6px}
+.padcell span{color:#8aa;font-size:12px;min-width:22px}
+.padcell input{width:54px;background:#101418;color:#dfe6ee;border:1px solid #33475c;border-radius:4px;padding:4px}
+.padcell button{padding:2px 7px;font-size:12px}
+h2{font-size:15px;margin:14px 0 6px}
 </style>
 <h1>Pad map (/tmp/e1-map.conf)</h1>
+<h2>Pad notes</h2>
+<div id="pads" class="padgrid"></div>
+<h2>Full config</h2>
 <form id="f">
 <textarea id="t" rows="10">$map</textarea>
 <p><button type="submit">Apply</button> <span id="msg"></span></p>
 </form>
 <p>pad_base: first pad note (16 pads) &middot; pad_mode 0=live 1=grid &middot; track 0-3<br>
+pad1..pad16: per-pad note override (unset = pad_base + index-1)<br>
 cc_first: first knob CC &middot; knob1..8 = bpm vol cutoff resonance attack decay sustain release lfo env_depth osc1 osc2 osc2_scale fx_depth<br>
 btn_*: note number of function button (-1 = off)</p>
 <h2>MIDI learn</h2>
 <pre id="midi">loading…</pre>
+<p>按 pad 后这里出现事件，点表格里的 ← 把最近一条 note 分配给该 pad。</p>
 <p><a href="/">back</a></p>
 <script>
-var TOK='$TOKEN';
+var TOK='$TOKEN',lastNote=null;
+var ta=document.getElementById('t');
+function parse(){var o={};ta.value.split(/\s+/).forEach(function(kv){var i=kv.indexOf('=');if(i>0)o[kv.slice(0,i)]=kv.slice(i+1)});return o}
+function serialize(o){
+  var l1=[],l2=[],l3=[],l4=[];
+  ['pad_base','pad_mode','track','cc_first'].forEach(function(k){if(o[k]!=null)l1.push(k+'='+o[k])});
+  for(var i=1;i<=8;i++)if(o['knob'+i]!=null)l2.push('knob'+i+'='+o['knob'+i]);
+  ['btn_play','btn_stop','btn_mode','btn_track','btn_clear'].forEach(function(k){if(o[k]!=null)l3.push(k+'='+o[k])});
+  for(i=1;i<=16;i++)if(o['pad'+i]!=null)l4.push('pad'+i+'='+o['pad'+i]);
+  return [l1.join(' '),l2.join(' '),l3.join(' '),l4.join(' ')].filter(function(x){return x}).join('\n');
+}
+function renderPads(){
+  var o=parse(),base=o.pad_base!=null?+o.pad_base:52;
+  var box=document.getElementById('pads');box.innerHTML='';
+  for(var i=1;i<=16;i++){
+    var w=document.createElement('div');w.className='padcell';
+    var lab=document.createElement('span');lab.textContent='P'+i;
+    var inp=document.createElement('input');inp.type='number';inp.min=0;inp.max=127;
+    inp.value=o['pad'+i]!=null?o['pad'+i]:base+i-1;
+    inp.dataset.i=i;
+    var btn=document.createElement('button');btn.textContent='\u2190';btn.title='assign last learned note';
+    btn.onclick=function(){
+      if(lastNote==null)return;
+      var x=this.parentNode.querySelector('input');
+      x.value=lastNote;x.dispatchEvent(new Event('change'));
+    };
+    w.appendChild(lab);w.appendChild(inp);w.appendChild(btn);box.appendChild(w);
+  }
+}
+document.getElementById('pads').addEventListener('change',function(e){
+  var inp=e.target;if(inp.tagName!=='INPUT')return;
+  var o=parse();o['pad'+inp.dataset.i]=inp.value;ta.value=serialize(o);
+});
+ta.addEventListener('input',renderPads);
+renderPads();
 document.getElementById('f').onsubmit=function(e){
   e.preventDefault();
   fetch('/api/map?csrf='+TOK,{method:'POST',headers:{'Content-Type':'text/plain'},
-    body:document.getElementById('t').value})
+    body:ta.value})
   .then(function(r){return r.json()})
   .then(function(j){document.getElementById('msg').textContent=j.ok?'saved':'error: '+(j.error||'?')})
   .catch(function(){document.getElementById('msg').textContent='fetch failed'});
@@ -439,6 +484,11 @@ document.getElementById('f').onsubmit=function(e){
 function poll(){
   fetch('/api/state').then(function(r){return r.json()}).then(function(s){
     document.getElementById('midi').textContent=(s.midi||['no events yet']).join('\n');
+    var ev=(s.midi||[]);
+    for(var i=ev.length-1;i>=0;i--){
+      var m=ev[i].match(/^note (\d+) /);
+      if(m){lastNote=+m[1];break}
+    }
   }).catch(function(){});
 }
 setInterval(poll,1000);poll();

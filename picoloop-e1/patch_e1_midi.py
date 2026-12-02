@@ -66,13 +66,15 @@ struct e1_map
   int cc_first;                    /* first knob CC number */
   int knob[8];                     /* param id per knob */
   int btn_play, btn_stop, btn_mode, btn_track, btn_clear; /* note ids, -1=off */
+  int pad_note[16];                /* per-pad note override, -1 = pad_base+i */
 };
 static struct e1_map e1_map =
 {
   52, 0, 0, 1,
   { E1P_BPM, E1P_CUTOFF, E1P_RESONANCE, E1P_ATTACK, E1P_DECAY,
     E1P_SUSTAIN, E1P_RELEASE, E1P_VOL },
-  -1, -1, -1, -1, -1
+  -1, -1, -1, -1, -1,
+  { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 }
 };
 static time_t e1_map_mtime = 0;
 
@@ -190,6 +192,22 @@ static void e1_map_set_key(char *tok)
   else if (!strcmp(k, "btn_mode"))  e1_map.btn_mode = n;
   else if (!strcmp(k, "btn_track")) e1_map.btn_track = n;
   else if (!strcmp(k, "btn_clear")) e1_map.btn_clear = n;
+  else if (!strncmp(k, "pad", 3) && strlen(k) == 4 && k[3] >= '1' && k[3] <= '9')
+    e1_map.pad_note[k[3] - '1'] = n;
+  else if (!strncmp(k, "pad1", 4) && strlen(k) == 5 && k[4] >= '0' && k[4] <= '6')
+    e1_map.pad_note[9 + (k[4] - '0')] = n;  /* pad10..pad16 -> idx 9..15 */
+}
+
+/* pad index for a received note: explicit pad<i> wins, else pad_base+i */
+static int e1_pad_index(int note)
+{
+  int i, expect;
+  for (i = 0; i < 16; i++)
+    {
+      expect = (e1_map.pad_note[i] >= 0) ? e1_map.pad_note[i] : e1_map.pad_base + i;
+      if (note == expect) return i;
+    }
+  return -1;
 }
 
 /* generic "key=value" hot loader; returns 1 when the file was re-parsed */
@@ -351,8 +369,8 @@ static void e1_handle_note(int note, int vel, bool on)
 
   if (e1_map.pad_mode == 1)
     {
-      int idx = note - e1_map.pad_base;
-      if (idx >= 0 && idx < MAX_STEP_PER_TRACK && on)
+      int idx = e1_pad_index(note);
+      if (idx >= 0 && on)
         e1_grid_set(e1_map.track, idx, P[e1_map.track].getPatternElement(idx).get(NOTE_ON) ? 0 : 1);
       return;
     }
