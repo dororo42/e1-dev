@@ -20,13 +20,14 @@ BRIDGE_SH = REPO / "picoloop-e1" / "tools" / "e1-ble-midi-bridge.sh"
 TOKEN = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
 
 
-def run_api(base: pathlib.Path, request: bytes) -> tuple[int, dict, str]:
+def run_api(base: pathlib.Path, request: bytes, env: dict | None = None) -> tuple[int, dict, str]:
     proc = subprocess.run(
         ["bash", str(API_SH), str(base)],
         input=request,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         timeout=15,
+        env=env,
     )
     out = proc.stdout
     head, _, body = out.partition(b"\r\n\r\n")
@@ -49,9 +50,15 @@ class ApiAuthTests(unittest.TestCase):
         (self.base / "control.sh").write_text(
             "#!/bin/sh\nprintf 'stub %s\\n' \"$1\"\n"
         )
+        self.tone_file = self.base / "tone-live.conf"
+        self.env = dict(os.environ)
+        self.env["E1_TONE_FILE"] = str(self.tone_file)
 
     def tearDown(self):
         shutil.rmtree(self.base, ignore_errors=True)
+
+    def api(self, request: bytes):
+        return run_api(self.base, request, env=self.env)
 
     def test_get_status_without_token_returns_login_form(self):
         status, _, body = run_api(
@@ -89,6 +96,66 @@ class ApiAuthTests(unittest.TestCase):
         data = json.loads(body)
         self.assertEqual(data["action"], "restart")
         self.assertIn("stub restart", data["result"])
+
+    def test_get_tone_without_token_is_unauthorized(self):
+        status, _, body = self.api(b"GET /api/tone HTTP/1.1\r\n\r\n")
+        self.assertEqual(status, 401)
+        self.assertIn("bad_token", body)
+
+    def test_get_tone_with_token_returns_defaults(self):
+        status, _, body = self.api(
+            f"GET /api/tone?token={TOKEN} HTTP/1.1\r\n\r\n".encode()
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("osc1=0", body)
+        self.assertIn("vol=127", body)
+        self.assertIn("trig_time=0", body)
+
+    def test_post_tone_without_csrf_is_forbidden(self):
+        payload = b"vol=99"
+        request = (
+            b"POST /api/tone HTTP/1.1\r\nContent-Length: "
+            + str(len(payload)).encode()
+            + b"\r\n\r\n"
+            + payload
+        )
+        status, _, body = self.api(request)
+        self.assertEqual(status, 403)
+        self.assertIn("bad_csrf", body)
+        self.assertFalse(self.tone_file.exists())
+
+    def test_post_tone_with_csrf_writes_live_and_backup(self):
+        payload = "osc1=2\nvol=80\n".encode()
+        request = (
+            b"POST /api/tone?csrf=" + TOKEN.encode() + b" HTTP/1.1\r\nContent-Length: "
+            + str(len(payload)).encode()
+            + b"\r\n\r\n"
+            + payload
+        )
+        status, _, body = self.api(request)
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        self.assertIn("osc1=2", self.tone_file.read_text())
+        self.assertIn("vol=80", self.tone_file.read_text())
+        backup = (self.base / "tone.conf").read_text()
+        self.assertIn("osc1=2", backup)
+        # engine hot-reload contract: GET now returns the saved values
+        status, _, body = self.api(
+            f"GET /api/tone?token={TOKEN} HTTP/1.1\r\n\r\n".encode()
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("vol=80", body)
+
+    def test_tone_page_requires_token_and_renders_editor(self):
+        status, _, body = self.api(b"GET /tone HTTP/1.1\r\nHost: e1\r\n\r\n")
+        self.assertEqual(status, 200)
+        self.assertIn("Token:", body)
+        status, _, body = self.api(
+            f"GET /tone?token={TOKEN} HTTP/1.1\r\nHost: e1\r\n\r\n".encode()
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("<textarea", body)
+        self.assertIn("/api/tone?csrf=", body)
 
 
 class ApiJsonSafetyTests(unittest.TestCase):
