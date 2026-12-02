@@ -32,6 +32,10 @@ kill_pidfile() {
 
 start_engine() {
     mkdir -p "$BASE" "$AUDIO/tools"
+    # /tmp is wiped on reboot; restore the persisted tone from sdcard.
+    if [ -f "$BASE/tone.conf" ]; then
+        cp "$BASE/tone.conf" /tmp/e1-tone.conf
+    fi
     if [ ! -p "$FIFO" ]; then
         rm -f "$FIFO"
         mkfifo "$FIFO"

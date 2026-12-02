@@ -3,7 +3,13 @@ set -eu
 
 BASE=${1:-/mnt/sdcard/e1-linux/e1web}
 TOKEN=$(cat "$BASE/token" 2>/dev/null || :)
+TONE_FILE=${E1_TONE_FILE:-/tmp/e1-tone.conf}
 cr=$(printf '\r')
+
+# Must match the engine defaults in patch_e1_midi.py (8-bit lead).
+default_tone() {
+    printf 'osc1=0 osc2=0 osc2_scale=12 attack=4 decay=30 sustain=110 release=24 cutoff=110 resonance=50 env_depth=96 lfo=0 trig_time=0 duration=96 vol=127\n'
+}
 
 reply() {
     code=$1
@@ -71,6 +77,24 @@ case "$path" in
         [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
         has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
         ;;
+    /tone)
+        [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
+        has_query_token "$query" || {
+            body='<!doctype html><meta charset="utf-8"><title>E1 token</title><h1>E1 Audio Node</h1><form method="get" action="/tone">Token: <input name="token"><input type="submit"></form>'
+            reply '200' 'text/html; charset=utf-8' "$body"
+            exit 0
+        }
+        ;;
+    /api/tone)
+        if [ "$method" = GET ]; then
+            has_query_token "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+        elif [ "$method" = POST ]; then
+            has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+        else
+            reply '405' 'text/plain' 'method not allowed'
+            exit 0
+        fi
+        ;;
     *)
         reply '404' 'text/plain' 'not found'
         exit 0
@@ -91,7 +115,7 @@ case "$path" in
 <button name="action" value="restart">RESTART</button>
 </form>
 <pre>$status</pre>
-<p><a href="/api/status?token=$TOKEN">JSON status</a></p>
+<p><a href="/tone?token=$TOKEN">Tone editor</a> &middot; <a href="/api/status?token=$TOKEN">JSON status</a></p>
 EOF
 )
         reply '200' 'text/html; charset=utf-8' "$body"
@@ -131,5 +155,49 @@ EOF
                 reply '400' 'application/json; charset=utf-8' '{"error":"bad_action"}'
                 ;;
         esac
+        ;;
+    /tone)
+        if [ -f "$TONE_FILE" ]; then
+            tone=$(cat "$TONE_FILE")
+        else
+            tone=$(default_tone)
+        fi
+        tone=$(printf '%s' "$tone" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/')
+        body=$(cat <<EOF
+<!doctype html><meta charset="utf-8"><title>E1 tone</title>
+<h1>Tone</h1>
+<form id="f">
+<textarea id="t" rows="8" cols="60" style="width:100%;max-width:640px;font-family:monospace">$tone</textarea>
+<p><button type="submit">Apply</button> <span id="msg"></span></p>
+</form>
+<p>keys (0-127): osc1 osc2 osc2_scale attack decay sustain release cutoff resonance env_depth lfo trig_time duration vol<br>
+osc: 0=square 1=triangle 2=saw &middot; trig_time=0 sustains while the pad key is held</p>
+<p><a href="/?token=$TOKEN">back</a></p>
+<script>
+document.getElementById('f').onsubmit=function(e){
+  e.preventDefault();
+  fetch('/api/tone?csrf=$TOKEN',{method:'POST',headers:{'Content-Type':'text/plain'},
+    body:document.getElementById('t').value})
+  .then(function(r){return r.json()})
+  .then(function(j){document.getElementById('msg').textContent=j.ok?'saved':'error: '+(j.error||'?')})
+  .catch(function(){document.getElementById('msg').textContent='fetch failed'});
+};
+</script>
+EOF
+)
+        reply '200' 'text/html; charset=utf-8' "$body"
+        ;;
+    /api/tone)
+        if [ "$method" = GET ]; then
+            if [ -f "$TONE_FILE" ]; then
+                reply '200' 'text/plain; charset=utf-8' "$(cat "$TONE_FILE")"
+            else
+                reply '200' 'text/plain; charset=utf-8' "$(default_tone)"
+            fi
+        else
+            printf '%s\n' "$body_in" > "$TONE_FILE"
+            cp "$TONE_FILE" "$BASE/tone.conf" 2>/dev/null || :
+            reply '200' 'application/json; charset=utf-8' '{"ok":true}'
+        fi
         ;;
 esac
