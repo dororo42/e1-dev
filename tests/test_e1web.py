@@ -327,6 +327,15 @@ class StageApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("pad_base=36", (self.base / "map-live.conf").read_text())
 
+    def test_map_page_renders_pad_table(self):
+        status, _, body = self.api(
+            f"GET /map HTTP/1.1\r\nHost: e1\r\nCookie: e1tok={TOKEN}\r\n\r\n".encode()
+        )
+        self.assertEqual(status, 200)
+        self.assertIn('id="pads"', body)
+        self.assertIn("pad1..pad16", body)
+        self.assertIn("renderPads", body)
+
 
 class ApiJsonSafetyTests(unittest.TestCase):
     def test_status_values_with_backslash_and_quote_yield_valid_json(self):
