@@ -82,6 +82,21 @@ class ApiAuthTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), {"picoloop_pid": "1", "last_trigger": "66 64 0"})
 
+    def test_empty_token_fails_closed(self):
+        (self.base / "token").write_text("")
+        status, _, body = self.api(
+            b"GET /api/status?token= HTTP/1.1\r\nHost: e1\r\n\r\n"
+        )
+        self.assertEqual(status, 503)
+        self.assertEqual(body, "no_token")
+
+    def test_token_in_path_rejects_external_redirect(self):
+        status, _, body = self.api(
+            f"GET /{TOKEN}//evil.example HTTP/1.1\r\nHost: e1\r\n\r\n".encode()
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("bad token path", body)
+
     def test_token_in_path_sets_cookie_and_redirects(self):
         status, headers, _ = self.api(
             f"GET /{TOKEN} HTTP/1.1\r\nHost: e1\r\n\r\n".encode()
@@ -143,6 +158,22 @@ class ApiAuthTests(unittest.TestCase):
         data = json.loads(body)
         self.assertEqual(data["action"], "restart")
         self.assertIn("stub restart", data["result"])
+
+    def test_control_json_escapes_quotes_and_backslashes(self):
+        (self.base / "control.sh").write_text(
+            "#!/bin/sh\nprintf 'stub \"quoted\" \\\\ path\\n'\n"
+        )
+        payload = b"action=start&csrf=" + TOKEN.encode()
+        request = (
+            b"POST /api/control HTTP/1.1\r\nContent-Length: "
+            + str(len(payload)).encode()
+            + b"\r\n\r\n"
+            + payload
+        )
+        status, _, body = self.api(request)
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertIn('stub "quoted"', data["result"])
 
     def test_get_tone_without_token_is_unauthorized(self):
         status, _, body = self.api(b"GET /api/tone HTTP/1.1\r\n\r\n")
@@ -292,6 +323,18 @@ class StageApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["ok"])
         self.assertEqual(line, "step 0 4 1")
+
+    def test_cmd_without_fifo_reader_returns_promptly(self):
+        # A stopped engine means nobody opens the FIFO. The HTTP response must
+        # still finish and must not inherit the inetd socket into the writer.
+        payload = b"play 1"
+        request = (
+            b"POST /api/cmd?csrf=" + TOKEN.encode() + b" HTTP/1.1\r\nContent-Length: "
+            + str(len(payload)).encode() + b"\r\n\r\n" + payload
+        )
+        status, _, body = self.api(request)
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["ok"])
 
     def test_home_serves_stage_console_with_cookie(self):
         status, _, body = self.api(

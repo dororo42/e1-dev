@@ -27,6 +27,14 @@ reply() {
         "$code" "$type" "$size" "$body"
 }
 
+json_escape() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+case "$TOKEN" in
+    ''|*[!0-9a-fA-F]*) reply '503' 'text/plain' 'no_token'; exit 0 ;;
+esac
+
 has_query_token() {
     case "$1" in
         token=$TOKEN|token=$TOKEN\&*|*\&token=$TOKEN|*\&token=$TOKEN\&*) return 0 ;;
@@ -96,6 +104,12 @@ fi
 if [ -n "$TOKEN" ] && { [ "$path" = "/$TOKEN" ] || [ "${path#/$TOKEN/}" != "$path" ]; }; then
     subpath=${path#/$TOKEN}
     [ -n "$subpath" ] || subpath=/
+    case "$subpath" in
+        //*|*'\'*|*/../*|*/..|*' '*|*'"'*|*'<'*|*'>'*)
+            reply '400' 'text/plain' 'bad token path'
+            exit 0
+            ;;
+    esac
     printf 'HTTP/1.1 302 Found\r\nSet-Cookie: e1tok=%s; Path=/; Max-Age=2592000; SameSite=Lax\r\nLocation: %s\r\nConnection: close\r\n\r\n' "$TOKEN" "$subpath"
     exit 0
 fi
@@ -387,9 +401,11 @@ EOF
         ;;
     /api/cmd)
         cmd_line=$(printf '%s' "$body_in" | tr -d '\r' | head -c 200)
-        # busybox dd lacks nonblock; background the write so api.sh never
-        # hangs when the engine is stopped (the writer just waits for a reader)
-        ( printf '%s\n' "$cmd_line" > "$CMD_FIFO" 2>/dev/null & )
+        # busybox dd lacks nonblock; use an isolated background writer so a
+        # stopped engine cannot hold the inetd socket or leave unbounded orphans.
+        ( printf '%s\n' "$cmd_line" > "$CMD_FIFO" ) </dev/null >/dev/null 2>&1 &
+        cmd_writer=$!
+        ( sleep 2; kill -KILL "$cmd_writer" 2>/dev/null || : ) </dev/null >/dev/null 2>&1 &
         reply '200' 'application/json; charset=utf-8' '{"ok":true}'
         ;;
     /api/status)
@@ -420,7 +436,7 @@ EOF
         case "$action" in
             start|stop|restart)
                 result=$(sh "$BASE/control.sh" "$action" 2>&1 | tr '\n' ' ')
-                body=$(printf '{"action":"%s","result":"%s"}' "$action" "$result")
+                body=$(printf '{"action":"%s","result":"%s"}' "$action" "$(json_escape "$result")")
                 reply '200' 'application/json; charset=utf-8' "$body"
                 ;;
             *)
@@ -477,7 +493,9 @@ EOF
                 reply '200' 'text/plain; charset=utf-8' "$(default_tone)"
             fi
         else
-            printf '%s\n' "$body_in" > "$TONE_FILE"
+            tmp="$TONE_FILE.$$"
+            printf '%s\n' "$body_in" > "$tmp"
+            mv "$tmp" "$TONE_FILE"
             cp "$TONE_FILE" "$BASE/tone.conf" 2>/dev/null || :
             reply '200' 'application/json; charset=utf-8' '{"ok":true}'
         fi
@@ -585,7 +603,9 @@ EOF
                 reply '200' 'text/plain; charset=utf-8' "$(default_map)"
             fi
         else
-            printf '%s\n' "$body_in" > "$MAP_FILE"
+            tmp="$MAP_FILE.$$"
+            printf '%s\n' "$body_in" > "$tmp"
+            mv "$tmp" "$MAP_FILE"
             cp "$MAP_FILE" "$BASE/map.conf" 2>/dev/null || :
             reply '200' 'application/json; charset=utf-8' '{"ok":true}'
         fi

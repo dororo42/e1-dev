@@ -5,6 +5,13 @@ BASE=/mnt/sdcard/e1-linux/e1web/ap
 SSID=${1:-E1-Audio}
 PASS=${2:-e1audio2026}
 
+case "$SSID" in
+    ''|*[!A-Za-z0-9_-]*) echo 'invalid SSID' >&2; exit 1 ;;
+esac
+case "$PASS" in
+    ''|*[!A-Za-z0-9_-]*) echo 'invalid passphrase' >&2; exit 1 ;;
+esac
+
 mkdir -p "$BASE"
 
 cat > "$BASE/hostapd.conf" <<EOF
@@ -34,7 +41,7 @@ log-facility=-
 EOF
 
 if [ ! -f "$BASE/p2p-addr-original" ]; then
-    ip -4 addr show dev p2p0 | awk '/inet / {split($2,a,"/"); print a[1]}' > "$BASE/p2p-addr-original"
+    ip -4 addr show dev p2p0 | awk '/inet / {print $2}' > "$BASE/p2p-addr-original"
 fi
 
 if ! ip addr show dev p2p0 | grep -q '172\.31\.240\.1/24'; then
