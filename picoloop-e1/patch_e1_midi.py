@@ -105,7 +105,7 @@ static struct e1_map e1_map =
   { E1P_BPM, E1P_CUTOFF, E1P_RESONANCE, E1P_ATTACK, E1P_DECAY,
     E1P_SUSTAIN, E1P_RELEASE, E1P_VOL },
   -1, -1, -1, -1, -1,
-  25, 26, 27, 28, 29,
+  27, 28, -1, -1, -1,
   { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 },
   { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 }
 };
@@ -133,13 +133,13 @@ static void e1_ev_add(const char *s)
   e1_midi_seq++;
   if (e1_ev_n < 24)
     {
-      snprintf(e1_ev[e1_ev_n], sizeof(e1_ev[0]), "%s", s);
+      snprintf(e1_ev[e1_ev_n], sizeof(e1_ev[0]), "%lu:%s", e1_midi_seq, s);
       e1_ev_n++;
     }
   else
     {
       memmove(e1_ev[0], e1_ev[1], 23 * sizeof(e1_ev[0]));
-      snprintf(e1_ev[23], sizeof(e1_ev[0]), "%s", s);
+      snprintf(e1_ev[23], sizeof(e1_ev[0]), "%lu:%s", e1_midi_seq, s);
     }
 }
 
