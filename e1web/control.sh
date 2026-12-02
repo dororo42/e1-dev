@@ -6,26 +6,58 @@ AUDIO=/mnt/sdcard/e1-linux/picoloop
 FIFO=/tmp/e1-picoloop-midi.fifo
 CMD_FIFO=/tmp/e1-cmd.fifo
 
+LOCKDIR=$BASE/.ctl.lock
+
+pid_matches() {
+    p=$1
+    needle=$2
+    [ -n "$p" ] && kill -0 "$p" 2>/dev/null &&
+        tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q "$needle"
+}
+
 pid_valid() {
     f=$1
     needle=$2
     if [ -f "$f" ]; then
         p=$(cat "$f" 2>/dev/null || :)
-        if [ -n "$p" ] && kill -0 "$p" 2>/dev/null && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q "$needle"; then
-            return 0
-        fi
+        pid_matches "$p" "$needle" && return 0
     fi
     return 1
 }
 
+acquire_lock() {
+    n=0
+    while [ "$n" -lt 3 ]; do
+        if mkdir "$LOCKDIR" 2>/dev/null; then
+            printf '%s\n' "$$" > "$LOCKDIR/pid"
+            return 0
+        fi
+        p=$(cat "$LOCKDIR/pid" 2>/dev/null || :)
+        if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then
+            rm -rf "$LOCKDIR"
+            continue
+        fi
+        sleep 1
+        n=$((n + 1))
+    done
+    return 1
+}
+
+release_lock() {
+    rm -rf "$LOCKDIR"
+}
+
 kill_pidfile() {
     f=$1
+    needle=$2
     if [ -f "$f" ]; then
         p=$(cat "$f" 2>/dev/null || :)
-        if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
-            kill -TERM "$p" 2>/dev/null || :
+        if pid_matches "$p" "$needle"; then
+            kill -TERM -"$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null || :
             sleep 1
-            kill -KILL "$p" 2>/dev/null || :
+            if pid_matches "$p" "$needle"; then
+                kill -KILL -"$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null || :
+            fi
         fi
         rm -f "$f"
     fi
@@ -58,7 +90,7 @@ start_engine() {
     else
         (
             cd "$AUDIO"
-            exec nohup ./picoloop_e1_headless
+            exec setsid nohup ./picoloop_e1_headless
         ) >"$BASE/picoloop.log" 2>&1 &
         printf '%s\n' "$!" > "$BASE/picoloop.pid"
     fi
@@ -72,7 +104,7 @@ start_engine() {
         cp "$AUDIO/tools/e1-ble-midi-bridge.sh" /tmp/e1-ble-midi-bridge.sh
         chmod 755 /tmp/e1-ble-midi-bridge.sh
         (
-            exec nohup /tmp/e1-ble-midi-bridge.sh
+            exec setsid nohup /tmp/e1-ble-midi-bridge.sh
         ) >"$BASE/bridge.log" 2>&1 &
         printf '%s\n' "$!" > "$BASE/bridge.pid"
     fi
@@ -80,10 +112,24 @@ start_engine() {
 }
 
 stop_engine() {
-    kill_pidfile "$BASE/bridge.pid"
-    kill_pidfile "$BASE/picoloop.pid"
+    kill_pidfile "$BASE/bridge.pid" 'e1-ble-midi-bridge.sh'
+    kill_pidfile "$BASE/picoloop.pid" 'picoloop_e1_headless'
     printf 'stopped\n'
 }
+
+case "${1:-}" in
+    start|stop|restart)
+        if ! acquire_lock; then
+            printf 'control busy\n' >&2
+            exit 1
+        fi
+        trap release_lock EXIT HUP INT TERM
+        ;;
+    *)
+        echo "usage: $0 {start|stop|restart}" >&2
+        exit 1
+        ;;
+esac
 
 case "${1:-}" in
     start) start_engine ;;
@@ -92,9 +138,5 @@ case "${1:-}" in
         stop_engine
         sleep 1
         start_engine
-        ;;
-    *)
-        echo "usage: $0 {start|stop|restart}" >&2
-        exit 1
         ;;
 esac

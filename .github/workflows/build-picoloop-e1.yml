@@ -22,6 +22,9 @@ jobs:
           ref: 2fc821ff42652bbdd5e6046b9dbbeb923e04a173
           path: picoloop
 
+      - name: Run local regression tests
+        run: python3 -m unittest discover -s e1-dev/tests -v
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
@@ -64,6 +67,9 @@ jobs:
           mkdir -p artifact
           cp "$GITHUB_WORKSPACE/picoloop/picoloop/picoloop_e1_headless" artifact/
           cp "$GITHUB_WORKSPACE/e1-dev/picoloop-e1/README.md" artifact/
+          cp -r "$GITHUB_WORKSPACE/e1-dev/e1web" artifact/
+          cp -r "$GITHUB_WORKSPACE/e1-dev/tests" artifact/
+          git -C "$GITHUB_WORKSPACE/e1-dev" rev-parse HEAD > artifact/COMMIT
           cd artifact
           sha256sum picoloop_e1_headless > SHA256SUMS
 

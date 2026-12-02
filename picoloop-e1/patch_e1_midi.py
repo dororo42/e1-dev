@@ -3,13 +3,27 @@
 import sys
 from pathlib import Path
 
+if len(sys.argv) != 2:
+    raise SystemExit("usage: patch_e1_midi.py <PatternPlayer.cpp>")
+
 path = Path(sys.argv[1])
 src = path.read_text()
+
+if "#ifdef E1_HEADLESS_MIDI" in src:
+    print("already patched", path)
+    raise SystemExit(0)
 
 include_anchor = "#include <mutex>\n"
 if include_anchor not in src:
     raise SystemExit("include anchor not found")
-src = src.replace(include_anchor, include_anchor + "#include <fcntl.h>\n#include <sys/stat.h>\n#include <stdlib.h>\n#include <string.h>\n", 1)
+src = src.replace(
+    include_anchor,
+    include_anchor
+    + "#include <fcntl.h>\n#include <sys/stat.h>\n#include <stdlib.h>\n"
+    + "#include <string.h>\n#include <stdio.h>\n#include <time.h>\n"
+    + "#include <unistd.h>\n#include <errno.h>\n",
+    1,
+)
 
 marker = "// Here is the while (1) { loop } of the application\nint seq()\n"
 if marker not in src:
@@ -25,8 +39,11 @@ static FILE *e1_midi_log = NULL;
 static int e1_machine_ready = 0;
 static int e1_poll_ctr = 0;
 static unsigned long e1_state_seq = 0;
-static char e1_cmd_line[128];
+static char e1_cmd_line[256];
 static int e1_cmd_len = 0;
+static int e1_cmd_overflow = 0;
+static time_t e1_midi_last_s = 0;
+static unsigned char e1_note_mode[128]; /* 0 off, 1 live, 2 grid */
 
 /* ---- live tone tuning -------------------------------------------------
    /tmp/e1-tone.conf holds "key=value" pairs (whitespace/newline
@@ -43,7 +60,7 @@ struct e1_tone
   int trig_time, duration, vol;
 };
 static struct e1_tone e1_tone = { 0, 0, 12, 4, 30, 110, 24, 110, 50, 96, 0, 0, 96, 127 };
-static time_t e1_tone_mtime = 0;
+static long long e1_tone_stamp = 0;
 
 /* ---- SMC-PAD mapping ---------------------------------------------------
    /tmp/e1-map.conf, same hot-reload mechanism.  The pad is 16 notes
@@ -76,7 +93,18 @@ static struct e1_map e1_map =
   -1, -1, -1, -1, -1,
   { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 }
 };
-static time_t e1_map_mtime = 0;
+static long long e1_map_stamp = 0;
+
+static int e1_parse_int(const char *s, int lo, int hi, int fallback)
+{
+  char *end = NULL;
+  long v;
+  if (s == NULL || *s == 0) return fallback;
+  errno = 0;
+  v = strtol(s, &end, 10);
+  if (errno != 0 || end == s || *end != 0 || v < lo || v > hi) return fallback;
+  return (int)v;
+}
 
 /* ---- midi learn ring -------------------------------------------------
    last 24 parsed note/cc events, exported in state.json so the web UI can
@@ -98,7 +126,8 @@ static void e1_ev_add(const char *s)
     }
 }
 
-static void e1_tone_apply(void)
+/* Caller must hold lock_audiocallback. */
+static void e1_tone_apply_locked(void)
 {
   int t;
   if (!e1_machine_ready) return;
@@ -153,9 +182,7 @@ static void e1_tone_set_key(char *tok)
   char *eq = strchr(tok, '=');
   if (eq == NULL) return;
   *eq = 0;
-  int n = atoi(eq + 1);
-  if (n < 0) n = 0;
-  if (n > 127) n = 127;
+  int n = e1_parse_int(eq + 1, 0, 127, 0);
   const char *k = tok;
   if (!strcmp(k, "osc1"))       e1_tone.osc1 = n;
   else if (!strcmp(k, "osc2"))  e1_tone.osc2 = n;
@@ -180,8 +207,8 @@ static void e1_map_set_key(char *tok)
   *eq = 0;
   const char *k = tok;
   char *v = eq + 1;
-  int n = atoi(v);
-  if (!strcmp(k, "pad_base"))      e1_map.pad_base = n;
+  int n = e1_parse_int(v, -1, 127, e1_map.pad_base);
+  if (!strcmp(k, "pad_base"))      e1_map.pad_base = (n < 0) ? 0 : n;
   else if (!strcmp(k, "pad_mode")) e1_map.pad_mode = (n != 0) ? 1 : 0;
   else if (!strcmp(k, "track"))    { if (n >= 0 && n < TRACK_MAX) e1_map.track = n; }
   else if (!strcmp(k, "cc_first")) e1_map.cc_first = n;
@@ -211,13 +238,13 @@ static int e1_pad_index(int note)
 }
 
 /* generic "key=value" hot loader; returns 1 when the file was re-parsed */
-static int e1_conf_load(const char *file, time_t *cache,
+static int e1_conf_load(const char *file, long long *cache,
                         void (*setter)(char *))
 {
   struct stat st;
   if (stat(file, &st) != 0) return 0;
-  if (st.st_mtime == *cache) return 0;
-  *cache = st.st_mtime;
+  long long stamp = (long long)st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec;
+  if (stamp == *cache) return 0;
   FILE *f = fopen(file, "r");
   if (f == NULL) return 0;
   char buf[2048];
@@ -229,6 +256,7 @@ static int e1_conf_load(const char *file, time_t *cache,
   char *save = NULL;
   for (char *tok = strtok_r(buf, " ", &save); tok != NULL; tok = strtok_r(NULL, " ", &save))
     setter(tok);
+  *cache = stamp;
   return 1;
 }
 
@@ -243,6 +271,7 @@ static void e1_trigger_on_track(int t, int note, int velocity, bool note_on)
   if (!e1_machine_ready)
     {
       int i;
+      std::lock_guard<std::mutex> init_guard(lock_audiocallback);
       for (i = 0; i < TRACK_MAX && i < (int)MM.size(); i++)
         {
           MM[i]->setMachineType(SYNTH_PBSYNTH);
@@ -262,7 +291,7 @@ static void e1_trigger_on_track(int t, int note, int velocity, bool note_on)
       e1_machine_ready = 1;
       /* Headless has no UI to raise the master volume; DEFAULT_VOLUME=64 is
          too quiet for a single-track MIDI node.  e1_tone.vol carries it. */
-      e1_tone_apply();
+      e1_tone_apply_locked();
     }
 
   int internal = note - 52 + 25;
@@ -349,12 +378,14 @@ static void e1_knob_apply(int param, int val)
     default: return;
     }
   if (param != E1P_BPM && param != E1P_VOL && param != E1P_FXDEPTH)
-    e1_tone_apply();
+    e1_tone_apply_locked();
 }
 
 static void e1_handle_note(int note, int vel, bool on)
 {
   char ev[32];
+  int valid = (note >= 0 && note < 128);
+  int recorded = valid ? e1_note_mode[note] : 0;
   snprintf(ev, sizeof(ev), "note %d %d %d", note, vel, on ? 1 : 0);
   e1_ev_add(ev);
 
@@ -365,16 +396,24 @@ static void e1_handle_note(int note, int vel, bool on)
       if (note == e1_map.btn_mode)   { e1_map.pad_mode = !e1_map.pad_mode; return; }
       if (note == e1_map.btn_track)  { e1_map.track = (e1_map.track + 1) % TRACK_MAX; return; }
       if (note == e1_map.btn_clear)  { e1_track_clear(e1_map.track); return; }
-    }
 
-  if (e1_map.pad_mode == 1)
-    {
-      int idx = e1_pad_index(note);
-      if (idx >= 0 && on)
-        e1_grid_set(e1_map.track, idx, P[e1_map.track].getPatternElement(idx).get(NOTE_ON) ? 0 : 1);
+      if (valid) e1_note_mode[note] = e1_map.pad_mode ? 2 : 1;
+      if (e1_map.pad_mode == 1)
+        {
+          int idx = e1_pad_index(note);
+          if (idx >= 0)
+            e1_grid_set(e1_map.track, idx, P[e1_map.track].getPatternElement(idx).get(NOTE_ON) ? 0 : 1);
+          return;
+        }
+      e1_trigger_on_track(0, note, vel, true);
       return;
     }
-  e1_trigger_on_track(0, note, vel, on);
+
+  /* Release according to the mode recorded at note-on, so switching
+     live/grid while a pad is held cannot leave a live note hanging. */
+  if (valid) e1_note_mode[note] = 0;
+  if (recorded == 2) return;
+  e1_trigger_on_track(0, note, vel, false);
 }
 
 static void e1_midi_cc(int cc, int val)
@@ -388,15 +427,29 @@ static void e1_midi_cc(int cc, int val)
     e1_knob_apply(e1_map.knob[idx], val);
 }
 
+static void e1_midi_reset_state(void)
+{
+  e1_midi_state = 0;
+  e1_midi_status = 0;
+  e1_midi_note = 0;
+}
+
 static void e1_midi_consume_byte(unsigned char b)
 {
+  time_t now = time(NULL);
+  if (e1_midi_last_s != 0 && now > e1_midi_last_s + 1)
+    e1_midi_reset_state();
+  e1_midi_last_s = now;
+
   /* System real-time (0xF8-0xFF) may interleave anywhere: ignore.
      0xF0 starts a sysex dump (the SMC-PAD sends F0 7F 7F 06 04 F7 device
      inquiries) — swallow it until 0xF7; treating F0 as a status byte made
      the parser fire bogus notes from the payload bytes. */
+  /* BLE MIDI header bytes (0x80..0xBF) carry a 6-bit timestamp; they are
+     not 0xF8 system real-time, so the global 0xF8 filter remains valid. */
   if (b >= 0xF8) return;
   if (b == 0xF0) { e1_midi_state = 5; return; }
-  if (b == 0xF7) { if (e1_midi_state == 5) e1_midi_state = 0; return; }
+  if (b == 0xF7) { e1_midi_reset_state(); return; }
   if (e1_midi_state == 5) return;
 
   switch (e1_midi_state)
@@ -446,7 +499,8 @@ static void e1_cmd_exec(char *line)
 
   if (!strcmp(av[0], "play"))
     {
-      if (ac > 1 && av[1][0] == '1') mmc_start = 1; else mmc_stop = 1;
+      if (ac > 1 && !strcmp(av[1], "1")) mmc_start = 1;
+      else if (ac > 1 && !strcmp(av[1], "0")) mmc_stop = 1;
     }
   else if (!strcmp(av[0], "bpm") && ac > 1)
     {
@@ -473,9 +527,10 @@ static void e1_cmd_exec(char *line)
     }
   else if (!strcmp(av[0], "clr") && ac > 1)
     e1_track_clear(atoi(av[1]));
-  else if (!strcmp(av[0], "trig") && ac > 3)
-    e1_trigger_on_track(atoi(av[1]), atoi(av[2]), 96,
-                        (av[3][0] == 'o' && av[3][1] == 'n') ? true : false);
+  else if (!strcmp(av[0], "trig") && ac > 3 && (!strcmp(av[3], "on") || !strcmp(av[3], "off")))
+    e1_trigger_on_track(e1_parse_int(av[1], 0, TRACK_MAX - 1, 0),
+                        e1_parse_int(av[2], 0, 127, 0), 96,
+                        !strcmp(av[3], "on"));
   else if (!strcmp(av[0], "mode") && ac > 1)
     e1_map.pad_mode = atoi(av[1]) ? 1 : 0;
   else if (!strcmp(av[0], "track") && ac > 1)
@@ -495,54 +550,79 @@ static void e1_cmd_exec(char *line)
 
 static void e1_state_dump(void)
 {
-  FILE *f = fopen("/tmp/e1-state.json.tmp", "w");
+  FILE *f;
   int t, i, len;
+  int snap_len[TRACK_MAX], snap_step[TRACK_MAX];
+  int snap_notes[TRACK_MAX][MAX_STEP_PER_TRACK];
+  char snap_cells[TRACK_MAX][MAX_STEP_PER_TRACK + 1];
+  struct e1_tone snap_tone;
+  int snap_playing, snap_bpm;
+
+  {
+    std::lock_guard<std::mutex> guard(lock_audiocallback);
+    snap_tone = e1_tone;
+    snap_playing = sequencer_playing;
+    snap_bpm = (int)bpm_current;
+    for (t = 0; t < TRACK_MAX; t++)
+      {
+        len = SEQ.getPatternSequencer(t).getPatternLength();
+        if (len > MAX_STEP_PER_TRACK) len = MAX_STEP_PER_TRACK;
+        if (len < 0) len = 0;
+        snap_len[t] = len;
+        snap_step[t] = SEQ.getPatternSequencer(t).getStep();
+        for (i = 0; i < len; i++)
+          {
+            snap_cells[t][i] = P[t].getPatternElement(i).get(NOTE_ON) ? '1' : '0';
+            snap_notes[t][i] = P[t].getPatternElement(i).get(NOTE1);
+          }
+        snap_cells[t][len] = 0;
+      }
+  }
+
+  f = fopen("/tmp/e1-state.json.tmp", "w");
   if (f == NULL) return;
   fprintf(f, "{\"seq\":%lu,\"playing\":%d,\"bpm\":%d,\"mode\":%d,\"track\":%d,\"tracks\":[",
-          e1_state_seq, sequencer_playing, (int)bpm_current, e1_map.pad_mode, e1_map.track);
+          e1_state_seq, snap_playing, snap_bpm, e1_map.pad_mode, e1_map.track);
   for (t = 0; t < TRACK_MAX; t++)
     {
-      len = SEQ.getPatternSequencer(t).getPatternLength();
-      if (len > MAX_STEP_PER_TRACK) len = MAX_STEP_PER_TRACK;
-      fprintf(f, "%s{\"len\":%d,\"step\":%d,\"cells\":\"",
-              t ? "," : "", len, SEQ.getPatternSequencer(t).getStep());
-      for (i = 0; i < len; i++)
-        fputc(P[t].getPatternElement(i).get(NOTE_ON) ? '1' : '0', f);
-      fprintf(f, "\",\"notes\":[");
-      for (i = 0; i < len; i++)
-        fprintf(f, "%s%d", i ? "," : "", P[t].getPatternElement(i).get(NOTE1));
+      fprintf(f, "%s{\"len\":%d,\"step\":%d,\"cells\":\"%s\",\"notes\":[",
+              t ? "," : "", snap_len[t], snap_step[t], snap_cells[t]);
+      for (i = 0; i < snap_len[t]; i++)
+        fprintf(f, "%s%d", i ? "," : "", snap_notes[t][i]);
       fprintf(f, "]}");
     }
   fprintf(f, "],\"tone\":{\"osc1\":%d,\"osc2\":%d,\"osc2_scale\":%d,\"attack\":%d,"
              "\"decay\":%d,\"sustain\":%d,\"release\":%d,\"cutoff\":%d,"
              "\"resonance\":%d,\"env_depth\":%d,\"lfo\":%d,\"trig_time\":%d,"
              "\"duration\":%d,\"vol\":%d},\"midi\":[",
-          e1_tone.osc1, e1_tone.osc2, e1_tone.osc2_scale, e1_tone.attack,
-          e1_tone.decay, e1_tone.sustain, e1_tone.release, e1_tone.cutoff,
-          e1_tone.resonance, e1_tone.env_depth, e1_tone.lfo, e1_tone.trig_time,
-          e1_tone.duration, e1_tone.vol);
+          snap_tone.osc1, snap_tone.osc2, snap_tone.osc2_scale, snap_tone.attack,
+          snap_tone.decay, snap_tone.sustain, snap_tone.release, snap_tone.cutoff,
+          snap_tone.resonance, snap_tone.env_depth, snap_tone.lfo, snap_tone.trig_time,
+          snap_tone.duration, snap_tone.vol);
   for (i = 0; i < e1_ev_n; i++)
     fprintf(f, "%s\"%s\"", i ? "," : "", e1_ev[i]);
   fprintf(f, "]}");
   fclose(f);
-  e1_state_seq++;
-  rename("/tmp/e1-state.json.tmp", "/tmp/e1-state.json");
+  if (rename("/tmp/e1-state.json.tmp", "/tmp/e1-state.json") == 0) e1_state_seq++;
 }
 
 static void e1_cmd_consume_byte(unsigned char b)
 {
   if (b == 10 || b == 13)
     {
-      if (e1_cmd_len > 0)
+      if (!e1_cmd_overflow && e1_cmd_len > 0)
         {
           e1_cmd_line[e1_cmd_len] = 0;
           e1_cmd_exec(e1_cmd_line);
-          e1_cmd_len = 0;
         }
+      e1_cmd_len = 0;
+      e1_cmd_overflow = 0;
       return;
     }
   if (e1_cmd_len < (int)sizeof(e1_cmd_line) - 1)
     e1_cmd_line[e1_cmd_len++] = (char)b;
+  else
+    e1_cmd_overflow = 1;
 }
 
 static void e1_midi_poll(void)
@@ -550,23 +630,39 @@ static void e1_midi_poll(void)
   unsigned char buf[256];
   ssize_t n;
 
-  if (e1_conf_load("/tmp/e1-tone.conf", &e1_tone_mtime, e1_tone_set_key))
-    e1_tone_apply();
-  e1_conf_load("/tmp/e1-map.conf", &e1_map_mtime, e1_map_set_key);
+  if (e1_conf_load("/tmp/e1-tone.conf", &e1_tone_stamp, e1_tone_set_key))
+    {
+      std::lock_guard<std::mutex> guard(lock_audiocallback);
+      e1_tone_apply_locked();
+    }
+  e1_conf_load("/tmp/e1-map.conf", &e1_map_stamp, e1_map_set_key);
 
   /* cmd before midi: a "mode"/"track" command written just before a pad
      note must take effect in the same poll iteration */
   if (e1_cmd_fd_global < 0)
     e1_cmd_fd_global = open("/tmp/e1-cmd.fifo", O_RDONLY | O_NONBLOCK);
+  /* Bound work per poll so a flood writer cannot starve the sequencer loop. */
   if (e1_cmd_fd_global >= 0)
-    while ((n = read(e1_cmd_fd_global, buf, sizeof(buf))) > 0)
-      for (ssize_t i = 0; i < n; i++) e1_cmd_consume_byte(buf[i]);
+    {
+      int budget = 4096;
+      while (budget > 0 && (n = read(e1_cmd_fd_global, buf, sizeof(buf))) > 0)
+        {
+          budget -= (int)n;
+          for (ssize_t i = 0; i < n; i++) e1_cmd_consume_byte(buf[i]);
+        }
+    }
 
   if (e1_midi_fd_global < 0)
     e1_midi_fd_global = open("/tmp/e1-picoloop-midi.fifo", O_RDONLY | O_NONBLOCK);
   if (e1_midi_fd_global >= 0)
-    while ((n = read(e1_midi_fd_global, buf, sizeof(buf))) > 0)
-      for (ssize_t i = 0; i < n; i++) e1_midi_consume_byte(buf[i]);
+    {
+      int budget = 4096;
+      while (budget > 0 && (n = read(e1_midi_fd_global, buf, sizeof(buf))) > 0)
+        {
+          budget -= (int)n;
+          for (ssize_t i = 0; i < n; i++) e1_midi_consume_byte(buf[i]);
+        }
+    }
 
   /* ~200 ms at the 1 ms seq() cadence */
   if (++e1_poll_ctr >= 200)
@@ -585,5 +681,7 @@ if call_anchor not in src:
     raise SystemExit("seq call anchor not found")
 src = src.replace(call_anchor, "      handle_key();\n#endif\n#ifdef E1_HEADLESS_MIDI\n      e1_midi_poll();\n#endif\n      \n      seq_update_multiple_time_by_step();\n", 1)
 
-path.write_text(src)
+tmp = path.with_name(path.name + ".tmp")
+tmp.write_text(src)
+tmp.replace(path)
 print("patched", path, "with E1_HEADLESS_MIDI")

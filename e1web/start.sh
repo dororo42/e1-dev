@@ -9,10 +9,15 @@ PORT=18080
 mkdir -p "$BASE" "$AUDIO/tools"
 
 if [ ! -s "$BASE/token" ]; then
-    (date +%s; cat /proc/sys/kernel/random/uuid 2>/dev/null || :) | sha256sum | cut -c1-24 > "$BASE/token"
+    TOKEN=$(dd if=/dev/urandom bs=16 count=1 2>/dev/null | sha256sum | cut -c1-24)
+    [ -n "$TOKEN" ] || { echo "cannot generate token" >&2; exit 1; }
+    printf '%s\n' "$TOKEN" > "$BASE/token"
     chmod 600 "$BASE/token"
 fi
 TOKEN=$(cat "$BASE/token")
+case "$TOKEN" in
+    ''|*[!0-9a-fA-F]*) echo "invalid token file" >&2; exit 1 ;;
+esac
 
 if [ ! -p "$FIFO" ]; then
     rm -f "$FIFO"
