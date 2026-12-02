@@ -310,13 +310,10 @@ EOF
         ;;
     /api/cmd)
         cmd_line=$(printf '%s' "$body_in" | tr -d '\r' | head -c 200)
-        # non-blocking fifo write: fails fast when the engine is not reading
-        if printf '%s\n' "$cmd_line" | dd bs=256 of="$CMD_FIFO" oflag=nonblock 2>/dev/null; then
-            reply '200' 'application/json; charset=utf-8' '{"ok":true}'
-        else
-            ( printf '%s\n' "$cmd_line" > "$CMD_FIFO" 2>/dev/null & )
-            reply '200' 'application/json; charset=utf-8' '{"ok":true,"queued":true}'
-        fi
+        # busybox dd lacks nonblock; background the write so api.sh never
+        # hangs when the engine is stopped (the writer just waits for a reader)
+        ( printf '%s\n' "$cmd_line" > "$CMD_FIFO" 2>/dev/null & )
+        reply '200' 'application/json; charset=utf-8' '{"ok":true}'
         ;;
     /api/status)
         TMP="$BASE/status.tmp.$$"
