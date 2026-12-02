@@ -17,11 +17,16 @@ if marker not in src:
 
 midi_code = r'''#ifdef E1_HEADLESS_MIDI
 static int e1_midi_fd_global = -1;
+static int e1_cmd_fd_global = -1;
 static int e1_midi_status = 0;
 static int e1_midi_state = 0;
 static int e1_midi_note = 0;
 static FILE *e1_midi_log = NULL;
 static int e1_machine_ready = 0;
+static int e1_poll_ctr = 0;
+static unsigned long e1_state_seq = 0;
+static char e1_cmd_line[128];
+static int e1_cmd_len = 0;
 
 /* ---- live tone tuning -------------------------------------------------
    /tmp/e1-tone.conf holds "key=value" pairs (whitespace/newline
@@ -40,22 +45,105 @@ struct e1_tone
 static struct e1_tone e1_tone = { 0, 0, 12, 4, 30, 110, 24, 110, 50, 96, 0, 0, 96, 127 };
 static time_t e1_tone_mtime = 0;
 
+/* ---- SMC-PAD mapping ---------------------------------------------------
+   /tmp/e1-map.conf, same hot-reload mechanism.  The pad is 16 notes
+   (pad_base..+15), 8 knobs (CC cc_first..+7) and function buttons.  Knob
+   targets and button notes are configurable because the exact CC/note
+   numbers are learned from the pad via the midi ring log in
+   /tmp/e1-state.json (the pad is not always on hand to test). */
+enum { E1P_OFF = -1, E1P_BPM = 0, E1P_VOL, E1P_CUTOFF, E1P_RESONANCE, E1P_ATTACK,
+       E1P_DECAY, E1P_SUSTAIN, E1P_RELEASE, E1P_LFO, E1P_ENVDEPTH,
+       E1P_OSC1, E1P_OSC2, E1P_OSC2SCALE, E1P_FXDEPTH };
+static const char *e1_param_names[] =
+  { "bpm", "vol", "cutoff", "resonance", "attack", "decay", "sustain",
+    "release", "lfo", "env_depth", "osc1", "osc2", "osc2_scale", "fx_depth" };
+
+struct e1_map
+{
+  int pad_base;                    /* first pad note number */
+  int pad_mode;                    /* 0 live trigger | 1 grid toggle */
+  int track;                       /* selected track for grid mode */
+  int cc_first;                    /* first knob CC number */
+  int knob[8];                     /* param id per knob */
+  int btn_play, btn_stop, btn_mode, btn_track, btn_clear; /* note ids, -1=off */
+};
+static struct e1_map e1_map =
+{
+  52, 0, 0, 1,
+  { E1P_BPM, E1P_CUTOFF, E1P_RESONANCE, E1P_ATTACK, E1P_DECAY,
+    E1P_SUSTAIN, E1P_RELEASE, E1P_VOL },
+  -1, -1, -1, -1, -1
+};
+static time_t e1_map_mtime = 0;
+
+/* ---- midi learn ring -------------------------------------------------
+   last 24 parsed note/cc events, exported in state.json so the web UI can
+   show what the pad actually sends (MIDI learn without the pad nearby). */
+static char e1_ev[24][32];
+static int e1_ev_n = 0;
+
+static void e1_ev_add(const char *s)
+{
+  if (e1_ev_n < 24)
+    {
+      snprintf(e1_ev[e1_ev_n], sizeof(e1_ev[0]), "%s", s);
+      e1_ev_n++;
+    }
+  else
+    {
+      memmove(e1_ev[0], e1_ev[1], 23 * sizeof(e1_ev[0]));
+      snprintf(e1_ev[23], sizeof(e1_ev[0]), "%s", s);
+    }
+}
+
 static void e1_tone_apply(void)
 {
-  if (!e1_machine_ready || M.empty() || M[0] == NULL) return;
-  Machine *m = M[0];
-  m->setI(OSC1_TYPE,         e1_tone.osc1);
-  m->setI(OSC2_TYPE,         e1_tone.osc2);
-  m->setI(OSC2_SCALE,        e1_tone.osc2_scale);
-  m->setI(ADSR_ENV0_ATTACK,  e1_tone.attack);
-  m->setI(ADSR_ENV0_DECAY,   e1_tone.decay);
-  m->setI(ADSR_ENV0_SUSTAIN, e1_tone.sustain);
-  m->setI(ADSR_ENV0_RELEASE, e1_tone.release);
-  m->setI(FILTER1_CUTOFF,    e1_tone.cutoff);
-  m->setI(FILTER1_RESONANCE, e1_tone.resonance);
-  m->setI(ENV1_DEPTH,        e1_tone.env_depth);
-  m->setI(LFO1_DEPTH,        e1_tone.lfo);
+  int t;
+  if (!e1_machine_ready) return;
+  for (t = 0; t < TRACK_MAX && t < (int)M.size(); t++)
+    {
+      if (M[t] == NULL) continue;
+      M[t]->setI(OSC1_TYPE,         e1_tone.osc1);
+      M[t]->setI(OSC2_TYPE,         e1_tone.osc2);
+      M[t]->setI(OSC2_SCALE,        e1_tone.osc2_scale);
+      M[t]->setI(ADSR_ENV0_ATTACK,  e1_tone.attack);
+      M[t]->setI(ADSR_ENV0_DECAY,   e1_tone.decay);
+      M[t]->setI(ADSR_ENV0_SUSTAIN, e1_tone.sustain);
+      M[t]->setI(ADSR_ENV0_RELEASE, e1_tone.release);
+      M[t]->setI(FILTER1_CUTOFF,    e1_tone.cutoff);
+      M[t]->setI(FILTER1_RESONANCE, e1_tone.resonance);
+      M[t]->setI(ENV1_DEPTH,        e1_tone.env_depth);
+      M[t]->setI(LFO1_DEPTH,        e1_tone.lfo);
+    }
   AM->setAudioVolume(e1_tone.vol);
+}
+
+/* stamp the current tone into a pattern step so grid notes sound like the
+   live tone; MACHINE_TYPE must be PBSynth (only fixed-point machine). */
+static void e1_tone_into_pe(PatternElement *pe)
+{
+  pe->set(OSC1_TYPE,         e1_tone.osc1);
+  pe->set(OSC2_TYPE,         e1_tone.osc2);
+  pe->set(OSC2_SCALE,        e1_tone.osc2_scale);
+  pe->set(ADSR_AMP_ATTACK,   e1_tone.attack);
+  pe->set(ADSR_AMP_DECAY,    e1_tone.decay);
+  pe->set(ADSR_AMP_SUSTAIN,  e1_tone.sustain);
+  pe->set(ADSR_AMP_RELEASE,  e1_tone.release);
+  pe->set(FILTER1_CUTOFF,    e1_tone.cutoff);
+  pe->set(FILTER1_RESONANCE, e1_tone.resonance);
+  pe->set(ENV1_DEPTH,        e1_tone.env_depth);
+  pe->set(LFO1_DEPTH,        e1_tone.lfo);
+  pe->set(TRIG_TIME_DURATION, e1_tone.duration);
+  pe->set(AMP,               127);
+  pe->set(MACHINE_TYPE,      SYNTH_PBSYNTH);
+}
+
+static int e1_param_id(const char *k)
+{
+  unsigned int i;
+  for (i = 0; i < sizeof(e1_param_names) / sizeof(e1_param_names[0]); i++)
+    if (!strcmp(k, e1_param_names[i])) return (int)i;
+  return E1P_OFF;
 }
 
 static void e1_tone_set_key(char *tok)
@@ -83,14 +171,37 @@ static void e1_tone_set_key(char *tok)
   else if (!strcmp(k, "vol"))   e1_tone.vol = n;
 }
 
-static void e1_tone_load(void)
+static void e1_map_set_key(char *tok)
+{
+  char *eq = strchr(tok, '=');
+  if (eq == NULL) return;
+  *eq = 0;
+  const char *k = tok;
+  char *v = eq + 1;
+  int n = atoi(v);
+  if (!strcmp(k, "pad_base"))      e1_map.pad_base = n;
+  else if (!strcmp(k, "pad_mode")) e1_map.pad_mode = (n != 0) ? 1 : 0;
+  else if (!strcmp(k, "track"))    { if (n >= 0 && n < TRACK_MAX) e1_map.track = n; }
+  else if (!strcmp(k, "cc_first")) e1_map.cc_first = n;
+  else if (!strncmp(k, "knob", 4) && strlen(k) == 5 && k[4] >= '1' && k[4] <= '8')
+    e1_map.knob[k[4] - '1'] = e1_param_id(v);
+  else if (!strcmp(k, "btn_play"))  e1_map.btn_play = n;
+  else if (!strcmp(k, "btn_stop"))  e1_map.btn_stop = n;
+  else if (!strcmp(k, "btn_mode"))  e1_map.btn_mode = n;
+  else if (!strcmp(k, "btn_track")) e1_map.btn_track = n;
+  else if (!strcmp(k, "btn_clear")) e1_map.btn_clear = n;
+}
+
+/* generic "key=value" hot loader; returns 1 when the file was re-parsed */
+static int e1_conf_load(const char *file, time_t *cache,
+                        void (*setter)(char *))
 {
   struct stat st;
-  if (stat("/tmp/e1-tone.conf", &st) != 0) return;
-  if (st.st_mtime == e1_tone_mtime) return;
-  e1_tone_mtime = st.st_mtime;
-  FILE *f = fopen("/tmp/e1-tone.conf", "r");
-  if (f == NULL) return;
+  if (stat(file, &st) != 0) return 0;
+  if (st.st_mtime == *cache) return 0;
+  *cache = st.st_mtime;
+  FILE *f = fopen(file, "r");
+  if (f == NULL) return 0;
   char buf[2048];
   size_t len = fread(buf, 1, sizeof(buf) - 1, f);
   fclose(f);
@@ -99,37 +210,40 @@ static void e1_tone_load(void)
     if (buf[i] == 10 || buf[i] == 13 || buf[i] == 9) buf[i] = ' ';
   char *save = NULL;
   for (char *tok = strtok_r(buf, " ", &save); tok != NULL; tok = strtok_r(NULL, " ", &save))
-    e1_tone_set_key(tok);
-  e1_tone_apply();
+    setter(tok);
+  return 1;
 }
 
-static void e1_midi_trigger_note(int note, int velocity, bool note_on)
+static void e1_trigger_on_track(int t, int note, int velocity, bool note_on)
 {
-  if (M.empty() || M[0] == NULL) return;
+  if (M.empty() || t < 0 || t >= (int)M.size() || M[t] == NULL) return;
 
   /* The E1 build compiles AudioMixer with -DFIXED (RK3308 has no FPU),
      which routes every sample through Machine::tick_fixed().  Only
      PBSynthMachine implements it; the default Picosynth falls back to
-     the base class and outputs silence.  Switch track 0 once. */
+     the base class and outputs silence.  Switch every track once. */
   if (!e1_machine_ready)
     {
-      MM[0]->setMachineType(SYNTH_PBSYNTH);
-      /* init_monomixer_and_machine() sets every track amplitude to 0
-         ("avoid trashing speakers"); only seq_update_track raises it from the
-         pattern AMP parameter.  We bypass seq_update_track, so raise it here
-         or the machine output is multiplied by zero. */
-      MM[0]->setAmplitude(127);
-      M[0] = MM[0]->getInput();
-      FX[0] = MM[0]->getEffect();
-      /* MonoMixer ctor defaults fx_depth=125 (feedback ~0.98) — the normal
-         path resets it from the pattern FX1_DEPTH (default 0).  Bypassing it
-         caused endless feedback howl after every note. */
-      FX[0]->setDepth(0);
-      FX[0]->setSpeed(0);
-      /* Headless has no UI to raise the master volume; DEFAULT_VOLUME=64 is
-         too quiet for a single-track MIDI node.  e1_tone.vol (default 127)
-         carries it and is live-tunable via /tmp/e1-tone.conf. */
+      int i;
+      for (i = 0; i < TRACK_MAX && i < (int)MM.size(); i++)
+        {
+          MM[i]->setMachineType(SYNTH_PBSYNTH);
+          /* init_monomixer_and_machine() sets every track amplitude to 0
+             ("avoid trashing speakers"); only seq_update_track raises it from
+             the pattern AMP parameter.  We bypass seq_update_track, so raise
+             it here or the machine output is multiplied by zero. */
+          MM[i]->setAmplitude(127);
+          M[i] = MM[i]->getInput();
+          FX[i] = MM[i]->getEffect();
+          /* MonoMixer ctor defaults fx_depth=125 (feedback ~0.98) — the normal
+             path resets it from the pattern FX1_DEPTH (default 0).  Bypassing
+             it caused endless feedback howl after every note. */
+          FX[i]->setDepth(0);
+          FX[i]->setSpeed(0);
+        }
       e1_machine_ready = 1;
+      /* Headless has no UI to raise the master volume; DEFAULT_VOLUME=64 is
+         too quiet for a single-track MIDI node.  e1_tone.vol carries it. */
       e1_tone_apply();
     }
 
@@ -148,7 +262,7 @@ static void e1_midi_trigger_note(int note, int velocity, bool note_on)
     }
 
   std::lock_guard<std::mutex> guard(lock_audiocallback);
-  Machine *m = M[0];
+  Machine *m = M[t];
   m->setI(NOTE_ON, 0);
   if (note_on)
     {
@@ -158,6 +272,102 @@ static void e1_midi_trigger_note(int note, int velocity, bool note_on)
       m->setI(TRIG_TIME_DURATION, e1_tone.duration);
       m->setI(NOTE_ON, 1);
     }
+}
+
+static void e1_grid_set(int t, int i, int on)
+{
+  if (t < 0 || t >= TRACK_MAX || i < 0 || i >= MAX_STEP_PER_TRACK) return;
+  std::lock_guard<std::mutex> guard(lock_audiocallback);
+  PatternElement &pe = P[t].getPatternElement(i);
+  if (!on)
+    {
+      pe.set(NOTE_ON, 0);
+      return;
+    }
+  pe.set(NOTE_ON, 1);
+  if (pe.get(NOTE1) == 0) pe.set(NOTE1, i + 25);
+  e1_tone_into_pe(&pe);
+}
+
+static void e1_track_clear(int t)
+{
+  int i;
+  if (t < 0 || t >= TRACK_MAX) return;
+  std::lock_guard<std::mutex> guard(lock_audiocallback);
+  for (i = 0; i < MAX_STEP_PER_TRACK; i++) P[t].getPatternElement(i).set(NOTE_ON, 0);
+}
+
+static void e1_knob_apply(int param, int val)
+{
+  int t;
+  if (param == E1P_OFF) return;
+  std::lock_guard<std::mutex> guard(lock_audiocallback);
+  switch (param)
+    {
+    case E1P_BPM:
+      bpm_current = 20.0f + (float)val * (500.0f - 20.0f) / 127.0f;
+      for (t = 0; t < TRACK_MAX; t++) P[t].setBPM(bpm_current);
+      refresh_bpm();
+      break;
+    case E1P_VOL:
+      e1_tone.vol = val;
+      AM->setAudioVolume(val);
+      break;
+    case E1P_CUTOFF:    e1_tone.cutoff = val; break;
+    case E1P_RESONANCE: e1_tone.resonance = val; break;
+    case E1P_ATTACK:    e1_tone.attack = val; break;
+    case E1P_DECAY:     e1_tone.decay = val; break;
+    case E1P_SUSTAIN:   e1_tone.sustain = val; break;
+    case E1P_RELEASE:   e1_tone.release = val; break;
+    case E1P_LFO:       e1_tone.lfo = val; break;
+    case E1P_ENVDEPTH:  e1_tone.env_depth = val; break;
+    case E1P_OSC1:      e1_tone.osc1 = val % 3; break;
+    case E1P_OSC2:      e1_tone.osc2 = val % 3; break;
+    case E1P_OSC2SCALE: e1_tone.osc2_scale = val; break;
+    case E1P_FXDEPTH:
+      for (t = 0; t < TRACK_MAX && t < (int)FX.size(); t++)
+        if (FX[t] != NULL) FX[t]->setDepth(val);
+      return;
+    default: return;
+    }
+  if (param != E1P_BPM && param != E1P_VOL && param != E1P_FXDEPTH)
+    e1_tone_apply();
+}
+
+static void e1_handle_note(int note, int vel, bool on)
+{
+  char ev[32];
+  snprintf(ev, sizeof(ev), "note %d %d %d", note, vel, on ? 1 : 0);
+  e1_ev_add(ev);
+
+  if (on)
+    {
+      if (note == e1_map.btn_play)  { mmc_start = 1; return; }
+      if (note == e1_map.btn_stop)   { mmc_stop = 1; return; }
+      if (note == e1_map.btn_mode)   { e1_map.pad_mode = !e1_map.pad_mode; return; }
+      if (note == e1_map.btn_track)  { e1_map.track = (e1_map.track + 1) % TRACK_MAX; return; }
+      if (note == e1_map.btn_clear)  { e1_track_clear(e1_map.track); return; }
+    }
+
+  if (e1_map.pad_mode == 1)
+    {
+      int idx = note - e1_map.pad_base;
+      if (idx >= 0 && idx < MAX_STEP_PER_TRACK && on)
+        e1_grid_set(e1_map.track, idx, P[e1_map.track].getPatternElement(idx).get(NOTE_ON) ? 0 : 1);
+      return;
+    }
+  e1_trigger_on_track(0, note, vel, on);
+}
+
+static void e1_midi_cc(int cc, int val)
+{
+  char ev[32];
+  int idx;
+  snprintf(ev, sizeof(ev), "cc %d %d", cc, val);
+  e1_ev_add(ev);
+  idx = cc - e1_map.cc_first;
+  if (idx >= 0 && idx < 8 && e1_map.knob[idx] != E1P_OFF)
+    e1_knob_apply(e1_map.knob[idx], val);
 }
 
 static void e1_midi_consume_byte(unsigned char b)
@@ -192,25 +402,160 @@ static void e1_midi_consume_byte(unsigned char b)
       else
         {
           int st = e1_midi_status & 0xf0;
-          if (st == 0x90 && b > 0) e1_midi_trigger_note(e1_midi_note, b, true);
-          else if (st == 0x80 || (st == 0x90 && b == 0)) e1_midi_trigger_note(e1_midi_note, b, false);
+          if (st == 0xB0) e1_midi_cc(e1_midi_note, b);
+          else if (st == 0x90 && b > 0) e1_handle_note(e1_midi_note, b, true);
+          else if (st == 0x80 || (st == 0x90 && b == 0)) e1_handle_note(e1_midi_note, b, false);
           e1_midi_state = 0;
         }
       break;
     }
 }
 
+/* ---- web command channel ---------------------------------------------
+   one line per command, appended to /tmp/e1-cmd.fifo by the web API:
+     play 0|1 | bpm <20-500> | step <t> <i> 0|1 | note <t> <i> <n>
+     clr <t> | trig <t> <note> on|off | mode 0|1 | track <t> | retonize */
+static void e1_cmd_exec(char *line)
+{
+  char *save = NULL;
+  char *av[8];
+  int ac = 0;
+  int t, i, n;
+  for (char *tk = strtok_r(line, " \t\r\n", &save); tk != NULL && ac < 8;
+       tk = strtok_r(NULL, " \t\r\n", &save))
+    av[ac++] = tk;
+  if (ac == 0) return;
+
+  if (!strcmp(av[0], "play"))
+    {
+      if (ac > 1 && av[1][0] == '1') mmc_start = 1; else mmc_stop = 1;
+    }
+  else if (!strcmp(av[0], "bpm") && ac > 1)
+    {
+      n = atoi(av[1]);
+      if (n < 20) n = 20;
+      if (n > 500) n = 500;
+      std::lock_guard<std::mutex> guard(lock_audiocallback);
+      bpm_current = (float)n;
+      for (t = 0; t < TRACK_MAX; t++) P[t].setBPM(bpm_current);
+      refresh_bpm();
+    }
+  else if (!strcmp(av[0], "step") && ac > 3)
+    e1_grid_set(atoi(av[1]), atoi(av[2]), (av[3][0] == '1' || av[3][0] == 'o') ? 1 : 0);
+  else if (!strcmp(av[0], "note") && ac > 3)
+    {
+      t = atoi(av[1]); i = atoi(av[2]); n = atoi(av[3]);
+      if (t >= 0 && t < TRACK_MAX && i >= 0 && i < MAX_STEP_PER_TRACK)
+        {
+          if (n < 0) n = 0;
+          if (n > 127) n = 127;
+          std::lock_guard<std::mutex> guard(lock_audiocallback);
+          P[t].getPatternElement(i).set(NOTE1, n);
+        }
+    }
+  else if (!strcmp(av[0], "clr") && ac > 1)
+    e1_track_clear(atoi(av[1]));
+  else if (!strcmp(av[0], "trig") && ac > 3)
+    e1_trigger_on_track(atoi(av[1]), atoi(av[2]), 96,
+                        (av[3][0] == 'o' && av[3][1] == 'n') ? true : false);
+  else if (!strcmp(av[0], "mode") && ac > 1)
+    e1_map.pad_mode = atoi(av[1]) ? 1 : 0;
+  else if (!strcmp(av[0], "track") && ac > 1)
+    {
+      n = atoi(av[1]);
+      if (n >= 0 && n < TRACK_MAX) e1_map.track = n;
+    }
+  else if (!strcmp(av[0], "retonize"))
+    {
+      std::lock_guard<std::mutex> guard(lock_audiocallback);
+      for (t = 0; t < TRACK_MAX; t++)
+        for (i = 0; i < MAX_STEP_PER_TRACK; i++)
+          if (P[t].getPatternElement(i).get(NOTE_ON))
+            e1_tone_into_pe(&P[t].getPatternElement(i));
+    }
+}
+
+static void e1_state_dump(void)
+{
+  FILE *f = fopen("/tmp/e1-state.json.tmp", "w");
+  int t, i, len;
+  if (f == NULL) return;
+  fprintf(f, "{\"seq\":%lu,\"playing\":%d,\"bpm\":%d,\"mode\":%d,\"track\":%d,\"tracks\":[",
+          e1_state_seq, sequencer_playing, (int)bpm_current, e1_map.pad_mode, e1_map.track);
+  for (t = 0; t < TRACK_MAX; t++)
+    {
+      len = SEQ.getPatternSequencer(t).getPatternLength();
+      if (len > MAX_STEP_PER_TRACK) len = MAX_STEP_PER_TRACK;
+      fprintf(f, "%s{\"len\":%d,\"step\":%d,\"cells\":\"",
+              t ? "," : "", len, SEQ.getPatternSequencer(t).getStep());
+      for (i = 0; i < len; i++)
+        fputc(P[t].getPatternElement(i).get(NOTE_ON) ? '1' : '0', f);
+      fprintf(f, "\",\"notes\":[");
+      for (i = 0; i < len; i++)
+        fprintf(f, "%s%d", i ? "," : "", P[t].getPatternElement(i).get(NOTE1));
+      fprintf(f, "]}");
+    }
+  fprintf(f, "],\"tone\":{\"osc1\":%d,\"osc2\":%d,\"osc2_scale\":%d,\"attack\":%d,"
+             "\"decay\":%d,\"sustain\":%d,\"release\":%d,\"cutoff\":%d,"
+             "\"resonance\":%d,\"env_depth\":%d,\"lfo\":%d,\"trig_time\":%d,"
+             "\"duration\":%d,\"vol\":%d},\"midi\":[",
+          e1_tone.osc1, e1_tone.osc2, e1_tone.osc2_scale, e1_tone.attack,
+          e1_tone.decay, e1_tone.sustain, e1_tone.release, e1_tone.cutoff,
+          e1_tone.resonance, e1_tone.env_depth, e1_tone.lfo, e1_tone.trig_time,
+          e1_tone.duration, e1_tone.vol);
+  for (i = 0; i < e1_ev_n; i++)
+    fprintf(f, "%s\"%s\"", i ? "," : "", e1_ev[i]);
+  fprintf(f, "]}");
+  fclose(f);
+  e1_state_seq++;
+  rename("/tmp/e1-state.json.tmp", "/tmp/e1-state.json");
+}
+
+static void e1_cmd_consume_byte(unsigned char b)
+{
+  if (b == 10 || b == 13)
+    {
+      if (e1_cmd_len > 0)
+        {
+          e1_cmd_line[e1_cmd_len] = 0;
+          e1_cmd_exec(e1_cmd_line);
+          e1_cmd_len = 0;
+        }
+      return;
+    }
+  if (e1_cmd_len < (int)sizeof(e1_cmd_line) - 1)
+    e1_cmd_line[e1_cmd_len++] = (char)b;
+}
+
 static void e1_midi_poll(void)
 {
-  e1_tone_load();
-  if (e1_midi_fd_global < 0)
-    e1_midi_fd_global = open("/tmp/e1-picoloop-midi.fifo", O_RDONLY | O_NONBLOCK);
-  if (e1_midi_fd_global < 0) return;
-
   unsigned char buf[256];
   ssize_t n;
-  while ((n = read(e1_midi_fd_global, buf, sizeof(buf))) > 0)
-    for (ssize_t i = 0; i < n; i++) e1_midi_consume_byte(buf[i]);
+
+  if (e1_conf_load("/tmp/e1-tone.conf", &e1_tone_mtime, e1_tone_set_key))
+    e1_tone_apply();
+  e1_conf_load("/tmp/e1-map.conf", &e1_map_mtime, e1_map_set_key);
+
+  /* cmd before midi: a "mode"/"track" command written just before a pad
+     note must take effect in the same poll iteration */
+  if (e1_cmd_fd_global < 0)
+    e1_cmd_fd_global = open("/tmp/e1-cmd.fifo", O_RDONLY | O_NONBLOCK);
+  if (e1_cmd_fd_global >= 0)
+    while ((n = read(e1_cmd_fd_global, buf, sizeof(buf))) > 0)
+      for (ssize_t i = 0; i < n; i++) e1_cmd_consume_byte(buf[i]);
+
+  if (e1_midi_fd_global < 0)
+    e1_midi_fd_global = open("/tmp/e1-picoloop-midi.fifo", O_RDONLY | O_NONBLOCK);
+  if (e1_midi_fd_global >= 0)
+    while ((n = read(e1_midi_fd_global, buf, sizeof(buf))) > 0)
+      for (ssize_t i = 0; i < n; i++) e1_midi_consume_byte(buf[i]);
+
+  /* ~200 ms at the 1 ms seq() cadence */
+  if (++e1_poll_ctr >= 200)
+    {
+      e1_poll_ctr = 0;
+      e1_state_dump();
+    }
 }
 #endif
 
