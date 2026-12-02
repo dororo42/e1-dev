@@ -7,15 +7,24 @@ TONE_FILE=${E1_TONE_FILE:-/tmp/e1-tone.conf}
 MAP_FILE=${E1_MAP_FILE:-/tmp/e1-map.conf}
 STATE_FILE=${E1_STATE_FILE:-/tmp/e1-state.json}
 CMD_FIFO=${E1_CMD_FIFO:-/tmp/e1-cmd.fifo}
+PRESET_DIR=${E1_PRESET_DIR:-$BASE/presets}
+BT_MAC=${E1_BT_MAC:-57:05:F9:DA:62:17}
 cr=$(printf '\r')
 
 default_map() {
-    printf 'pad_base=52 pad_mode=0 track=0 cc_first=1\nknob1=bpm knob2=cutoff knob3=resonance knob4=attack knob5=decay knob6=sustain knob7=release knob8=vol\nbtn_play=-1 btn_stop=-1 btn_mode=-1 btn_track=-1 btn_clear=-1\n'
+    printf 'pad_base=52 pad_mode=0 track=0 cc_first=30\nknobcc1=30 knobcc2=31 knobcc3=32 knobcc4=33 knobcc5=34 knobcc6=35 knobcc7=36 knobcc8=37\nknob1=bpm knob2=cutoff knob3=resonance knob4=attack knob5=decay knob6=sustain knob7=fx_depth knob8=fx_speed\nbtn_cc_play=25 btn_cc_stop=26 btn_cc_mode=27 btn_cc_track=28 btn_cc_clear=29\nbtn_play=-1 btn_stop=-1 btn_mode=-1 btn_track=-1 btn_clear=-1\npadtone1=-1 padtone2=-1 padtone3=-1 padtone4=-1 padtone5=-1 padtone6=-1 padtone7=-1 padtone8=-1\npadtone9=-1 padtone10=-1 padtone11=-1 padtone12=-1 padtone13=-1 padtone14=-1 padtone15=-1 padtone16=-1\n'
 }
 
 # Must match the engine defaults in patch_e1_midi.py (8-bit lead).
 default_tone() {
-    printf 'osc1=0 osc2=0 osc2_scale=12 attack=4 decay=30 sustain=110 release=24 cutoff=110 resonance=50 env_depth=96 lfo=0 trig_time=0 duration=96 vol=127\n'
+    printf 'osc1=0 osc2=0 osc2_scale=12 attack=4 decay=30 sustain=110 release=24 cutoff=110 resonance=50 env_depth=96 lfo=0 trig_time=0 duration=96 vol=127 fx_depth=0 fx_speed=0\n'
+}
+
+safe_name() {
+    case "$1" in
+        ''|*[!A-Za-z0-9_-]*) return 1 ;;
+        *) return 0 ;;
+    esac
 }
 
 reply() {
@@ -29,6 +38,17 @@ reply() {
 
 json_escape() {
     printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+bt_get() {
+    bluetoothctl info "$BT_MAC" 2>/dev/null | tr -d '\r'
+}
+
+bt_ctl() {
+    action=$1
+    ( printf '%s %s\nquit\n' "$action" "$BT_MAC" | bluetoothctl ) >"$BASE/bt.log" 2>&1 &
+    p=$!
+    ( sleep 8; kill -KILL "$p" 2>/dev/null || : ) </dev/null >/dev/null 2>&1 &
 }
 
 case "$TOKEN" in
@@ -163,6 +183,24 @@ case "$path" in
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
         is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
         ;;
+    /api/bt)
+        if [ "$method" = GET ]; then
+            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+        elif [ "$method" = POST ]; then
+            has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+        else
+            reply '405' 'text/plain' 'method not allowed'; exit 0
+        fi
+        ;;
+    /api/presets)
+        if [ "$method" = GET ]; then
+            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+        elif [ "$method" = POST ]; then
+            has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+        else
+            reply '405' 'text/plain' 'method not allowed'; exit 0
+        fi
+        ;;
     /api/cmd)
         [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
         has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
@@ -212,7 +250,8 @@ button:hover{border-color:var(--acc)}
 button:active{transform:translate(1px,1px)}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0}
 .sec{font-size:10px;letter-spacing:3px;color:var(--dim);margin:16px 0 6px;border-bottom:1px solid var(--line2);padding-bottom:3px}
-#thm{margin-left:auto;font-size:10px;padding:4px 8px}
+.theme-last{display:flex;justify-content:flex-end;margin:12px 0 0}
+#thm{font-size:10px;padding:4px 8px}
 .bpm b{color:var(--acc2);font-size:15px}
 input[type=range]{accent-color:var(--acc);width:140px}
 .grid{display:grid;grid-template-columns:34px repeat(16,1fr);gap:4px;width:100%}
@@ -241,6 +280,12 @@ textarea{width:100%;max-width:600px;background:var(--deep);color:var(--acc);bord
 .padcell span{color:var(--dim);font-size:11px;min-width:24px;letter-spacing:1px}
 .padcell input{width:54px;background:var(--panel);color:var(--txt);border:2px solid var(--line);padding:4px;font-family:inherit}
 .padcell button{padding:2px 7px;font-size:12px}
+.padcell select{width:74px;background:var(--panel);color:var(--txt);border:2px solid var(--line);padding:3px;font-family:inherit;font-size:11px}
+.mapgrid{display:grid;grid-template-columns:34px 74px 74px 74px 1fr;gap:6px;width:100%;align-items:center}
+.mapgrid>*{font-size:11px}
+.learnbox{border:2px solid var(--acc2);padding:8px;background:var(--deep)}
+.learnbox.on{border-color:var(--acc)}
+select{background:var(--panel);color:var(--txt);border:2px solid var(--line);padding:5px;font-family:inherit}
 CSSEOF
 )
         reply '200' 'text/css; charset=utf-8' "$body"
@@ -251,7 +296,7 @@ CSSEOF
 <title>E1 Stage</title>
 <link rel=stylesheet href=/style.css>
 <script>(function(){var t=localStorage.e1theme||'dark';document.documentElement.dataset.theme=t})()</script>
-<h1>E1<b>▮</b>STAGE <span id="hb" class="st">…</span><button id="thm">DARK</button></h1>
+<h1>E1<b>▮</b>STAGE <span id="hb" class="st">…</span></h1>
 <main>
 <div class="row">
 <button id="play">▶</button>
@@ -274,6 +319,12 @@ CSSEOF
 </div>
 <div class="sec">MIDI LEARN</div>
 <pre id="midi">–</pre>
+<div class="sec">BLUETOOTH</div>
+<div class="row">
+<span id="bts" class="st">…</span>
+<button id="btc">CONNECT</button>
+<button id="btd">DISCONNECT</button>
+</div>
 <div class="sec">ENGINE</div>
 <div class="row">
 <form method="post" action="/api/control" style="display:inline">
@@ -283,6 +334,7 @@ CSSEOF
 <button name="action" value="restart">RESTART</button>
 </form>
 </div>
+<div class="theme-last"><button id="thm">DARK</button></div>
 </main>
 <script>
 var TOK='$TOKEN',S=null,tone={},slidersBox=document.getElementById('sliders');
@@ -321,7 +373,7 @@ pads.addEventListener('pointerleave',function(e){
   var d=e.target.closest('.pad');if(d)d.classList.remove('hit');
 });
 [['CTO','cutoff'],['RES','resonance'],['ATT','attack'],['DEC','decay'],
- ['SUS','sustain'],['REL','release'],['VOL','vol']].forEach(function(p){
+ ['SUS','sustain'],['REL','release'],['FDP','fx_depth'],['FSP','fx_speed'],['VOL','vol']].forEach(function(p){
   var d=document.createElement('div');d.className='fx';
   d.innerHTML='<span>'+p[0]+'</span><input type="range" min="0" max="127" data-k="'+p[1]+'" title="'+p[1]+'"><b>–</b>';
   slidersBox.appendChild(d);
@@ -382,6 +434,17 @@ function poll(){
   }).catch(function(){document.getElementById('hb').textContent='engine offline'});
 }
 setInterval(poll,400);poll();
+function btGet(){
+  fetch('/api/bt').then(function(r){return r.json()}).then(function(b){
+    var el=document.getElementById('bts');
+    el.textContent=b.name+' '+b.connected+(b.rssi!=='unknown'?' '+b.rssi+'dBm':'');
+    el.className='st'+(b.connected==='yes'?' on':'');
+  }).catch(function(){});
+}
+function btAction(a){fetch('/api/bt?csrf='+TOK,{method:'POST',body:'action='+a}).then(btGet)}
+document.getElementById('btc').onclick=function(){btAction('connect')};
+document.getElementById('btd').onclick=function(){btAction('disconnect')};
+setInterval(btGet,3000);btGet();
 var th=document.getElementById('thm'),themes=['dark','light','cyber'];
 th.textContent=(localStorage.e1theme||'dark').toUpperCase();
 th.onclick=function(){var i=themes.indexOf(document.documentElement.dataset.theme||'dark');
@@ -391,6 +454,86 @@ th.onclick=function(){var i=themes.indexOf(document.documentElement.dataset.them
 EOF
 )
         reply '200' 'text/html; charset=utf-8' "$body"
+        ;;
+    /api/bt)
+        case "$body_in" in
+            *action=connect*) bt_action=connect ;;
+            *action=disconnect*) bt_action=disconnect ;;
+            *action=trust*) bt_action=trust ;;
+            *action=untrust*) bt_action=untrust ;;
+            *) bt_action= ;;
+        esac
+        if [ -n "$bt_action" ]; then
+            case "$bt_action" in
+                connect|disconnect|trust|untrust) bt_ctl "$bt_action" ;;
+            esac
+            reply '200' 'application/json; charset=utf-8' "$(printf '{"ok":true,"action":"%s"}' "$bt_action")"
+        else
+            info=$(bt_get)
+            connected=$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*Connected:[[:space:]]*//p' | head -1 || :)
+            paired=$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*Paired:[[:space:]]*//p' | head -1 || :)
+            trusted=$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*Trusted:[[:space:]]*//p' | head -1 || :)
+            name=$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*Name:[[:space:]]*//p' | head -1 || :)
+            rssi=$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*RSSI:[[:space:]]*//p' | head -1 || :)
+            [ -n "$connected" ] || connected=no
+            [ -n "$paired" ] || paired=no
+            [ -n "$trusted" ] || trusted=no
+            [ -n "$name" ] || name=unknown
+            [ -n "$rssi" ] || rssi=unknown
+            reply '200' 'application/json; charset=utf-8' \
+                "$(printf '{"mac":"%s","connected":"%s","paired":"%s","trusted":"%s","name":"%s","rssi":"%s"}' \
+                    "$BT_MAC" "$(json_escape "$connected")" "$(json_escape "$paired")" \
+                    "$(json_escape "$trusted")" "$(json_escape "$name")" "$(json_escape "$rssi")")"
+        fi
+        ;;
+    /api/presets)
+        if [ "$method" = GET ]; then
+            slot=$(printf '%s' "$query" | tr '&' '\n' | sed -n 's/^slot=//p' | head -1 || :)
+            if [ -n "$slot" ]; then
+                case "$slot" in
+                    [0-7])
+                        f="$BASE/presets/preset$slot.conf"
+                        if [ -f "$f" ]; then
+                            reply '200' 'text/plain; charset=utf-8' "$(cat "$f")"
+                        else
+                            reply '404' 'text/plain' 'no preset'
+                        fi
+                        ;;
+                    *) reply '400' 'text/plain' 'bad slot' ;;
+                esac
+            else
+                body='['
+                first=1
+                for f in "$PRESET_DIR"/*.conf; do
+                    [ -f "$f" ] || continue
+                    base=${f##*/}
+                    case "$base" in preset[0-7].conf) ;; *) continue ;; esac
+                    slot=${base#preset}
+                    slot=${slot%.conf}
+                    pname=$(sed -n 's/^#[[:space:]]*name=//p' "$f" | head -1 || :)
+                    [ -n "$pname" ] || pname=$base
+                    [ "$first" -eq 1 ] || body="$body,"
+                    body="$body$(printf '{"slot":%s,"name":"%s"}' "$slot" "$(json_escape "$pname")")"
+                    first=0
+                done
+                body="$body]"
+                reply '200' 'application/json; charset=utf-8' "$body"
+            fi
+        else
+            slot=$(printf '%s' "$query" | tr '&' '\n' | sed -n 's/^slot=//p' | head -1 || :)
+            pname=$(printf '%s' "$query" | tr '&' '\n' | sed -n 's/^name=//p' | head -1 || :)
+            case "$slot" in [0-7]) ;; *) reply '400' 'application/json' '{"error":"bad_slot"}'; exit 0 ;; esac
+            safe_name "$pname" || { reply '400' 'application/json' '{"error":"bad_name"}'; exit 0; }
+            src="$PRESET_DIR/$pname.conf"
+            [ -f "$src" ] || { reply '404' 'application/json' '{"error":"no_preset"}'; exit 0; }
+            mkdir -p "$BASE/presets"
+            tmp="$BASE/presets/preset$slot.conf.$$"
+            cp "$src" "$tmp"
+            mv "$tmp" "$BASE/presets/preset$slot.conf"
+            cp "$BASE/presets/preset$slot.conf" "/tmp/e1-preset$slot.conf"
+            reply '200' 'application/json; charset=utf-8' \
+                "$(printf '{"ok":true,"slot":%s,"name":"%s"}' "$slot" "$(json_escape "$pname")")"
+        fi
         ;;
     /api/state)
         if [ -f "$STATE_FILE" ]; then
@@ -456,17 +599,32 @@ EOF
 <title>E1 TONE</title>
 <link rel=stylesheet href=/style.css>
 <script>(function(){var t=localStorage.e1theme||'dark';document.documentElement.dataset.theme=t})()</script>
-<h1>E1<b>▮</b>TONE<button id="thm">DARK</button></h1>
+<h1>E1<b>▮</b>TONE</h1>
 <main>
+<div class="row">
+<select id="pl"><option value="">LOAD E1 PRESET…</option></select>
+<button id="lb">LOAD</button>
+</div>
 <form id="f">
 <textarea id="t" rows="8" cols="60">$tone</textarea>
 <p><button type="submit">APPLY</button> <span id="msg"></span></p>
 </form>
-<p>keys (0-127): osc1 osc2 osc2_scale attack decay sustain release cutoff resonance env_depth lfo trig_time duration vol<br>
+<p>keys (0-127): osc1 osc2 osc2_scale attack decay sustain release cutoff resonance env_depth lfo trig_time duration vol fx_depth fx_speed<br>
 osc: 0=square 1=triangle 2=saw &middot; trig_time=0 sustains while the pad key is held</p>
 <p><a href="/">◂ STAGE</a></p>
+<div class="theme-last"><button id="thm">DARK</button></div>
 </main>
 <script>
+fetch('/api/presets').then(function(r){return r.json()}).then(function(a){
+  var s=document.getElementById('pl');
+  a.forEach(function(p){var o=document.createElement('option');o.value=p.slot;o.textContent=p.name;s.appendChild(o)});
+});
+document.getElementById('lb').onclick=function(){
+  var slot=document.getElementById('pl').value;if(slot==='')return;
+  fetch('/api/presets?slot='+slot).then(function(r){return r.text()}).then(function(t){
+    document.getElementById('t').value=t;document.getElementById('msg').textContent='loaded slot '+slot;
+  });
+};
 var th=document.getElementById('thm'),themes=['dark','light','cyber'];
 th.textContent=(localStorage.e1theme||'dark').toUpperCase();
 th.onclick=function(){var i=themes.indexOf(document.documentElement.dataset.theme||'dark');
@@ -512,84 +670,122 @@ EOF
 <title>E1 PADMAP</title>
 <link rel=stylesheet href=/style.css>
 <script>(function(){var t=localStorage.e1theme||'dark';document.documentElement.dataset.theme=t})()</script>
-<h1>E1<b>▮</b>PADMAP <span style="font-size:10px;color:var(--dim)">/tmp/e1-map.conf</span><button id="thm">DARK</button></h1>
+<h1>E1<b>▮</b>PADMAP <span style="font-size:10px;color:var(--dim)">/tmp/e1-map.conf</span></h1>
 <main>
-<h2>Pad notes</h2>
+<h2>MIDI LEARN</h2>
+<div id="learn" class="learnbox">IDLE</div>
+<div class="row">
+<button id="lend">END LEARN</button><button id="lall">CLEAR MAP</button>
+</div>
+<h2>Pad notes / tone</h2>
 <div id="pads" class="padgrid"></div>
+<h2>Knob → parameter map</h2>
+<div id="knobs" class="mapgrid"></div>
+<h2>Function buttons</h2>
+<div id="btns" class="mapgrid"></div>
 <h2>Full config</h2>
 <form id="f">
-<textarea id="t" rows="10">$map</textarea>
+<textarea id="t" rows="12">$map</textarea>
 <p><button type="submit">Apply</button> <span id="msg"></span></p>
 </form>
-<p>pad_base: first pad note (16 pads) &middot; pad_mode 0=live 1=grid &middot; track 0-3<br>
-pad1..pad16: per-pad note override (unset = pad_base + index-1)<br>
-cc_first: first knob CC &middot; knob1..8 = bpm vol cutoff resonance attack decay sustain release lfo env_depth osc1 osc2 osc2_scale fx_depth<br>
-btn_*: note number of function button (-1 = off)</p>
-<h2>MIDI learn</h2>
 <pre id="midi">loading…</pre>
-<p>按 pad 后这里出现事件，点表格里的 ← 把最近一条 note 分配给该 pad。</p>
 <p><a href="/">◂ STAGE</a></p>
+<div class="theme-last"><button id="thm">DARK</button></div>
 </main>
 <script>
-var TOK='$TOKEN',lastNote=null;
+var TOK='$TOKEN',S=null,learn=null,learnSeq=0,presets=[];
 var th=document.getElementById('thm'),themes=['dark','light','cyber'];
 th.textContent=(localStorage.e1theme||'dark').toUpperCase();
 th.onclick=function(){var i=themes.indexOf(document.documentElement.dataset.theme||'dark');
  var t=themes[(i+1)%themes.length];document.documentElement.dataset.theme=t;
  localStorage.e1theme=t;th.textContent=t.toUpperCase()};
-var ta=document.getElementById('t');
-function parse(){var o={};ta.value.split(/\s+/).forEach(function(kv){var i=kv.indexOf('=');if(i>0)o[kv.slice(0,i)]=kv.slice(i+1)});return o}
+var ta=document.getElementById('t'),msg=document.getElementById('msg'),learnBox=document.getElementById('learn');
+function parse(){var o={};ta.value.split(/\s+/).forEach(function(kv){
+  if(kv.charAt(0)==='#')return;var i=kv.indexOf('=');if(i>0)o[kv.slice(0,i)]=kv.slice(i+1)});return o}
 function serialize(o){
-  var l1=[],l2=[],l3=[],l4=[];
+  var l1=[],l2=[],l3=[],l4=[],l5=[];
   ['pad_base','pad_mode','track','cc_first'].forEach(function(k){if(o[k]!=null)l1.push(k+'='+o[k])});
-  for(var i=1;i<=8;i++)if(o['knob'+i]!=null)l2.push('knob'+i+'='+o['knob'+i]);
-  ['btn_play','btn_stop','btn_mode','btn_track','btn_clear'].forEach(function(k){if(o[k]!=null)l3.push(k+'='+o[k])});
+  for(var i=1;i<=8;i++)if(o['knobcc'+i]!=null)l2.push('knobcc'+i+'='+o['knobcc'+i]);
+  for(i=1;i<=8;i++)if(o['knob'+i]!=null)l2.push('knob'+i+'='+o['knob'+i]);
+  ['btn_cc_play','btn_cc_stop','btn_cc_mode','btn_cc_track','btn_cc_clear','btn_play','btn_stop','btn_mode','btn_track','btn_clear'].forEach(function(k){if(o[k]!=null)l3.push(k+'='+o[k])});
   for(i=1;i<=16;i++)if(o['pad'+i]!=null)l4.push('pad'+i+'='+o['pad'+i]);
-  return [l1.join(' '),l2.join(' '),l3.join(' '),l4.join(' ')].filter(function(x){return x}).join('\n');
+  for(i=1;i<=16;i++)if(o['padtone'+i]!=null)l5.push('padtone'+i+'='+o['padtone'+i]);
+  return [l1.join(' '),l2.join(' '),l3.join(' '),l4.join(' '),l5.join(' ')].filter(function(x){return x}).join('\n');
+}
+function setKey(k,v){var o=parse();o[k]=String(v);ta.value=serialize(o);saveMap()}
+function saveMap(){return fetch('/api/map?csrf='+TOK,{method:'POST',headers:{'Content-Type':'text/plain'},body:ta.value})
+  .then(function(r){return r.json()}).then(function(j){msg.textContent=j.ok?'saved':'error'})}
+function startLearn(target){learn=target;learnSeq=S&&S.midi_seq?S.midi_seq:0;
+  learnBox.className='learnbox on';learnBox.textContent='LEARN '+target+' — press the pad / button / knob now'}
+function endLearn(){learn=null;learnBox.className='learnbox';learnBox.textContent='IDLE'}
+function capture(ev){
+  if(!learn||!ev)return;
+  var m=ev.match(/^note (\d+) /),c=ev.match(/^cc (\d+) /),k,v=null;
+  if(learn.indexOf('pad')===0&&m){k=learn;v=m[1]}
+  else if(learn.indexOf('btn_cc_')===0&&c){k=learn;v=c[1]}
+  else if(learn.indexOf('knobcc')===0&&c){k=learn;v=c[1]}
+  else if(learn.indexOf('btn_')===0&&m){k=learn;v=m[1]}
+  if(k&&v!==null){setKey(k,v);msg.textContent='captured '+ev;endLearn()}
+}
+function toneOptions(sel,cur){
+  var o=document.createElement('option');o.value='-1';o.textContent='GLOBAL';sel.appendChild(o);
+  presets.forEach(function(p){var q=document.createElement('option');q.value=p.slot;q.textContent=p.name;
+    if(String(cur)===String(p.slot))q.selected=true;sel.appendChild(q)});
+  sel.value=String(cur==null?-1:cur);
 }
 function renderPads(){
-  var o=parse(),base=o.pad_base!=null?+o.pad_base:52;
-  var box=document.getElementById('pads');box.innerHTML='';
+  var o=parse(),base=o.pad_base!=null?+o.pad_base:52,box=document.getElementById('pads');box.innerHTML='';
   for(var i=1;i<=16;i++){
     var w=document.createElement('div');w.className='padcell';
     var lab=document.createElement('span');lab.textContent='P'+i;
     var inp=document.createElement('input');inp.type='number';inp.min=0;inp.max=127;
     inp.value=o['pad'+i]!=null?o['pad'+i]:base+i-1;
-    inp.dataset.i=i;
-    var btn=document.createElement('button');btn.textContent='\u2190';btn.title='assign last learned note';
-    btn.onclick=function(){
-      if(lastNote==null)return;
-      var x=this.parentNode.querySelector('input');
-      x.value=lastNote;x.dispatchEvent(new Event('change'));
-    };
-    w.appendChild(lab);w.appendChild(inp);w.appendChild(btn);box.appendChild(w);
+    inp.onchange=function(){setKey('pad'+this.parentElement.dataset.i,this.value)};
+    var sel=document.createElement('select');toneOptions(sel,o['padtone'+i]);
+    sel.onchange=function(){setKey('padtone'+this.parentElement.dataset.i,this.value)};
+    var b=document.createElement('button');b.textContent='LEARN';b.onclick=function(){startLearn('pad'+this.parentElement.dataset.i)};
+    w.dataset.i=i;w.appendChild(lab);w.appendChild(inp);w.appendChild(sel);w.appendChild(b);box.appendChild(w);
   }
 }
-document.getElementById('pads').addEventListener('change',function(e){
-  var inp=e.target;if(inp.tagName!=='INPUT')return;
-  var o=parse();o['pad'+inp.dataset.i]=inp.value;ta.value=serialize(o);
-});
-ta.addEventListener('input',renderPads);
-renderPads();
-document.getElementById('f').onsubmit=function(e){
-  e.preventDefault();
-  fetch('/api/map?csrf='+TOK,{method:'POST',headers:{'Content-Type':'text/plain'},
-    body:ta.value})
-  .then(function(r){return r.json()})
-  .then(function(j){document.getElementById('msg').textContent=j.ok?'saved':'error: '+(j.error||'?')})
-  .catch(function(){document.getElementById('msg').textContent='fetch failed'});
-};
+var params=['bpm','vol','cutoff','resonance','attack','decay','sustain','release','lfo','env_depth','osc1','osc2','osc2_scale','fx_depth','fx_speed'];
+function renderKnobs(){
+  var o=parse(),box=document.getElementById('knobs');box.innerHTML='';
+  for(var i=1;i<=8;i++){
+    var l=document.createElement('span');l.textContent='K'+i;box.appendChild(l);
+    var cc=document.createElement('input');cc.type='number';cc.min=0;cc.max=127;cc.value=o['knobcc'+i]!=null?o['knobcc'+i]:29+i;
+    cc.onchange=function(){setKey('knobcc'+this.dataset.i,this.value)};cc.dataset.i=i;box.appendChild(cc);
+    var sel=document.createElement('select');params.forEach(function(p){var q=document.createElement('option');q.value=p;q.textContent=p;sel.appendChild(q)});
+    sel.value=o['knob'+i]||'bpm';sel.dataset.i=i;sel.onchange=function(){setKey('knob'+this.dataset.i,this.value)};box.appendChild(sel);
+    var fx=document.createElement('button');fx.textContent='FXD';fx.onclick=function(){setKey('knob'+this.dataset.i,'fx_depth')};fx.dataset.i=i;box.appendChild(fx);
+    var sp=document.createElement('button');sp.textContent='FXS';sp.onclick=function(){setKey('knob'+this.dataset.i,'fx_speed')};sp.dataset.i=i;box.appendChild(sp);
+    var b=document.createElement('button');b.textContent='LEARN';b.onclick=function(){startLearn('knobcc'+this.dataset.i)};b.dataset.i=i;box.appendChild(b);
+  }
+}
+function renderBtns(){
+  var o=parse(),box=document.getElementById('btns');box.innerHTML='';
+  ['play','stop','mode','track','clear'].forEach(function(n){
+    var l=document.createElement('span');l.textContent=n.toUpperCase();box.appendChild(l);
+    var cc=document.createElement('input');cc.type='number';cc.min=-1;cc.max=127;cc.value=o['btn_cc_'+n]!=null?o['btn_cc_'+n]:-1;
+    cc.onchange=function(){setKey('btn_cc_'+this.dataset.n,this.value)};cc.dataset.n=n;box.appendChild(cc);
+    var note=document.createElement('input');note.type='number';note.min=-1;note.max=127;note.value=o['btn_'+n]!=null?o['btn_'+n]:-1;
+    note.onchange=function(){setKey('btn_'+this.dataset.n,this.value)};note.dataset.n=n;box.appendChild(note);
+    var b=document.createElement('button');b.textContent='LEARN';b.onclick=function(){startLearn('btn_cc_'+this.dataset.n)};b.dataset.n=n;box.appendChild(b);
+  });
+}
+function renderAll(){renderPads();renderKnobs();renderBtns()}
+document.getElementById('lend').onclick=endLearn;
+document.getElementById('lall').onclick=function(){ta.value='';saveMap().then(renderAll)};
+ta.addEventListener('input',renderAll);
+document.getElementById('f').onsubmit=function(e){e.preventDefault();saveMap().then(renderAll)};
 function poll(){
   fetch('/api/state').then(function(r){return r.json()}).then(function(s){
-    document.getElementById('midi').textContent=(s.midi||['no events yet']).join('\n');
-    var ev=(s.midi||[]);
-    for(var i=ev.length-1;i>=0;i--){
-      var m=ev[i].match(/^note (\d+) /);
-      if(m){lastNote=+m[1];break}
-    }
+    S=s;document.getElementById('midi').textContent=(s.midi||['no events yet']).join('\n');
+    if(learn&&s.midi_seq!=null&&s.midi_seq>learnSeq&&s.midi&&s.midi.length)capture(s.midi[s.midi.length-1]);
   }).catch(function(){});
 }
-setInterval(poll,1000);poll();
+setInterval(poll,400);poll();
+fetch('/api/presets').then(function(r){return r.json()}).then(function(a){presets=a;renderAll()}).catch(renderAll);
+renderAll();
 </script>
 EOF
 )

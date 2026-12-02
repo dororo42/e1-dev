@@ -72,6 +72,11 @@ start_engine() {
     if [ -f "$BASE/map.conf" ]; then
         cp "$BASE/map.conf" /tmp/e1-map.conf
     fi
+    for s in 0 1 2 3 4 5 6 7; do
+        if [ -f "$BASE/presets/preset$s.conf" ]; then
+            cp "$BASE/presets/preset$s.conf" "/tmp/e1-preset$s.conf"
+        fi
+    done
     if [ ! -p "$CMD_FIFO" ]; then
         rm -f "$CMD_FIFO"
         mkfifo "$CMD_FIFO"
