@@ -129,6 +129,24 @@ class ApiAuthTests(unittest.TestCase):
         self.assertNotIn("Token:", body)
         self.assertIn("E1 Stage", body)
 
+    def test_bt_status_requires_auth(self):
+        status, _, body = self.api(b"GET /api/bt HTTP/1.1\r\n\r\n")
+        self.assertEqual(status, 401)
+        self.assertIn("bad_token", body)
+
+    def test_bt_status_returns_json(self):
+        status, _, body = self.api(
+            b"GET /api/bt HTTP/1.1\r\nCookie: e1tok=" + TOKEN.encode() + b"\r\n\r\n"
+        )
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertIn("connected", data)
+        self.assertIn("mac", data)
+
+    def test_presets_requires_auth(self):
+        status, _, body = self.api(b"GET /api/presets HTTP/1.1\r\n\r\n")
+        self.assertEqual(status, 401)
+
     def test_wrong_cookie_is_rejected(self):
         status, _, body = self.api(
             b"GET /api/status HTTP/1.1\r\nHost: e1\r\n"
@@ -359,6 +377,12 @@ class StageApiTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertIn("pad_base=52", body)
+        self.assertIn("cc_first=30", body)
+        self.assertIn("knobcc1=30", body)
+        self.assertIn("padtone1=-1", body)
+        self.assertIn("btn_cc_play=25", body)
+        self.assertIn("knob7=fx_depth", body)
+        self.assertIn("knob8=fx_speed", body)
         self.assertIn("knob1=bpm", body)
         payload = b"pad_base=36 pad_mode=1"
         status, _, body = self.api(
@@ -395,7 +419,8 @@ class StageApiTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertIn('id="pads"', body)
-        self.assertIn("pad1..pad16", body)
+        self.assertIn("Pad notes / tone", body)
+        self.assertIn("startLearn", body)
         self.assertIn("renderPads", body)
 
 
