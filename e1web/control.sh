@@ -69,6 +69,9 @@ start_engine() {
     if [ -f "$BASE/tone.conf" ]; then
         cp "$BASE/tone.conf" /tmp/e1-tone.conf
     fi
+    if [ -f "$BASE/map.default.conf" ] && ! grep -q '^knobcc1=' "$BASE/map.conf" 2>/dev/null; then
+        cp "$BASE/map.default.conf" "$BASE/map.conf"
+    fi
     if [ -f "$BASE/map.conf" ]; then
         cp "$BASE/map.conf" /tmp/e1-map.conf
     fi
