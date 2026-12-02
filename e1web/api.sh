@@ -201,6 +201,7 @@ BPM <input id="bpmr" type="range" min="20" max="500" step="1"><span id="bpmt">â€
 <div class="pads" id="pads"></div>
 <div class="row">
 <button id="clr">Clear track</button>
+<button id="reton">Apply tone to grid</button>
 <a href="/tone">Tone</a><a href="/map">Pad map</a><a href="/api/status">JSON status</a>
 </div>
 <div class="row" id="sliders"></div>
@@ -265,13 +266,15 @@ function pushTone(){
   var base=S&&S.tone?JSON.parse(JSON.stringify(S.tone)):{};
   for(var k in tone)base[k]=tone[k];
   var s=[];for(var k in base)s.push(k+'='+base[k]);
-  fetch('/api/tone?csrf='+TOK,{method:'POST',body:s.join('\n')});
+  fetch('/api/tone?csrf='+TOK,{method:'POST',body:s.join('\n')})
+  .then(function(){cmd('retonize')});
 }
 document.getElementById('play').onclick=function(){cmd('play 1')};
 document.getElementById('stop').onclick=function(){cmd('play 0')};
 document.getElementById('mode').onclick=function(){cmd('mode '+((S&&S.mode)?0:1))};
 document.getElementById('trk').onclick=function(){cmd('track '+(((S?S.track:0)+1)%4))};
 document.getElementById('clr').onclick=function(){cmd('clr '+(S?S.track:0))};
+document.getElementById('reton').onclick=function(){cmd('retonize')};
 var bpmr=document.getElementById('bpmr');
 bpmr.addEventListener('change',function(){cmd('bpm '+bpmr.value)});
 function render(s){
