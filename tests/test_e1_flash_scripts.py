@@ -17,6 +17,10 @@ TOTAL_SECTORS = 60620800
 class FlashScriptTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        required = [FLASH_DIR, HELPER, PRIMARY, PARTS_DIR]
+        missing = [str(p) for p in required if not p.exists()]
+        if missing:
+            raise unittest.SkipTest("local-only flash assets absent: " + ", ".join(missing))
         spec = importlib.util.spec_from_file_location("make_backup_gpt", HELPER)
         cls.helper = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.helper)
