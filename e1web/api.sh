@@ -12,7 +12,7 @@ BT_MAC=${E1_BT_MAC:-57:05:F9:DA:62:17}
 cr=$(printf '\r')
 
 default_map() {
-    printf 'pad_base=52 pad_mode=0 track=0 cc_first=30\nknobcc1=30 knobcc2=31 knobcc3=32 knobcc4=33 knobcc5=34 knobcc6=35 knobcc7=36 knobcc8=37\nknob1=bpm knob2=cutoff knob3=resonance knob4=attack knob5=decay knob6=sustain knob7=fx_depth knob8=fx_speed\nbtn_cc_play=25 btn_cc_stop=26 btn_cc_mode=27 btn_cc_track=28 btn_cc_clear=29\nbtn_play=-1 btn_stop=-1 btn_mode=-1 btn_track=-1 btn_clear=-1\npadtone1=-1 padtone2=-1 padtone3=-1 padtone4=-1 padtone5=-1 padtone6=-1 padtone7=-1 padtone8=-1\npadtone9=-1 padtone10=-1 padtone11=-1 padtone12=-1 padtone13=-1 padtone14=-1 padtone15=-1 padtone16=-1\n'
+    printf 'pad_base=52 pad_mode=0 track=0 cc_first=30\nknobcc1=30 knobcc2=31 knobcc3=32 knobcc4=33 knobcc5=34 knobcc6=35 knobcc7=36 knobcc8=37\nknob1=bpm knob2=cutoff knob3=resonance knob4=attack knob5=decay knob6=sustain knob7=fx_depth knob8=fx_speed\nbtn_cc_play=27 btn_cc_stop=28 btn_cc_mode=-1 btn_cc_track=-1 btn_cc_clear=-1\nbtn_play=-1 btn_stop=-1 btn_mode=-1 btn_track=-1 btn_clear=-1\npadtone1=-1 padtone2=-1 padtone3=-1 padtone4=-1 padtone5=-1 padtone6=-1 padtone7=-1 padtone8=-1\npadtone9=-1 padtone10=-1 padtone11=-1 padtone12=-1 padtone13=-1 padtone14=-1 padtone15=-1 padtone16=-1\n'
 }
 
 # Must match the engine defaults in patch_e1_midi.py (8-bit lead).
@@ -720,12 +720,14 @@ function startLearn(target){learn=target;learnSeq=S&&S.midi_seq?S.midi_seq:0;
 function endLearn(){learn=null;learnBox.className='learnbox';learnBox.textContent='IDLE'}
 function capture(ev){
   if(!learn||!ev)return;
-  var m=ev.match(/^note (\d+) /),c=ev.match(/^cc (\d+) /),k,v=null;
+  var seq=ev.match(/^(\d+):/),raw=ev.replace(/^\d+:/,'');
+  if(seq&&learnSeq&&+seq[1]<=learnSeq)return;
+  var m=raw.match(/^note (\d+) /),c=raw.match(/^cc (\d+) /),k,v=null;
   if(learn.indexOf('pad')===0&&m){k=learn;v=m[1]}
   else if(learn.indexOf('btn_cc_')===0&&c){k=learn;v=c[1]}
   else if(learn.indexOf('knobcc')===0&&c){k=learn;v=c[1]}
   else if(learn.indexOf('btn_')===0&&m){k=learn;v=m[1]}
-  if(k&&v!==null){setKey(k,v);msg.textContent='captured '+ev;endLearn()}
+  if(k&&v!==null){setKey(k,v);msg.textContent='captured '+raw;endLearn()}
 }
 function toneOptions(sel,cur){
   var o=document.createElement('option');o.value='-1';o.textContent='GLOBAL';sel.appendChild(o);
@@ -780,7 +782,9 @@ document.getElementById('f').onsubmit=function(e){e.preventDefault();saveMap().t
 function poll(){
   fetch('/api/state').then(function(r){return r.json()}).then(function(s){
     S=s;document.getElementById('midi').textContent=(s.midi||['no events yet']).join('\n');
-    if(learn&&s.midi_seq!=null&&s.midi_seq>learnSeq&&s.midi&&s.midi.length)capture(s.midi[s.midi.length-1]);
+    if(learn&&s.midi_seq!=null&&s.midi_seq>learnSeq&&s.midi&&s.midi.length){
+      for(var q=s.midi.length-1;q>=0;q--){capture(s.midi[q]);if(!learn)break}
+    }
   }).catch(function(){});
 }
 setInterval(poll,400);poll();
