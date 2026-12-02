@@ -327,6 +327,25 @@ class StageApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("pad_base=36", (self.base / "map-live.conf").read_text())
 
+    def test_style_css_served_without_auth(self):
+        status, headers, body = self.api(b"GET /style.css HTTP/1.1\r\nHost: e1\r\n\r\n")
+        self.assertEqual(status, 200)
+        self.assertIn("text/css", headers["content-type"])
+        self.assertIn("[data-theme=light]", body)
+        self.assertIn("[data-theme=cyber]", body)
+        self.assertIn("--acc", body)
+
+    def test_pages_link_shared_theme(self):
+        for path in (b"/", b"/tone", b"/map"):
+            status, _, body = self.api(
+                b"GET " + path + b" HTTP/1.1\r\nHost: e1\r\n"
+                + f"Cookie: e1tok={TOKEN}".encode()
+                + b"\r\n\r\n"
+            )
+            self.assertEqual(status, 200, path)
+            self.assertIn("/style.css", body)
+            self.assertIn("e1theme", body)
+
     def test_map_page_renders_pad_table(self):
         status, _, body = self.api(
             f"GET /map HTTP/1.1\r\nHost: e1\r\nCookie: e1tok={TOKEN}\r\n\r\n".encode()
