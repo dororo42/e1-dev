@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>E1 Midi Pads</title>
+<style>
+  :root{--bg:#101216;--panel:#181c22;--line:#2a3140;--txt:#dfe6f0;--dim:#8b96a8;--hot:#ffb347;--ok:#5fd38a;--bad:#e06c75}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.5 system-ui,sans-serif}
+  header{display:flex;align-items:center;gap:14px;padding:10px 14px;border-bottom:1px solid var(--line)}
+  header h1{font-size:15px;margin:0;font-weight:600;letter-spacing:.04em}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--bad)}
+  .dot.on{background:var(--ok)}
+  .meta{color:var(--dim);font-size:12px;margin-left:auto;display:flex;gap:12px}
+  main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;padding:16px}
+  @media(max-width:760px){main{grid-template-columns:1fr}}
+  .pads{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+  .pad{position:relative;padding-top:78%;border:1px solid var(--line);border-radius:10px;background:var(--panel);
+       user-select:none;touch-action:none;overflow:hidden;cursor:pointer}
+  .pad span{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:600;color:var(--dim)}
+  .pad.lit{border-color:var(--hot);background:#2a2114}
+  .pad.lit span{color:var(--hot)}
+  aside{display:flex;flex-direction:column;gap:14px}
+  .card{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:12px}
+  .card h2{margin:0 0 8px;font-size:12px;color:var(--dim);font-weight:600;letter-spacing:.08em;text-transform:uppercase}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  button{background:#222a35;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px 13px;font:inherit;cursor:pointer}
+  button:active{background:#2d3747}
+  input[type=range]{width:100%;accent-color:var(--hot)}
+  #bpmVal{color:var(--hot);font-variant-numeric:tabular-nums}
+  #log{font:12px/1.55 ui-monospace,monospace;color:var(--dim);height:190px;overflow:auto;white-space:pre-wrap}
+  #log b{color:var(--ok);font-weight:500}
+  .code{display:none;margin:16px;padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+  .code input{background:#0b0e12;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:8px 10px;font:inherit;width:260px}
+  footer{padding:8px 16px;color:#5b6577;font-size:11px}
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot"></span>
+  <h1>E1 MIDI PADS</h1>
+  <div class="meta"><span id="clients">0 ws</span><span id="seq">seq 0</span><span id="up">up 0s</span></div>
+</header>
+
+<div class="code" id="codeBox">
+  <p style="margin:0 0 10px">需要访问码（URL 加 <code>?k=</code> 或在此输入）：</p>
+  <div class="row"><input id="codeInput" autocomplete="off"><button id="codeGo">进入</button></div>
+</div>
+
+<main>
+  <section class="pads" id="pads"></section>
+  <aside>
+    <div class="card">
+      <h2>Transport</h2>
+      <div class="row">
+        <button id="play">PLAY</button>
+        <button id="stop">STOP</button>
+        <button id="panic">PANIC</button>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <label for="bpm" style="color:var(--dim)">BPM</label>
+        <span id="bpmVal">120</span>
+      </div>
+      <input id="bpm" type="range" min="20" max="300" value="120">
+    </div>
+    <div class="card">
+      <h2>Events</h2>
+      <div id="log"></div>
+    </div>
+  </aside>
+</main>
+<footer>PoC: std-only Rust server · /ws 推送 MIDI · /api/cmd 控制引擎</footer>
+
+<script>
+(function () {
+  var q = new URLSearchParams(location.search);
+  var token = q.get('k') || '';
+  var pads = document.getElementById('pads');
+  var dot = document.getElementById('dot');
+  var logEl = document.getElementById('log');
+  var ws = null, seq = 0, haveToken = !!token;
+
+  function api(path, body) {
+    var opt = { method: body === undefined ? 'GET' : 'POST' };
+    if (body !== undefined) opt.body = body;
+    if (token) opt.headers = { 'X-E1RS-Token': token };
+    return fetch(path, opt);
+  }
+
+  function cmd(line) {
+    if (!haveToken) return;
+    api('/api/cmd', line + '\n').catch(function () {});
+  }
+
+  function log(html) {
+    var t = new Date();
+    var stamp = ('0' + t.getMinutes()).slice(-2) + ':' + ('0' + t.getSeconds()).slice(-2);
+    logEl.insertAdjacentHTML('afterbegin', '<div>' + stamp + ' ' + html + '</div>');
+    while (logEl.childNodes.length > 30) logEl.removeChild(logEl.lastChild);
+  }
+
+  var notes = [];
+  for (var n = 52; n <= 67; n++) notes.push(n);
+  notes.forEach(function (note, i) {
+    var d = document.createElement('div');
+    d.className = 'pad';
+    d.dataset.note = note;
+    d.innerHTML = '<span>' + (i + 1) + '</span>';
+    d.title = 'note ' + note;
+    pads.appendChild(d);
+  });
+
+  function flash(note, on) {
+    var el = pads.querySelector('.pad[data-note="' + note + '"]');
+    if (el) el.classList.toggle('lit', on);
+  }
+
+  pads.addEventListener('pointerdown', function (e) {
+    var p = e.target.closest('.pad');
+    if (!p) return;
+    p.setPointerCapture(e.pointerId);
+    var n = p.dataset.note;
+    flash(+n, true);
+    cmd('trig 0 ' + n + ' on');
+  });
+  pads.addEventListener('pointerup', function (e) {
+    var p = e.target.closest('.pad');
+    if (!p) return;
+    var n = p.dataset.note;
+    flash(+n, false);
+    cmd('trig 0 ' + n + ' off');
+  });
+  pads.addEventListener('pointercancel', function (e) {
+    var p = e.target.closest('.pad');
+    if (p) { flash(+p.dataset.note, false); cmd('trig 0 ' + p.dataset.note + ' off'); }
+  });
+
+  document.getElementById('play').onclick = function () { cmd('play 1'); log('<b>play</b> 1'); };
+  document.getElementById('stop').onclick = function () { cmd('play 0'); log('<b>play</b> 0'); };
+  document.getElementById('panic').onclick = function () { cmd('panic'); log('<b>panic</b>'); };
+
+  var bpm = document.getElementById('bpm');
+  var bpmVal = document.getElementById('bpmVal');
+  bpm.addEventListener('input', function () { bpmVal.textContent = bpm.value; });
+  bpm.addEventListener('change', function () { cmd('bpm ' + bpm.value); log('<b>bpm</b> ' + bpm.value); });
+
+  document.getElementById('codeGo').onclick = function () {
+    var v = document.getElementById('codeInput').value.trim();
+    if (!v) return;
+    token = v; haveToken = true;
+    document.getElementById('codeBox').style.display = 'none';
+    history.replaceState(null, '', '?k=' + encodeURIComponent(v));
+    connect();
+  };
+
+  function connect() {
+    if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+    var proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    var url = proto + location.host + '/ws' + (token ? '?k=' + encodeURIComponent(token) : '');
+    ws = new WebSocket(url);
+    ws.onopen = function () {
+      dot.classList.add('on');
+      log('ws <b>connected</b>');
+    };
+    ws.onclose = function () {
+      dot.classList.remove('on');
+      log('ws closed, retry in 2s');
+      setTimeout(connect, 2000);
+    };
+    ws.onerror = function () { try { ws.close(); } catch (e) {} };
+    ws.onmessage = function (ev) {
+      var m;
+      try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m.type !== 'midi') return;
+      seq = m.seq;
+      document.getElementById('seq').textContent = 'seq ' + seq;
+      var hi = m.status & 0xf0;
+      if (hi === 0x90 && m.d2 > 0) flash(m.d1, true);
+      if (hi === 0x80 || (hi === 0x90 && m.d2 === 0)) flash(m.d1, false);
+      var names = { 0x90: 'noteOn', 0x80: 'noteOff', 0xb0: 'cc', 0xe0: 'pitch' };
+      var name = names[hi] || ('st' + hi.toString(16));
+      log(name + ' ch' + m.ch + ' ' + m.d1 + (hi === 0x90 || hi === 0x80 ? '' : ' ' + m.d2));
+    };
+  }
+
+  function poll() {
+    api('/api/state').then(function (r) {
+      if (r.status === 401) {
+        document.getElementById('codeBox').style.display = 'block';
+        throw new Error('auth');
+      }
+      if (r.status === 403) { document.getElementById('codeBox').style.display = 'block'; }
+      return r.json();
+    }).then(function (s) {
+      document.getElementById('clients').textContent = s.clients + ' ws';
+      document.getElementById('up').textContent = 'up ' + s.uptime + 's';
+    }).catch(function () {}).then(function () { setTimeout(poll, 3000); });
+  }
+
+  connect();
+  poll();
+})();
+</script>
+</body>
+</html>

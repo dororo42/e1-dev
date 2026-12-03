@@ -1,0 +1,14 @@
+[package]
+name = "e1rs"
+version = "0.1.0"
+edition = "2021"
+description = "E1 static/midi server PoC: std-only http server, range/cache, websocket, ble-midi fifo bridge"
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
