@@ -157,6 +157,7 @@
     <button id="conn" type="button" class="btn">连接</button>
     <button id="scan" type="button" class="btn">扫描</button>
     <span id="btinfo" class="st"></span>
+    <span id="btmsg" class="warn"></span>
   </div>
 </div>
 
@@ -406,9 +407,17 @@ function srcRender(b){
     el('btinfo').textContent=(d.name||d.mac)+' · '+(d.connected==='yes'?'connected':'offline');
     el('btinfo').className='st'+(d.connected==='yes'?' on':'');
   }
+  // Devices trickle in during the 10 s scan; poll a little faster while it runs.
+  if(b&&b.scanning)setTimeout(srcPoll,2000);
 }
 
-function srcPoll(){req('/api/bt/devices?token='+TOK).then(function(r){return r.json()}).then(srcRender).catch(function(){})}
+var srcBusy=false;
+function srcPoll(){
+  if(srcBusy)return;
+  srcBusy=true;
+  req('/api/bt/devices?token='+TOK).then(function(r){return r.json()})
+    .then(srcRender).catch(function(){}).then(function(){srcBusy=false});
+}
 
 /* ---- manual map rows: same order as the pad grid, 4x2 (2x4 narrow) ---- */
 var mapVals={};
@@ -477,14 +486,43 @@ function layoutDefault(){
   applyOrder(); setLayoutMsg('已恢复默认布局');
 }
 
+/* BT POSTs must look at the HTTP status: fetch resolves on 503 too, so the
+   old code silently swallowed bt_off / bt_scan_failed and the scan button
+   looked dead on the panel and on the phone. */
+function btMsg(t){var e=el('btmsg');if(e)e.textContent=t||''}
+function btPost(body,label){
+  var btn=el('scan');
+  if(btn)btn.disabled=true;
+  btMsg('');
+  req('/api/bt?csrf='+TOK,{method:'POST',body:body}).then(function(r){
+    var ok=(typeof r.ok==='boolean')?r.ok:(r.status>=200&&r.status<300);
+    if(ok)return null;
+    var jp=r.json?r.json().catch(function(){return{}}):new Promise(function(res){
+      try{res(JSON.parse(r.responseText))}catch(e){res({})}
+    });
+    return jp.then(function(j){
+      var m={bt_off:'蓝牙未就绪，适配器还在启动，请等 5 秒再试',
+             bt_scan_failed:'扫描启动失败',
+             busy:'另一个蓝牙操作正在进行'};
+      var t=m[j.error]||(label+'失败（HTTP '+r.status+'）');
+      if(j.error==='bt_scan_failed'&&j.detail)t+='：'+j.detail;
+      throw new Error(t);
+    });
+  }).then(function(){
+    btMsg('');
+    setTimeout(srcPoll,1200); setTimeout(srcPoll,4000);
+  }).catch(function(e){
+    btMsg(e&&e.message?e.message:(label+'失败：网络错误'));
+  }).then(function(){
+    if(btn)btn.disabled=false;
+  });
+}
 el('conn').onclick=function(){
   var m=el('src').value; if(!m)return;
-  req('/api/bt?csrf='+TOK,{method:'POST',body:'action=connect&mac='+encodeURIComponent(m)})
-    .then(function(){setTimeout(srcPoll,1500)}).catch(function(){});
+  btPost('action=connect&mac='+encodeURIComponent(m),'连接');
 };
 el('scan').onclick=function(){
-  req('/api/bt?csrf='+TOK,{method:'POST',body:'action=scan'})
-    .then(function(){setTimeout(srcPoll,1500)}).catch(function(){});
+  btPost('action=scan','扫描');
 };
 el('kit').onchange=function(){post('kit='+this.value)};
 el('vol').oninput=function(){

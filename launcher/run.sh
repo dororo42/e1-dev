@@ -144,6 +144,89 @@ ensure_net() {
     return 1
 }
 
+# --- Bluetooth while the launcher owns the screen --------------------------
+# The native SogouE1 app is what normally unblocks the BT rfkill, attaches the
+# Realtek H5 UART and starts BlueZ:
+#   rtk_hciattach -n -s 115200 /dev/ttyS4 rtk_h5
+#   /usr/libexec/bluetooth/bluetoothd -C -n -d -E
+# (both visible in native-mode process baselines).  In launcher mode that app
+# never runs, so hci0 stays absent, rfkill stays soft-blocked and every
+# bluetoothctl scan in drum/PicoLoop fails silently.  Bring the same stack up
+# here: read-only, idempotent, existing daemons are reused, nothing is killed
+# on exit so the native UI can keep using them.
+bt_up() {
+    [ -e /sys/class/bluetooth/hci0 ] && return 0
+    command -v rfkill >/dev/null 2>&1 && rfkill unblock bluetooth >/dev/null 2>&1 || :
+    # Vendor power gate on this board (rfkill0 = bt_default).
+    if [ -e /sys/class/rfkill/rfkill0/state ]; then
+        cat /sys/class/rfkill/rfkill0/state 2>/dev/null | grep -q '^1$' \
+            || echo 1 > /sys/class/rfkill/rfkill0/state 2>/dev/null || :
+    fi
+    return 0
+}
+
+ensure_bt() {
+    if [ -e /sys/class/bluetooth/hci0 ]; then
+        # Already attached (native leftovers or an earlier round): only make
+        # sure the adapter is up and BlueZ is running.
+        hciconfig hci0 up >/dev/null 2>&1 || :
+        if ! pidof bluetoothd >/dev/null 2>&1 && [ -x /usr/libexec/bluetooth/bluetoothd ]; then
+            echo "[bt] hci0 present, starting bluetoothd" >>"$LOG"
+            start-stop-daemon --start --quiet --background \
+                --exec /usr/libexec/bluetooth/bluetoothd -- -C -n -d -E >>"$LOG" 2>&1 || :
+            n=0
+            while ! pidof bluetoothd >/dev/null 2>&1 && [ "$n" -lt 5 ]; do
+                sleep 1
+                n=$((n + 1))
+            done
+        fi
+        # BlueZ may have been restarted with the adapter powered off.
+        if pidof bluetoothd >/dev/null 2>&1 && command -v bluetoothctl >/dev/null 2>&1; then
+            bluetoothctl --timeout 3 power on >/dev/null 2>&1 || :
+        fi
+        return 0
+    fi
+    bt_up
+    if ! pidof rtk_hciattach >/dev/null 2>&1 && [ -x /usr/bin/rtk_hciattach ]; then
+        echo "[bt] starting rtk_hciattach (/dev/ttyS4 rtk_h5)" >>"$LOG"
+        if command -v setsid >/dev/null 2>&1; then
+            setsid sh -c 'exec /usr/bin/rtk_hciattach -n -s 115200 /dev/ttyS4 rtk_h5' \
+                >>"$LOG" 2>&1 </dev/null &
+        else
+            /usr/bin/rtk_hciattach -n -s 115200 /dev/ttyS4 rtk_h5 \
+                >>"$LOG" 2>&1 </dev/null &
+        fi
+    fi
+    # hci0 registers a couple of seconds after the firmware handshake.
+    n=0
+    while [ ! -e /sys/class/bluetooth/hci0 ] && [ "$n" -lt 10 ]; do
+        sleep 1
+        n=$((n + 1))
+    done
+    if [ ! -e /sys/class/bluetooth/hci0 ]; then
+        echo "[bt] no hci0 after ${n}s; check rfkill/ttyS4" >>"$LOG"
+        return 1
+    fi
+    hciconfig hci0 up >/dev/null 2>&1 || :
+    if ! pidof bluetoothd >/dev/null 2>&1 && [ -x /usr/libexec/bluetooth/bluetoothd ]; then
+        echo "[bt] starting bluetoothd" >>"$LOG"
+        start-stop-daemon --start --quiet --background \
+            --exec /usr/libexec/bluetooth/bluetoothd -- -C -n -d -E >>"$LOG" 2>&1 || :
+        n=0
+        while ! pidof bluetoothd >/dev/null 2>&1 && [ "$n" -lt 5 ]; do
+            sleep 1
+            n=$((n + 1))
+        done
+    fi
+    # BlueZ starts with the adapter powered off in some builds; a short
+    # power-on makes the first drum/PicoLoop scan work without an extra tap.
+    if pidof bluetoothd >/dev/null 2>&1 && command -v bluetoothctl >/dev/null 2>&1; then
+        bluetoothctl --timeout 3 power on >/dev/null 2>&1 || :
+    fi
+    echo "[bt] hci0 ready" >>"$LOG"
+    return 0
+}
+
 ensure_adb
 
 qmlscene "$RT/main.qml" >>"$LOG" 2>&1 &
@@ -154,13 +237,17 @@ QPID=$!
 # 地址") while this bootstrap runs.  Daemons are intentionally left running
 # when the launcher exits: the native UI reuses them.
 ensure_net >>"$LOG" 2>&1 &
+# BT comes up in parallel; drum/PicoLoop retry their scan while it attaches.
+ensure_bt >>"$LOG" 2>&1 &
 
-# Keep adb alive for the whole launcher session (e.g. if a USB reconfig or a
-# stray kill takes adbd down).  Cheap: sleeps 30 s per round, exits with the UI.
+# Keep adb and the BT stack alive for the whole launcher session (e.g. if a
+# USB reconfig or a stray kill takes adbd/bluetoothd down).  Cheap: sleeps
+# 30 s per round, exits with the UI.
 (
     while kill -0 "$QPID" 2>/dev/null; do
         sleep 30
         ensure_adb
+        ensure_bt
     done
 ) >/dev/null 2>&1 &
 

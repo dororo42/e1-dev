@@ -43,6 +43,7 @@ Window {
     // ---- FTP state (page 2) ----
     property bool ftpRunning: false
     property bool ftpBusy: false
+    property bool ftpGetting: false   // an 8 s status poll is in flight
     property bool ftpReadwrite: true
     property string ftpHost: ""
     property int ftpPort: 0
@@ -267,10 +268,12 @@ Window {
     }
 
     function ftpGet() {
-        if (ftpBusy || ftpWaiting) return;
+        if (ftpBusy || ftpWaiting || ftpGetting) return;
+        ftpGetting = true;
         var x = new XMLHttpRequest();
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
+            ftpGetting = false;
             if (x.status !== 200) { win.ftpErr = "无法连接本机服务"; return; }
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { win.ftpErr = "响应格式错误"; return; }

@@ -1433,6 +1433,13 @@ EOF
             *action=untrust*) bt_action=untrust ;;
         esac
         bt_mac_req=$(printf '%s' "$body_in" | tr '&' '\n' | sed -n 's/^mac=//p' | head -1 | tr -d '\r')
+        # Native SogouE1 owns the BT stack in normal boots; in launcher mode
+        # hci0 and bluetoothd are missing, which made every scan a silent
+        # no-op.  Bring the same stack up on demand (idempotent, no config
+        # writes) before acting on scan/connect/trust.
+        if [ -n "$bt_action" ] && { [ ! -e /sys/class/bluetooth/hci0 ] || ! pidof bluetoothd >/dev/null 2>&1; }; then
+            [ -x "$BASE/bt-up.sh" ] && sh "$BASE/bt-up.sh" </dev/null >/dev/null 2>&1 || :
+        fi
         if [ -n "$bt_mac_req" ]; then
             is_mac "$bt_mac_req" || { reply '400' 'application/json; charset=utf-8' '{"error":"bad_mac"}'; exit 0; }
         else
@@ -1444,9 +1451,26 @@ EOF
                 case "$bt_secs" in ''|*[!0-9]*) bt_secs=$BT_SCAN_SECONDS ;; esac
                 [ "$bt_secs" -ge 3 ] 2>/dev/null || bt_secs=3
                 [ "$bt_secs" -le 30 ] 2>/dev/null || bt_secs=30
+                if [ ! -e /sys/class/bluetooth/hci0 ]; then
+                    reply '503' 'application/json; charset=utf-8' \
+                        '{"ok":false,"error":"bt_off","detail":"no_hci0_after_bt_up"}'
+                    exit 0
+                fi
                 bt_scan_start "$bt_secs"
-                reply '200' 'application/json; charset=utf-8' \
-                    "$(printf '{"ok":true,"action":"scan","seconds":%s}' "$bt_secs")"
+                sleep 1
+                if bt_scanning; then
+                    reply '200' 'application/json; charset=utf-8' \
+                        "$(printf '{"ok":true,"action":"scan","seconds":%s}' "$bt_secs")"
+                else
+                    # JSON strings must not contain raw control bytes; strip
+                    # them as well as quotes/backslashes before embedding.
+                    bd=$(sed -n '1p' "$BT_SCAN_LOG" 2>/dev/null \
+                         | sed -e "s/[[:cntrl:]]/ /g" -e 's/["\\]/ /g' -e "s/'/ /g" \
+                         | cut -c1-120)
+                    [ -n "$bd" ] || bd=scan_exited_immediately
+                    reply '503' 'application/json; charset=utf-8' \
+                        "$(printf '{"ok":false,"error":"bt_scan_failed","detail":"%s"}' "$bd")"
+                fi
                 ;;
             connect)
                 bt_save_device "$bt_mac_req"
