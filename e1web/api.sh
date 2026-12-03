@@ -1,14 +1,33 @@
 #!/bin/sh
 set -eu
+# inetd's environment comes from whichever boot path started it; keep the
+# standard sbin/bin dirs explicit so ip(8)/ifconfig(1) always resolve.
+PATH=/usr/sbin:/sbin:/usr/bin:/bin:${PATH:-}
+export PATH
 
 BASE=${1:-/mnt/sdcard/e1-linux/e1web}
 TOKEN=$(cat "$BASE/token" 2>/dev/null || :)
+# Short-lived drum-mode token (start-drum.sh).  It is accepted in addition to
+# the persistent token, only while token.drum.exp is in the future.
+DTOKEN=$(cat "$BASE/token.drum" 2>/dev/null || :)
+DEXP=$(cat "$BASE/token.drum.exp" 2>/dev/null || :)
+now_s=$(date +%s 2>/dev/null || printf '0')
+DRUM_CMD_FIFO=${E1_DRUM_CMD_FIFO:-/tmp/e1-drum.cmd}
+DRUM_STATE_FILE=${E1_DRUM_STATE_FILE:-/tmp/e1-drum-state.json}
 TONE_FILE=${E1_TONE_FILE:-/tmp/e1-tone.conf}
 MAP_FILE=${E1_MAP_FILE:-/tmp/e1-map.conf}
 STATE_FILE=${E1_STATE_FILE:-/tmp/e1-state.json}
 CMD_FIFO=${E1_CMD_FIFO:-/tmp/e1-cmd.fifo}
 PRESET_DIR=${E1_PRESET_DIR:-$BASE/presets}
 BT_MAC=${E1_BT_MAC:-57:05:F9:DA:62:17}
+BT_DEVICE_FILE=${E1_BT_DEVICE_FILE:-$BASE/bt-device.conf}
+BT_SCAN_PID=${E1_BT_SCAN_PID:-$BASE/bt-scan.pid}
+BT_SCAN_LOG=${E1_BT_SCAN_LOG:-$BASE/bt-scan.log}
+# Marker written for exactly the lifetime of a scan.  A stale pid file alone
+# is not enough: pids get reused by the bridge's own bluetoothctl, which used
+# to make "scanning" stick forever and turn SCAN into a no-op.
+BT_SCAN_ACTIVE=${E1_BT_SCAN_ACTIVE:-$BASE/bt-scan.active}
+BT_SCAN_SECONDS=${E1_BT_SCAN_SECONDS:-10}
 cr=$(printf '\r')
 
 default_map() {
@@ -40,48 +59,436 @@ json_escape() {
     printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
-bt_get() {
-    bluetoothctl info "$BT_MAC" 2>/dev/null | tr -d '\r'
+is_mac() {
+    case "$1" in
+        [0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]) return 0 ;;
+    esac
+    return 1
 }
 
+# Selected device is persisted by /api/bt connect, so the BLE MIDI bridge and
+# the status page agree on the target after a reboot. Fall back to the old
+# SMC-PAD default when nothing was chosen yet.
+bt_current_mac() {
+    bm=
+    if [ -f "$BT_DEVICE_FILE" ]; then
+        bm=$(sed -n 's/^mac=//p' "$BT_DEVICE_FILE" 2>/dev/null | head -1 | tr -d '\r')
+    fi
+    is_mac "$bm" || bm=$BT_MAC
+    printf '%s' "$bm"
+}
+
+bt_save_device() {
+    bs_mac=$1
+    bt_tmp="$BT_DEVICE_FILE.$$"
+    printf 'mac=%s\n' "$bs_mac" >"$bt_tmp"
+    mv "$bt_tmp" "$BT_DEVICE_FILE"
+}
+
+bt_get() {
+    bg_mac=$1
+    [ -n "$bg_mac" ] || bg_mac=$(bt_current_mac)
+    bluetoothctl info "$bg_mac" 2>/dev/null | tr -d '\r'
+}
+
+# Bluetooth actions run in the background: an inetd request must not block on
+# a slow BLE handshake. connect re-reads the state up to 3 times because
+# BlueZ sometimes reports success before the link is actually up.
 bt_ctl() {
-    action=$1
-    ( printf '%s %s\nquit\n' "$action" "$BT_MAC" | bluetoothctl ) >"$BASE/bt.log" 2>&1 &
-    p=$!
-    ( sleep 8; kill -KILL "$p" 2>/dev/null || : ) </dev/null >/dev/null 2>&1 &
+    bc_action=$1
+    bc_mac=$2
+    [ -n "$bc_mac" ] || bc_mac=$(bt_current_mac)
+    (
+        if [ "$bc_action" = connect ]; then
+            # BLE MIDI devices are usually "just works" paired; trust (and a
+            # best-effort pair when the device has no stored key) makes the
+            # link survive BlueZ reconnects.  A failed pair is not fatal.
+            printf 'trust %s\npair %s\nconnect %s\nquit\n' \
+                "$bc_mac" "$bc_mac" "$bc_mac" | bluetoothctl >>"$BASE/bt.log" 2>&1
+            n=0
+            while [ "$n" -lt 3 ]; do
+                bluetoothctl info "$bc_mac" 2>/dev/null | grep -q 'Connected: yes' && break
+                sleep 3
+                printf 'connect %s\nquit\n' "$bc_mac" | bluetoothctl >>"$BASE/bt.log" 2>&1
+                n=$((n + 1))
+            done
+        else
+            printf '%s %s\nquit\n' "$bc_action" "$bc_mac" | bluetoothctl >>"$BASE/bt.log" 2>&1
+        fi
+    ) </dev/null >/dev/null 2>&1 &
+    bp=$!
+    ( sleep 25; kill -KILL "$bp" 2>/dev/null || : ) </dev/null >/dev/null 2>&1 &
+}
+
+bt_scanning() {
+    # A scan is "running" only while all three hold: the marker exists, its
+    # pid is alive, and that pid is a bluetoothctl actually doing "scan on".
+    # The last check defeats pid reuse (e.g. the bridge's connect session).
+    [ -f "$BT_SCAN_ACTIVE" ] || return 1
+    [ -f "$BT_SCAN_PID" ] || return 1
+    sp=$(cat "$BT_SCAN_PID" 2>/dev/null || :)
+    [ -n "$sp" ] || return 1
+    kill -0 "$sp" 2>/dev/null || return 1
+    sc=$(tr '\0' ' ' < "/proc/$sp/cmdline" 2>/dev/null || :)
+    case "$sc" in *bluetoothctl*) ;; *) return 1 ;; esac
+    case "$sc" in *"scan on"*) return 0 ;; esac
+    return 1
+}
+
+bt_scan_start() {
+    ss_secs=$1
+    bt_scanning && return 0
+    # Stale marker/pid from a crashed or killed scan.
+    rm -f "$BT_SCAN_ACTIVE"
+    bluetoothctl --timeout "$ss_secs" scan on >"$BT_SCAN_LOG" 2>&1 </dev/null &
+    ss_pid=$!
+    printf '%s\n' "$ss_pid" >"$BT_SCAN_PID"
+    : > "$BT_SCAN_ACTIVE"
+    # Clear the marker as soon as the scan exits, but only if the pid file
+    # still belongs to this scan (never delete a newer scan's marker).
+    (
+        while kill -0 "$ss_pid" 2>/dev/null; do sleep 1; done
+        if [ "$(cat "$BT_SCAN_PID" 2>/dev/null || :)" = "$ss_pid" ]; then
+            rm -f "$BT_SCAN_ACTIVE" "$BT_SCAN_PID"
+        fi
+    ) </dev/null >/dev/null 2>&1 &
+    # Hard stop for a scan that ignores --timeout.
+    ( sleep $((ss_secs + 10)); kill -KILL "$ss_pid" 2>/dev/null || : ) </dev/null >/dev/null 2>&1 &
+}
+
+# One bluetoothctl session for "devices" + "info <mac>" per device: startup is
+# ~200ms per invocation on the E1, a per-device loop costs 5s+ for ~20 devices.
+bt_devices_dump() {
+    {
+        printf 'devices\n'
+        bluetoothctl devices 2>/dev/null | awk '$1 == "Device" && length($2) == 17 { print "info " $2 }'
+        printf 'quit\n'
+    } | bluetoothctl 2>/dev/null | tr -d '\r'
+}
+
+bt_devices_json() {
+    bj_cur=$(bt_current_mac)
+    if bt_scanning; then bj_scanning=true; else bj_scanning=false; fi
+    bj_rows=$(bt_devices_dump | awk '
+        /^Device [0-9A-Fa-f]+:/ {
+            if (!($2 in seen)) { seen[$2] = 1; order[++n] = $2 }
+            cur = $2
+            if (NF >= 3 && $3 !~ /^\((public|random)\)$/ && names[$2] == "")
+                names[$2] = substr($0, index($0, $3))
+            next
+        }
+        /^[ \t]*Name:/ { if (cur != "" && names[cur] == "") { s = $0; sub(/^[ \t]*Name:[ \t]*/, "", s); names[cur] = s } next }
+        /^[ \t]*Paired:/ { if (cur != "") paired[cur] = $2; next }
+        /^[ \t]*Trusted:/ { if (cur != "") trusted[cur] = $2; next }
+        /^[ \t]*Connected:/ { if (cur != "") connected[cur] = $2; next }
+        END {
+            for (i = 1; i <= n; i++) {
+                m = order[i]
+                printf "%s|%s|%s|%s|%s\n", m, names[m], paired[m], trusted[m], connected[m]
+            }
+        }')
+    bj_body='{"scanning":'
+    bj_body="$bj_body$bj_scanning"
+    bj_body="$bj_body,\"selected\":\"$bj_cur\",\"devices\":["
+    bj_first=1
+    while IFS='|' read -r bj_mac bj_name bj_paired bj_trusted bj_connected; do
+        is_mac "$bj_mac" || continue
+        [ -n "$bj_paired" ] || bj_paired=no
+        [ -n "$bj_trusted" ] || bj_trusted=no
+        [ -n "$bj_connected" ] || bj_connected=no
+        [ "$bj_first" -eq 1 ] || bj_body="$bj_body,"
+        bj_sel=false
+        [ "$bj_mac" = "$bj_cur" ] && bj_sel=true
+        bj_body="$bj_body$(printf '{"mac":"%s","name":"%s","paired":"%s","trusted":"%s","connected":"%s","selected":%s}' \
+            "$bj_mac" "$(json_escape "$bj_name")" "$bj_paired" "$bj_trusted" "$bj_connected" "$bj_sel")"
+        bj_first=0
+    done <<BTLIST
+$bj_rows
+BTLIST
+    bj_body="$bj_body]}"
+    printf '%s' "$bj_body"
+}
+
+bt_status_json() {
+    bt_mac_now=$(bt_current_mac)
+    bt_info=$(bt_get "$bt_mac_now")
+    bt_connected=$(printf '%s\n' "$bt_info" | sed -n 's/^[[:space:]]*Connected:[[:space:]]*//p' | head -1 || :)
+    bt_paired=$(printf '%s\n' "$bt_info" | sed -n 's/^[[:space:]]*Paired:[[:space:]]*//p' | head -1 || :)
+    bt_trusted=$(printf '%s\n' "$bt_info" | sed -n 's/^[[:space:]]*Trusted:[[:space:]]*//p' | head -1 || :)
+    bt_name=$(printf '%s\n' "$bt_info" | sed -n 's/^[[:space:]]*Name:[[:space:]]*//p' | head -1 || :)
+    bt_rssi=$(printf '%s\n' "$bt_info" | sed -n 's/^[[:space:]]*RSSI:[[:space:]]*//p' | head -1 || :)
+    [ -n "$bt_connected" ] || bt_connected=no
+    [ -n "$bt_paired" ] || bt_paired=no
+    [ -n "$bt_trusted" ] || bt_trusted=no
+    [ -n "$bt_name" ] || bt_name=unknown
+    [ -n "$bt_rssi" ] || bt_rssi=unknown
+    if bt_scanning; then bt_scanning_json=true; else bt_scanning_json=false; fi
+    # Surface the last connect failure so a silent BlueZ rejection is visible
+    # in the UI instead of only in /mnt/sdcard/e1-linux/e1web/bt.log.
+    bt_last_error=$(tail -n 40 "$BASE/bt.log" 2>/dev/null | tr -d '\r' |
+        grep -i 'failed\|not available\|authentication\|not found\|refused' |
+        tail -1 || :)
+    printf '{"mac":"%s","connected":"%s","paired":"%s","trusted":"%s","name":"%s","rssi":"%s","scanning":%s,"last_error":"%s"}' \
+        "$bt_mac_now" "$(json_escape "$bt_connected")" "$(json_escape "$bt_paired")" \
+        "$(json_escape "$bt_trusted")" "$(json_escape "$bt_name")" "$(json_escape "$bt_rssi")" "$bt_scanning_json" \
+        "$(json_escape "$bt_last_error")"
 }
 
 case "$TOKEN" in
     ''|*[!0-9a-fA-F]*) reply '503' 'text/plain' 'no_token'; exit 0 ;;
 esac
 
+# Drum token is valid only while its expiry stamp is in the future.
+drum_token_ok() {
+    [ -n "$DTOKEN" ] || return 1
+    case "$DTOKEN" in *[!0-9a-fA-F]*) return 1 ;; esac
+    [ -n "$DEXP" ] || return 1
+    case "$DEXP" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$now_s" -le "$DEXP" ]
+}
+
 has_query_token() {
     case "$1" in
         token=$TOKEN|token=$TOKEN\&*|*\&token=$TOKEN|*\&token=$TOKEN\&*) return 0 ;;
-        *) return 1 ;;
     esac
+    if drum_token_ok; then
+        case "$1" in
+            token=$DTOKEN|token=$DTOKEN\&*|*\&token=$DTOKEN|*\&token=$DTOKEN\&*) return 0 ;;
+        esac
+    fi
+    return 1
 }
 
 has_csrf() {
     case "$1" in
         csrf=$TOKEN|csrf=$TOKEN\&*|*\&csrf=$TOKEN|*\&csrf=$TOKEN\&*) return 0 ;;
-        *) return 1 ;;
     esac
+    if drum_token_ok; then
+        case "$1" in
+            csrf=$DTOKEN|csrf=$DTOKEN\&*|*\&csrf=$DTOKEN|*\&csrf=$DTOKEN\&*) return 0 ;;
+        esac
+    fi
+    return 1
 }
 
-# Session auth: ?token=... (legacy), e1tok cookie (set after first token-path
-# visit) — so a single bookmark like http://<ip>:18080/<TOKEN> works from
-# then on with no query string in any URL.
+# Session auth: ?token=... (legacy), e1tok cookie (main) or e1dtok (drum
+# mode) — so a bookmark like http://<ip>:18080/<TOKEN>/drum works from then
+# on with no query string in any URL.
 has_cookie() {
     case " $(printf '%s' "$cookie_hdr" | tr ';' ' ') " in
         *" e1tok=$TOKEN "*) return 0 ;;
-        *) return 1 ;;
     esac
+    if drum_token_ok; then
+        case " $(printf '%s' "$cookie_hdr" | tr ';' ' ') " in
+            *" e1dtok=$DTOKEN "*) return 0 ;;
+        esac
+    fi
+    return 1
 }
 
 is_authed() {
     has_query_token "$1" && return 0
     has_cookie
+}
+
+# ---- engine launcher -----------------------------------------------------
+# Two mutually exclusive engines share the codec: drumd and picoloop.  The
+# launcher drives the existing start/stop scripts and hands the phone a
+# short-lived access link (the token.drum pair api.sh already accepts).
+DRUM_DIR=${E1_DRUM_DIR:-/mnt/sdcard/e1-linux/drum}
+LAUNCH_PORT=18080
+LAUNCH_TTL=1800
+
+# Pick an address the phone can reach.  wlan0 is the normal LAN uplink, p2p0
+# is E1's own hotspot, usb0 the USB network.  The old code fell back to a
+# hardcoded 192.168.2.194, which is wrong as soon as DHCP hands out another
+# address or wlan0 is down (the QR then encodes an unreachable host).
+# IPv4 of one interface using ip(8) or ifconfig(1), whichever exists.
+ip4_of() {
+    a=$(ip -4 addr show "$1" 2>/dev/null \
+         | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1 || :)
+    [ -n "$a" ] || a=$(ifconfig "$1" 2>/dev/null \
+         | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | head -1 || :)
+    [ -n "$a" ] || a=$(ifconfig "$1" 2>/dev/null \
+         | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1 || :)
+    printf '%s' "$a"
+}
+
+launch_ip() {
+    # Never fall back to a hardcoded address: a stale guess produces a QR that
+    # scans cleanly but cannot be opened, which is worse than an explicit
+    # "no LAN address" error.  Probe with every tool that may exist in the
+    # minimal environment of inetd / the launcher hook.
+    for dev in wlan0 p2p0 usb0; do
+        ip=$(ip4_of "$dev")
+        case "$ip" in
+            ''|127.*|169.254.*) ip= ;;
+        esac
+        [ -n "$ip" ] && { printf '%s' "$ip"; return 0; }
+    done
+    dev=$(awk '$2=="00000000" && $4=="0003" {print $1; exit}' /proc/net/route 2>/dev/null || :)
+    if [ -n "$dev" ]; then
+        ip=$(ip4_of "$dev")
+        case "$ip" in ''|127.*|169.254.*) ;; *) printf '%s' "$ip"; return 0 ;; esac
+    fi
+    for dev in $(ls /sys/class/net 2>/dev/null); do
+        [ "$dev" = lo ] && continue
+        ip=$(ip4_of "$dev")
+        case "$ip" in ''|127.*|169.254.*) ;; *) printf '%s' "$ip"; return 0 ;; esac
+    done
+    for ip in $(awk '/\|-- /{a=$2} /host LOCAL/{print a}' /proc/net/fib_trie 2>/dev/null); do
+        case "$ip" in ''|127.*|169.254.*) ;; *) printf '%s' "$ip"; return 0 ;; esac
+    done
+    printf ''
+}
+
+# A tap can land before any address exists: at boot the launcher is on screen
+# while the native app (which owns wpa_supplicant/dhcpcd) has not started, so
+# there may be no station link at all.  Wait briefly in the actions that need
+# a URL; status reads and stop keep using launch_ip() and stay instant.
+LAN_IP_WAIT=${E1_LAN_IP_WAIT:-8}
+case "$LAN_IP_WAIT" in ''|*[!0-9]*) LAN_IP_WAIT=8 ;; esac
+wait_launch_ip() {
+    wip=$(launch_ip)
+    [ -n "$wip" ] && { printf '%s' "$wip"; return 0; }
+    wn=0
+    while [ "$wn" -lt "$LAN_IP_WAIT" ]; do
+        sleep 1
+        wn=$((wn + 1))
+        wip=$(launch_ip)
+        [ -n "$wip" ] && { printf '%s' "$wip"; return 0; }
+    done
+    printf ''
+}
+
+# Machine-readable reason when there is no launchable address:
+#   no_iface      /sys/class/net/wlan0 does not exist
+#   iface_down    wlan0 exists but has no carrier (nothing brought it up)
+#   no_link       carrier up but not associated
+#   no_lease      associated, no DHCP address yet
+net_detail() {
+    [ -n "$1" ] && { printf 'ok'; return; }
+    [ -d /sys/class/net/wlan0 ] || { printf 'no_iface'; return; }
+    if iw dev wlan0 link 2>/dev/null | grep -q '^Connected'; then
+        printf 'no_lease'; return
+    fi
+    case "$(cat /sys/class/net/wlan0/carrier 2>/dev/null || :)" in
+        1) printf 'no_link' ;;
+        *) printf 'iface_down' ;;
+    esac
+}
+
+# One line per no-address event, kept on the SD card so a later session can
+# tell "associated but no lease" from "not associated" without guessing.
+net_note() {
+    {
+        printf '%s action=%s ip=%s ssid=%s reason=%s wpa=%s dhcpcd=%s\n' \
+            "$(date '+%F %T')" "$1" "$(launch_ip)" \
+            "$(iw dev wlan0 link 2>/dev/null | sed -n 's/.*SSID: //p' | head -1)" \
+            "$(net_detail '')" \
+            "$(pidof wpa_supplicant >/dev/null 2>&1 && echo up || echo down)" \
+            "$(pidof dhcpcd >/dev/null 2>&1 && echo up || echo down)"
+    } >>/mnt/sdcard/e1-linux/drum/net-events.log 2>/dev/null || :
+}
+
+launch_live_pid() {
+    p=$1
+    needle=$2
+    case "$p" in ''|*[!0-9]*) return 1 ;; esac
+    [ -r "/proc/$p/stat" ] || return 1
+    st=$(cut -d' ' -f3 < "/proc/$p/stat" 2>/dev/null || :)
+    case "$st" in Z|z|X|x) return 1 ;; esac
+    tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q "$needle"
+}
+
+launch_drum_pid() {
+    for p in $(pidof drumd 2>/dev/null || :); do
+        if launch_live_pid "$p" drumd; then
+            printf '%s' "$p"
+            return 0
+        fi
+    done
+    return 1
+}
+
+launch_pid_valid() {
+    f=$1
+    needle=$2
+    [ -f "$f" ] || return 1
+    p=$(cat "$f" 2>/dev/null || :)
+    launch_live_pid "$p" "$needle"
+}
+
+launch_mode() {
+    if launch_drum_pid >/dev/null; then
+        printf 'drum'
+    elif launch_pid_valid "$BASE/picoloop.pid" 'picoloop_e1_headless'; then
+        printf 'synth'
+    else
+        printf 'idle'
+    fi
+}
+
+launch_gen_token() {
+    t=$(dd if=/dev/urandom bs=16 count=1 2>/dev/null | sha256sum | cut -c1-24)
+    case "$t" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
+    printf '%s\n' "$t" > "$BASE/token.drum"
+    chmod 600 "$BASE/token.drum" 2>/dev/null || :
+    printf '%s\n' $(( $(date +%s) + LAUNCH_TTL )) > "$BASE/token.drum.exp"
+    chmod 644 "$BASE/token.drum.exp" 2>/dev/null || :
+}
+
+launch_token_valid() {
+    t=$(cat "$BASE/token.drum" 2>/dev/null || :)
+    e=$(cat "$BASE/token.drum.exp" 2>/dev/null || :)
+    case "$t" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
+    case "$e" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$e" -ge "$(date +%s)" ]
+}
+
+launch_ensure_token() {
+    launch_token_valid || launch_gen_token
+}
+
+launch_url() {
+    m=$1
+    t=$2
+    ip=$(wait_launch_ip)
+    [ -n "$ip" ] || { printf ''; return 0; }
+    if [ "$m" = drum ]; then
+        printf 'http://%s:%s/%s/drum' "$ip" "$LAUNCH_PORT" "$t"
+    else
+        printf 'http://%s:%s/%s/' "$ip" "$LAUNCH_PORT" "$t"
+    fi
+}
+
+launch_save_kit() {
+    [ -f /tmp/e1-drum-state.json ] || return 0
+    k=$(sed -n 's/.*"kit":"\([a-z0-9_]*\)".*/\1/p' /tmp/e1-drum-state.json 2>/dev/null | head -1 || :)
+    case "$k" in ''|*[!a-z0-9_]*) return 0 ;; esac
+    printf '%s\n' "$k" > "$BASE/drum-kit.last" 2>/dev/null || :
+}
+
+launch_lock() {
+    n=0
+    while [ "$n" -lt 12 ]; do
+        if mkdir "$BASE/.launch.lock" 2>/dev/null; then
+            printf '%s\n' "$$" > "$BASE/.launch.lock/pid"
+            return 0
+        fi
+        p=$(cat "$BASE/.launch.lock/pid" 2>/dev/null || :)
+        if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then
+            rm -rf "$BASE/.launch.lock"
+            continue
+        fi
+        sleep 1
+        n=$((n + 1))
+    done
+    return 1
+}
+
+launch_unlock() {
+    rm -rf "$BASE/.launch.lock"
 }
 
 cookie_hdr=
@@ -138,11 +545,32 @@ fi
 # the query.  /api/* keeps working with ?token= directly (curl-friendly).
 if [ -n "$TOKEN" ] && ! has_cookie && has_query_token "$query"; then
     case "$path" in
-        /|/tone|/map)
+        /|/launch|/tone|/map)
             printf 'HTTP/1.1 302 Found\r\nSet-Cookie: e1tok=%s; Path=/; Max-Age=2592000; SameSite=Lax\r\nLocation: %s\r\nConnection: close\r\n\r\n' "$TOKEN" "$path"
             exit 0
             ;;
     esac
+fi
+
+# Drum-mode token in the path (this is what the startup QR encodes):
+# /<DTOKEN>/drum -> e1dtok cookie, redirect to /drum.
+if drum_token_ok && { [ "$path" = "/$DTOKEN" ] || [ "${path#/$DTOKEN/}" != "$path" ]; }; then
+    subpath=${path#/$DTOKEN}
+    [ -n "$subpath" ] || subpath=/
+    case "$subpath" in
+        //*|*'\'*|*/../*|*/..|*' '*|*'"'*|*'<'*|*'>'*)
+            reply '400' 'text/plain' 'bad token path'
+            exit 0
+            ;;
+    esac
+    printf 'HTTP/1.1 302 Found\r\nSet-Cookie: e1dtok=%s; Path=/; Max-Age=86400; SameSite=Lax\r\nLocation: %s\r\nConnection: close\r\n\r\n' "$DTOKEN" "$subpath"
+    exit 0
+fi
+
+# ?token=<drum> on the drum page: promote to e1dtok and drop the query.
+if drum_token_ok && ! has_cookie && [ "$path" = "/drum" ] && has_query_token "$query"; then
+    printf 'HTTP/1.1 302 Found\r\nSet-Cookie: e1dtok=%s; Path=/; Max-Age=86400; SameSite=Lax\r\nLocation: /drum\r\nConnection: close\r\n\r\n' "$DTOKEN"
+    exit 0
 fi
 
 case "$path" in
@@ -183,7 +611,7 @@ case "$path" in
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
         is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
         ;;
-    /api/bt)
+    /api/bt|/api/bt/devices)
         if [ "$method" = GET ]; then
             is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
         elif [ "$method" = POST ]; then
@@ -204,6 +632,47 @@ case "$path" in
     /api/cmd)
         [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
         has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+        ;;
+    /drum)
+        [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
+        is_authed "$query" || {
+            body='<!doctype html><meta charset="utf-8"><title>E1 token</title><h1>E1 DRUM</h1><form method="get" action="/drum">Token: <input name="token"><input type="submit"></form>'
+            reply '200' 'text/html; charset=utf-8' "$body"
+            exit 0
+        }
+        ;;
+    /api/drum/state)
+        [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
+        is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+        ;;
+    /api/drum)
+        [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
+        has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+        ;;
+    /launch)
+        [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
+        is_authed "$query" || {
+            body='<!doctype html><meta charset="utf-8"><title>E1 token</title><h1>E1 LAUNCH</h1><form method="get" action="/launch">Token: <input name="token"><input type="submit"></form>'
+            reply '200' 'text/html; charset=utf-8' "$body"
+            exit 0
+        }
+        ;;
+    /api/launch)
+        [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
+        has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+        ;;
+    /api/launch/qr)
+        [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
+        is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+        ;;
+    /api/ftp)
+        if [ "$method" = GET ]; then
+            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+        elif [ "$method" = POST ]; then
+            has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+        else
+            reply '405' 'text/plain' 'method not allowed'; exit 0
+        fi
         ;;
     /map)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
@@ -261,7 +730,7 @@ input[type=range]{accent-color:var(--acc);width:140px}
 .cell.play{border-color:var(--acc2)}
 .pads{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;width:100%}
 .pad{height:56px;background:var(--panel);border:2px solid var(--line);display:flex;align-items:center;
- justify-content:center;font-size:12px;color:var(--dim);user-select:none;touch-action:none;cursor:pointer}
+ justify-content:center;font-size:12px;color:var(--dim);user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:none;cursor:pointer}
 .pad.hit{background:var(--acc2);color:var(--ink);border-color:var(--acc2);box-shadow:var(--glow)}
 .fxs{display:grid;grid-template-columns:repeat(2,1fr);gap:8px 30px;width:100%}
 .fx{display:flex;align-items:center;gap:8px;font-size:12px}
@@ -281,6 +750,18 @@ textarea{width:100%;max-width:600px;background:var(--deep);color:var(--acc);bord
 .padcell input{width:54px;background:var(--panel);color:var(--txt);border:2px solid var(--line);padding:4px;font-family:inherit}
 .padcell button{padding:2px 7px;font-size:12px}
 .padcell select{width:74px;background:var(--panel);color:var(--txt);border:2px solid var(--line);padding:3px;font-family:inherit;font-size:11px}
+.bpmnum{display:inline-flex;align-items:center;gap:4px}
+.bpmnum input{width:64px;background:var(--panel);color:var(--txt);border:2px solid var(--line);
+ padding:5px 6px;font-family:inherit;font-size:13px;text-align:center;appearance:textfield;-moz-appearance:textfield}
+.bpmnum input::-webkit-outer-spin-button,.bpmnum input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.spinbtn{padding:5px 8px;font-size:10px;line-height:1}
+.btpick{flex-wrap:nowrap}
+.btpick select{flex:1;min-width:0;max-width:100%;font-size:12px;padding:6px}
+.btpick button{padding:4px 9px;font-size:11px}
+.btinfo{font-size:11px;color:var(--dim);line-height:1.5;margin-top:2px}
+.btinfo em{font-style:normal;font-size:9px;letter-spacing:1px;color:var(--dim);border:1px solid var(--line);padding:1px 4px;margin-left:4px}
+.btinfo em.p{color:var(--acc2);border-color:var(--acc2)}
+.btinfo em.s{color:var(--acc);border-color:var(--acc)}
 .mapgrid{display:grid;grid-template-columns:34px 74px 74px 74px 1fr;gap:6px;width:100%;align-items:center}
 .mapgrid>*{font-size:11px}
 .learnbox{border:2px solid var(--acc2);padding:8px;background:var(--deep)}
@@ -301,8 +782,13 @@ CSSEOF
 <div class="row">
 <button id="play">▶</button>
 <button id="stop">■</button>
+<button id="panic" style="background:#7a1f1f;color:#fff" aria-label="Panic mute">PANIC</button>
 <span class="bpm">BPM <b id="bpmt">–</b></span>
-<input id="bpmr" type="range" min="20" max="500" step="1">
+<span class="bpmnum">
+<button type="button" id="bpmdn" class="spinbtn" aria-label="BPM down">▼</button>
+<input id="bpmn" type="number" min="20" max="500" step="1" inputmode="numeric">
+<button type="button" id="bpmup" class="spinbtn" aria-label="BPM up">▲</button>
+</span>
 <button id="mode">LIVE</button>
 <button id="trk">T1</button>
 </div>
@@ -315,16 +801,23 @@ CSSEOF
 <div class="row">
 <button id="clr">CLR</button>
 <button id="reton">RETONIZE</button>
-<a href="/tone">TONE</a><a href="/map">PADMAP</a><a href="/api/status">JSON</a>
+<a href="/tone">TONE</a><a href="/map">PADMAP</a><a href="/launch">LAUNCH</a><a href="/api/status">JSON</a>
 </div>
-<div class="sec">MIDI LEARN</div>
+<div class="sec">MIDI LEARN <span id="midisrc" class="st"></span></div>
 <pre id="midi">–</pre>
 <div class="sec">BLUETOOTH</div>
+<div class="row btpick">
+<select id="btsel" aria-label="Bluetooth devices"></select>
+<button id="btconn">CONNECT</button>
+<button id="bttrust">TRUST</button>
+</div>
 <div class="row">
 <span id="bts" class="st">…</span>
-<button id="btc">CONNECT</button>
+<button id="btscan">SCAN</button>
 <button id="btd">DISCONNECT</button>
+<span id="btmsg" class="st"></span>
 </div>
+<div id="btinfo" class="btinfo"></div>
 <div class="sec">ENGINE</div>
 <div class="row">
 <form method="post" action="/api/control" style="display:inline">
@@ -338,7 +831,7 @@ CSSEOF
 </main>
 <script>
 var TOK='$TOKEN',S=null,tone={},slidersBox=document.getElementById('sliders');
-function cmd(c){fetch('/api/cmd?csrf='+TOK,{method:'POST',body:c})}
+function cmd(c){fetch('/api/cmd?csrf='+TOK,{method:'POST',body:c,keepalive:true})}
 var g=document.getElementById('grid'),cells=[];
 for(var t=0;t<4;t++){
   var lab=document.createElement('div');lab.className='lbl';lab.textContent='T'+(t+1);g.appendChild(lab);
@@ -359,19 +852,34 @@ for(var i=0;i<16;i++){
   var d=document.createElement('div');d.className='pad';d.textContent=52+i;
   d.dataset.n=52+i;pads.appendChild(d);
 }
+var padHold={};
+function padRelease(pid,quiet){
+  var h=padHold[pid];if(!h)return;
+  delete padHold[pid];clearTimeout(h.timer);
+  if(h.d&&h.d.classList)h.d.classList.remove('hit');
+  if(!quiet)cmd('trig 0 '+h.note+' off');
+}
+function padFlush(){for(var k in padHold)padRelease(k)}
 pads.addEventListener('pointerdown',function(e){
   var d=e.target.closest('.pad');if(!d)return;e.preventDefault();
-  d.classList.add('hit');cmd('trig 0 '+d.dataset.n+' on');
+  padRelease(e.pointerId);
+  var n=d.dataset.n;
+  d.classList.add('hit');
+  if(d.setPointerCapture){try{d.setPointerCapture(e.pointerId)}catch(_){}}
+  padHold[e.pointerId]={d:d,note:n,timer:setTimeout((function(pid){return function(){padRelease(pid)}})(e.pointerId),6000)};
+  cmd('trig 0 '+n+' on');
 });
-function padUp(e){
-  var d=e.target.closest('.pad');if(!d)return;
-  d.classList.remove('hit');cmd('trig 0 '+d.dataset.n+' off');
-}
-pads.addEventListener('pointerup',padUp);
-pads.addEventListener('pointercancel',padUp);
+pads.addEventListener('pointerup',function(e){padRelease(e.pointerId)});
+pads.addEventListener('pointercancel',function(e){padRelease(e.pointerId)});
+pads.addEventListener('lostpointercapture',function(e){padRelease(e.pointerId)});
 pads.addEventListener('pointerleave',function(e){
-  var d=e.target.closest('.pad');if(d)d.classList.remove('hit');
+  var d=e.target.closest('.pad');if(!d)return;
+  if(d.hasPointerCapture&&d.hasPointerCapture(e.pointerId))return;
+  padRelease(e.pointerId);
 });
+window.addEventListener('blur',padFlush);
+window.addEventListener('pagehide',padFlush);
+document.addEventListener('visibilitychange',function(){if(document.hidden)padFlush()});
 [['CTO','cutoff'],['RES','resonance'],['ATT','attack'],['DEC','decay'],
  ['SUS','sustain'],['REL','release'],['FDP','fx_depth'],['FSP','fx_speed'],['VOL','vol']].forEach(function(p){
   var d=document.createElement('div');d.className='fx';
@@ -394,12 +902,30 @@ function pushTone(){
 }
 document.getElementById('play').onclick=function(){cmd('play 1')};
 document.getElementById('stop').onclick=function(){cmd('play 0')};
+document.getElementById('panic').onclick=function(){padFlush();cmd('panic')};
 document.getElementById('mode').onclick=function(){cmd('mode '+((S&&S.mode)?0:1))};
 document.getElementById('trk').onclick=function(){cmd('track '+(((S?S.track:0)+1)%4))};
 document.getElementById('clr').onclick=function(){cmd('clr '+(S?S.track:0))};
 document.getElementById('reton').onclick=function(){cmd('retonize')};
-var bpmr=document.getElementById('bpmr');
-bpmr.addEventListener('change',function(){cmd('bpm '+bpmr.value)});
+var bpmn=document.getElementById('bpmn'),bpmLast=null;
+function bpmCommit(v){
+  var n=parseInt(v,10);
+  if(isNaN(n)){if(bpmLast!=null)bpmn.value=bpmLast;return}
+  if(n<20)n=20;if(n>500)n=500;
+  bpmn.value=n;bpmLast=n;
+  cmd('bpm '+n);
+}
+function bpmStep(d){
+  var cur=parseInt(bpmn.value,10);
+  if(isNaN(cur))cur=(S&&S.bpm)||bpmLast||120;
+  bpmCommit(cur+d);
+}
+bpmn.addEventListener('change',function(){bpmCommit(this.value)});
+bpmn.addEventListener('keydown',function(e){
+  if(e.key==='Enter'){e.preventDefault();bpmCommit(this.value);this.blur()}
+});
+document.getElementById('bpmup').onclick=function(){bpmStep(1)};
+document.getElementById('bpmdn').onclick=function(){bpmStep(-1)};
 function render(s){
   var hb=document.getElementById('hb');
   hb.textContent=s.playing?'● PLAYING':'○ STOPPED';
@@ -415,7 +941,7 @@ function render(s){
       }
     }
   }
-  if(document.activeElement!==bpmr)bpmr.value=s.bpm;
+  if(document.activeElement!==bpmn){bpmn.value=s.bpm;bpmLast=s.bpm}
   document.getElementById('mode').textContent=s.mode?'GRID':'LIVE';
   document.getElementById('trk').textContent='T'+(s.track+1);
   for(var t=0;t<Math.min(4,s.tracks.length);t++){
@@ -434,17 +960,99 @@ function poll(){
   }).catch(function(){document.getElementById('hb').textContent='engine offline'});
 }
 setInterval(poll,400);poll();
-function btGet(){
+var btTimer=null,btDevs=[];
+function btState(){
   fetch('/api/bt').then(function(r){return r.json()}).then(function(b){
     var el=document.getElementById('bts');
-    el.textContent=b.name+' '+b.connected+(b.rssi!=='unknown'?' '+b.rssi+'dBm':'');
+    el.textContent=(b.name||'unknown')+' '+b.mac+' · '+(b.connected==='yes'?'CONNECTED':'offline')+(b.scanning?' · SCANNING':'');
     el.className='st'+(b.connected==='yes'?' on':'');
   }).catch(function(){});
 }
-function btAction(a){fetch('/api/bt?csrf='+TOK,{method:'POST',body:'action='+a}).then(btGet)}
-document.getElementById('btc').onclick=function(){btAction('connect')};
+function btFlags(x){
+  var f=[];
+  if(x.selected)f.push('TARGET');
+  if(x.connected==='yes')f.push('CONNECTED');
+  if(x.paired==='yes')f.push('PAIRED');
+  if(x.trusted==='yes')f.push('TRUSTED');
+  return f;
+}
+function btShowSel(){
+  var sel=document.getElementById('btsel'),el=document.getElementById('btinfo'),x=null;
+  for(var i=0;i<btDevs.length;i++)if(btDevs[i].mac===sel.value){x=btDevs[i];break}
+  el.innerHTML='';
+  if(!x)return;
+  var a=document.createElement('span');a.textContent=(x.name||'(unnamed)')+' · '+x.mac;el.appendChild(a);
+  btFlags(x).forEach(function(t){
+    var e=document.createElement('em');e.textContent=t;
+    e.className=t==='TARGET'?'s':(t==='PAIRED'?'p':'');
+    el.appendChild(e);
+  });
+}
+function btRender(d){
+  var sel=document.getElementById('btsel'),cur=d.selected||'',keep=sel.value;
+  btDevs=(d.devices||[]).slice().sort(function(a,b){
+    function sc(x){return (x.selected?8:0)+(x.connected==='yes'?4:0)+(x.paired==='yes'?2:0)}
+    var r=sc(b)-sc(a);
+    return r!==0?r:String(a.name||a.mac).localeCompare(String(b.name||b.mac));
+  });
+  sel.innerHTML='';
+  if(!btDevs.length){var o=document.createElement('option');o.value='';o.textContent='no devices — press SCAN';sel.appendChild(o);sel.disabled=true}
+  else{
+    sel.disabled=false;
+    btDevs.forEach(function(x){
+      var o=document.createElement('option');o.value=x.mac;
+      var f=btFlags(x);
+      o.textContent=(x.name||'(unnamed)')+'  '+x.mac+(f.length?'  ['+f.join(' ')+']':'');
+      if(x.mac===keep||(!keep&&x.mac===cur))o.selected=true;
+      sel.appendChild(o);
+    });
+    // Keep the saved target visible even when it is not advertising now.
+    var found=false;
+    for(var i=0;i<btDevs.length;i++)if(btDevs[i].mac===cur){found=true;break}
+    if(cur&&!found){
+      var t=document.createElement('option');t.value=cur;
+      t.textContent='(saved target)  '+cur;t.selected=true;sel.appendChild(t);
+    }
+  }
+  btShowSel();
+  clearTimeout(btTimer);
+  if(d.scanning)btTimer=setTimeout(btDevices,2000);
+}
+function btDevices(){fetch('/api/bt/devices').then(function(r){return r.json()}).then(btRender).catch(function(){})}
+function btSelected(){
+  var v=document.getElementById('btsel').value;
+  for(var i=0;i<btDevs.length;i++)if(btDevs[i].mac===v)return btDevs[i];
+  return null;
+}
+function btAction(a,m){
+  fetch('/api/bt?csrf='+TOK,{method:'POST',body:'action='+a+(m?'&mac='+encodeURIComponent(m):'')})
+  .then(function(r){return r.json()}).then(function(j){
+    document.getElementById('btmsg').textContent=j.error?j.error:(a+(j.mac?' '+j.mac:''));
+    if(j.error)return;
+    setTimeout(btState,800);setTimeout(btDevices,1500);
+    if(a==='connect'){setTimeout(btState,5000);setTimeout(btDevices,6000)}
+  }).catch(function(){});
+}
+document.getElementById('btsel').onchange=btShowSel;
+document.getElementById('btconn').onclick=function(){
+  var x=btSelected();
+  if(x)btAction('connect',x.mac);else btAction('connect');
+};
+document.getElementById('bttrust').onclick=function(){
+  var x=btSelected();
+  if(x)btAction('trust',x.mac);
+};
+document.getElementById('btscan').onclick=function(){btAction('scan');clearTimeout(btTimer);btTimer=setTimeout(btDevices,1500)};
 document.getElementById('btd').onclick=function(){btAction('disconnect')};
-setInterval(btGet,3000);btGet();
+function btSource(){
+  fetch('/api/bt').then(function(r){return r.json()}).then(function(b){
+    var el=document.getElementById('midisrc');
+    el.textContent='SRC '+(b.name||'?')+' · '+(b.connected==='yes'?'connected':'offline');
+    el.className='st'+(b.connected==='yes'?' on':'');
+  }).catch(function(){});
+}
+setInterval(btState,3000);btState();btDevices();
+setInterval(btSource,5000);btSource();
 var th=document.getElementById('thm'),themes=['dark','light','cyber'];
 th.textContent=(localStorage.e1theme||'dark').toUpperCase();
 th.onclick=function(){var i=themes.indexOf(document.documentElement.dataset.theme||'dark');
@@ -455,36 +1063,406 @@ EOF
 )
         reply '200' 'text/html; charset=utf-8' "$body"
         ;;
+    /launch)
+        lmode_page=$(launch_mode)
+        lexp_num=0
+        if launch_token_valid; then lexp_num=$(cat "$BASE/token.drum.exp" 2>/dev/null || printf '0'); fi
+        PAGE_TOK=$TOKEN
+        cookie_sp=" $(printf '%s' "$cookie_hdr" | tr ';' ' ') "
+        case "$cookie_sp" in
+            *" e1tok=$TOKEN "*) ;;
+            *)
+                if drum_token_ok; then
+                    case "$cookie_sp" in *" e1dtok=$DTOKEN "*) PAGE_TOK=$DTOKEN ;; esac
+                    case "$query" in *token=$DTOKEN*) PAGE_TOK=$DTOKEN ;; esac
+                fi
+                ;;
+        esac
+        body=$(cat <<EOF
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>E1 LAUNCH</title>
+<link rel=icon href="data:,">
+<link rel=stylesheet href=/style.css>
+<script>(function(){var t=localStorage.e1theme||'dark';document.documentElement.dataset.theme=t})()</script>
+<style>
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:10px 0}
+@media(max-width:520px){.cards{grid-template-columns:1fr}}
+.card{display:flex;flex-direction:column;gap:6px;align-items:flex-start;padding:16px;
+ border:2px solid var(--line);background:var(--panel);color:var(--txt);font:inherit;
+ letter-spacing:2px;cursor:pointer;text-align:left}
+.card:hover{border-color:var(--acc)}
+.card b{font-size:16px;color:var(--acc)}
+.card small{font-size:10px;color:var(--dim);letter-spacing:2px}
+.card[disabled]{opacity:.45;cursor:default}
+#msg{min-height:1.6em;font-size:12px;color:var(--acc2);margin:8px 0}
+.mode{font-size:12px;color:var(--dim)}
+.mode em{font-style:normal;color:var(--acc)}
+#modal{position:fixed;inset:0;background:rgba(0,0,0,.72);display:none;align-items:center;justify-content:center;padding:16px;z-index:20}
+#modal.on{display:flex}
+.sheet{background:var(--panel);border:2px solid var(--line);padding:16px;max-width:360px;width:100%}
+.sheet h2{margin:0 0 10px;font-size:12px;letter-spacing:3px;color:var(--acc)}
+#qr{display:none;width:100%;max-width:260px;margin:0 auto 10px;background:#fff;padding:8px;image-rendering:pixelated;border:2px solid var(--line2)}
+#u{width:100%;box-sizing:border-box;background:var(--deep);color:var(--acc);border:2px solid var(--line2);padding:7px;font-family:inherit;font-size:12px}
+.exp{font-size:12px;color:var(--dim);margin:8px 0}
+.tip{font-size:11px;color:var(--dim);line-height:1.7}
+/* ---- 320px / small handheld: single column, 40px targets, QR on screen */
+@media(max-width:360px){
+ body{padding:10px}
+ h1{font-size:13px;letter-spacing:2px}
+ button{min-height:40px}
+ .cards{gap:10px}
+ .card{width:100%;min-height:64px;padding:12px}
+ .row{gap:8px}
+ .row>button,.row>a{min-height:40px;display:inline-flex;align-items:center;justify-content:center;padding:8px 12px}
+ #msg{font-size:11px}
+ #modal{padding:8px;overflow:auto;align-items:flex-start}
+ .sheet{max-width:100%;max-height:100%;overflow:auto;padding:12px;margin:auto}
+ #qr{max-width:min(200px,calc(100vw - 56px))}
+ #u{min-height:40px;font-size:11px}
+ .exp{font-size:11px;margin:6px 0}
+ .tip{font-size:10px}
+}
+@media(max-height:420px){
+ #modal{padding:6px}
+ #qr{max-width:130px}
+ .sheet{padding:8px}
+ .sheet h2{margin-bottom:4px}
+ #u{font-size:10px}
+ .exp{margin:4px 0;font-size:10px}
+ .sheet .row{gap:6px}
+}
+</style>
+<h1>E1<b>▮</b>LAUNCH <span id="hb" class="st">…</span></h1>
+<main>
+<div class="sec">ENGINE</div>
+<div class="cards">
+<button class="card" id="bd" type="button"><b>▶ 启动鼓机</b><small>DRUM · 独占声卡</small></button>
+<button class="card" id="bs" type="button"><b>▶ 启动 PicoLoop</b><small>SYNTH · 独占声卡</small></button>
+</div>
+<div class="mode" id="mode">当前引擎：<em>…</em></div>
+<div id="msg"></div>
+<div class="sec">ACCESS</div>
+<div class="row">
+<button id="rf" type="button">重新生成访问链接</button>
+<a href="/">STAGE</a>
+</div>
+<div class="tip" id="tokinfo"></div>
+<p class="tip">两个引擎互斥：启动一方会先停止另一方。启动成功后弹出二维码，手机扫码直达操作页；链接 30 分钟内有效，可随时重新生成。</p>
+</main>
+<div id="modal"><div class="sheet">
+<h2>手机扫码打开</h2>
+<canvas id="qr" width="37" height="37"></canvas>
+<input id="u" readonly>
+<div class="exp" id="exp"></div>
+<div class="row"><button id="cp" type="button">复制链接</button><button id="rf2" type="button">重新生成</button><button id="cl" type="button">关闭</button></div>
+</div></div>
+<script>
+var TOK='$PAGE_TOK', MODE='$lmode_page', EXP=$lexp_num;
+function el(id){return document.getElementById(id)}
+function setMsg(t){el('msg').textContent=t||''}
+function hbText(on){
+  var t=on?'working…':(MODE==='drum'?'DRUM running':(MODE==='synth'?'SYNTH running':'idle'));
+  el('hb').textContent=t;
+  el('hb').className='st'+((on||MODE!=='idle')?' on':'');
+  el('mode').innerHTML='当前引擎：<em>'+MODE+'</em>';
+}
+function busy(on){
+  el('bd').disabled=on;el('bs').disabled=on;el('rf').disabled=on;el('rf2').disabled=on;
+  hbText(on);
+}
+function fmtExp(e){
+  if(!e)return '无有效链接';
+  var left=Math.round((e*1000-Date.now())/60000);
+  if(left<0)left=0;
+  return '到期：'+new Date(e*1000).toLocaleString()+'（剩余约 '+left+' 分钟）';
+}
+function drawQr(txt){
+  var a=txt.split(/\s+/).filter(function(x){return x.length>0});
+  if(a[0]!=='P1')throw new Error('bad_qr');
+  var w=parseInt(a[1],10),h=parseInt(a[2],10);
+  if(!(w>0&&h>0))throw new Error('bad_qr');
+  var c=el('qr');c.width=w;c.height=h;
+  var x=c.getContext('2d');
+  x.fillStyle='#ffffff';x.fillRect(0,0,w,h);x.fillStyle='#000000';
+  for(var i=0;i<w*h;i++)if(a[3+i]==='1')x.fillRect(i%w,Math.floor(i/w),1,1);
+  c.style.display='block';
+}
+function loadQr(mode){
+  return fetch('/api/launch/qr?mode='+mode+'&t='+Date.now(),{cache:'no-store'})
+    .then(function(r){if(!r.ok)throw new Error('qr'+r.status);return r.text()})
+    .then(drawQr);
+}
+function errText(c){
+  var m={busy:'另一个启动操作正在进行，请稍后重试',
+    drum_start_failed:'鼓机启动失败，请查看设备日志',
+    synth_start_failed:'合成器启动失败，请查看设备日志',
+    bad_mode:'参数错误',bad_action:'参数错误',
+    no_engine:'当前没有运行中的引擎，请先启动',
+    token_expired:'链接已过期，请重新生成',
+    bad_csrf:'页面会话已过期，请刷新页面',
+    bad_token:'未授权，请刷新页面'};
+  return m[c]||('操作失败：'+c);
+}
+function postq(action,mode){
+  var body='action='+action+(mode?'&mode='+mode:'');
+  return fetch('/api/launch?csrf='+TOK,{method:'POST',body:body,cache:'no-store'})
+    .then(function(r){return r.json().then(function(j){j._status=r.status;return j})});
+}
+function openModal(j){
+  el('u').value=j.url||'';
+  el('exp').textContent=fmtExp(j.exp);
+  el('modal').className='on';
+  el('qr').style.display='none';
+  loadQr(j.mode).catch(function(){setMsg('二维码生成失败，可直接复制链接')});
+}
+function go(mode){
+  busy(true);setMsg('启动中…（切换引擎约需 3–5 秒）');
+  postq('start',mode).then(function(j){
+    if(!j.ok)throw new Error(j.error||('HTTP '+j._status));
+    MODE=j.mode;EXP=j.exp;busy(false);setMsg('');openModal(j);
+  }).catch(function(e){busy(false);setMsg(errText(e.message))});
+}
+function refresh(){
+  if(MODE==='idle'){setMsg('请先启动一个引擎');return}
+  busy(true);setMsg('正在重新生成链接…');
+  postq('refresh',MODE).then(function(j){
+    if(!j.ok)throw new Error(j.error||('HTTP '+j._status));
+    MODE=j.mode;EXP=j.exp;busy(false);setMsg('');openModal(j);
+  }).catch(function(e){busy(false);setMsg(errText(e.message))});
+}
+el('bd').onclick=function(){go('drum')};
+el('bs').onclick=function(){go('synth')};
+el('rf').onclick=refresh;
+el('rf2').onclick=refresh;
+el('cl').onclick=function(){el('modal').className=''};
+el('cp').onclick=function(){
+  var u=el('u');u.focus();u.select();
+  try{document.execCommand('copy');setMsg('链接已复制')}catch(e){setMsg('请长按链接手动复制')}
+};
+el('tokinfo').textContent=EXP?('当前链接'+fmtExp(EXP)):'当前没有有效链接';
+busy(false);
+if(MODE!=='idle')setMsg('当前运行：'+MODE+'。启动另一引擎会自动停止当前引擎。');
+</script>
+EOF
+)
+        reply '200' 'text/html; charset=utf-8' "$body"
+        ;;
+    /api/launch)
+        lq="$body_in&$query"
+        laction=$(printf '%s' "$lq" | tr '&' '\n' | sed -n 's/^action=//p' | head -1 | tr -d '\r')
+        lmode=$(printf '%s' "$lq" | tr '&' '\n' | sed -n 's/^mode=//p' | head -1 | tr -d '\r')
+        [ -n "$laction" ] || laction=start
+        case "$lmode" in drum|synth) ;; *) lmode= ;; esac
+        launch_lock || { reply '409' 'application/json; charset=utf-8' '{"ok":false,"error":"busy"}'; exit 0; }
+        trap launch_unlock EXIT HUP INT TERM
+        changed=false
+        # Fail before the engine starts when there is no address to hand out:
+        # drumd takes the sound card, and a 503 after the start would leave it
+        # running with no QR to connect to.  Stop does not need an address.
+        case "$laction" in
+            start|refresh)
+                lpre=$(wait_launch_ip)
+                if [ -z "$lpre" ]; then
+                    net_note launch
+                    reply '503' 'application/json; charset=utf-8' \
+                        "$(printf '{"ok":false,"error":"no_lan_ip","detail":"%s"}' "$(net_detail '')")"
+                    exit 0
+                fi
+                ;;
+        esac
+        case "$laction" in
+            start)
+                case "$lmode" in
+                    drum)
+                        if launch_drum_pid >/dev/null; then
+                            launch_ensure_token
+                        else
+                            launch_save_kit
+                            if [ -f "$BASE/drum-kit.last" ]; then
+                                k=$(cat "$BASE/drum-kit.last" 2>/dev/null || :)
+                                if [ -n "$k" ] && [ -d "$DRUM_DIR/samples/$k" ]; then
+                                    E1_DRUM_KIT=$k
+                                    export E1_DRUM_KIT
+                                fi
+                            fi
+                            if ! sh "$BASE/start-drum.sh" >/dev/null 2>"$BASE/launch.err"; then
+                                reply '500' 'application/json; charset=utf-8' '{"ok":false,"error":"drum_start_failed"}'
+                                exit 0
+                            fi
+                            if ! launch_drum_pid >/dev/null; then
+                                reply '500' 'application/json; charset=utf-8' '{"ok":false,"error":"drum_start_failed"}'
+                                exit 0
+                            fi
+                            changed=true
+                        fi
+                        rmode=drum
+                        ;;
+                    synth)
+                        if launch_pid_valid "$BASE/picoloop.pid" 'picoloop_e1_headless' \
+                            && ! launch_drum_pid >/dev/null; then
+                            launch_ensure_token
+                        else
+                            if launch_drum_pid >/dev/null; then
+                                launch_save_kit
+                                sh "$BASE/stop-drum.sh" >/dev/null 2>&1 || :
+                            fi
+                            if ! sh "$BASE/control.sh" start >/dev/null 2>"$BASE/launch.err"; then
+                                reply '500' 'application/json; charset=utf-8' '{"ok":false,"error":"synth_start_failed"}'
+                                exit 0
+                            fi
+                            if ! launch_pid_valid "$BASE/picoloop.pid" 'picoloop_e1_headless'; then
+                                reply '500' 'application/json; charset=utf-8' '{"ok":false,"error":"synth_start_failed"}'
+                                exit 0
+                            fi
+                            launch_ensure_token
+                            changed=true
+                        fi
+                        rmode=synth
+                        ;;
+                    *)
+                        reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"bad_mode"}'
+                        exit 0
+                        ;;
+                esac
+                ;;
+            refresh)
+                rmode=$lmode
+                [ -n "$rmode" ] || rmode=$(launch_mode)
+                if [ "$rmode" = idle ]; then
+                    reply '409' 'application/json; charset=utf-8' '{"ok":false,"error":"no_engine"}'
+                    exit 0
+                fi
+                launch_gen_token || { reply '500' 'application/json; charset=utf-8' '{"ok":false,"error":"token_failed"}'; exit 0; }
+                changed=true
+                ;;
+            *)
+                reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"bad_action"}'
+                exit 0
+                ;;
+        esac
+        lt=$(cat "$BASE/token.drum" 2>/dev/null || :)
+        le=$(cat "$BASE/token.drum.exp" 2>/dev/null || printf '0')
+        lurl=$(launch_url "$rmode" "$lt")
+        [ -n "$lurl" ] || { net_note launch
+            reply '503' 'application/json; charset=utf-8' \
+                "$(printf '{"ok":false,"error":"no_lan_ip","detail":"%s"}' "$(net_detail '')")"
+            exit 0; }
+        lnow=$(date +%s)
+        reply '200' 'application/json; charset=utf-8' \
+            "$(printf '{"ok":true,"mode":"%s","changed":%s,"url":"%s","exp":%s,"now":%s}' \
+                "$rmode" "$changed" "$(json_escape "$lurl")" "$le" "$lnow")"
+        ;;
+    /api/launch/qr)
+        qmode=$(printf '%s' "$query" | tr '&' '\n' | sed -n 's/^mode=//p' | head -1 | tr -d '\r')
+        case "$qmode" in drum|synth) ;; *) reply '400' 'application/json; charset=utf-8' '{"error":"bad_mode"}'; exit 0 ;; esac
+        launch_token_valid || { reply '409' 'application/json; charset=utf-8' '{"error":"token_expired"}'; exit 0; }
+        qt=$(cat "$BASE/token.drum" 2>/dev/null || :)
+        qurl=$(launch_url "$qmode" "$qt")
+        [ -n "$qurl" ] || { net_note qr
+            reply '503' 'application/json; charset=utf-8' \
+                "$(printf '{"error":"no_lan_ip","detail":"%s"}' "$(net_detail '')")"
+            exit 0; }
+        qtmp="/tmp/e1qr.$$.pbm"
+        if "$DRUM_DIR/e1qr" -b 1 -o "$qtmp" "$qurl" >/dev/null 2>&1 && [ -s "$qtmp" ]; then
+            qbody=$(cat "$qtmp")
+            rm -f "$qtmp"
+            reply '200' 'image/x-portable-bitmap' "$qbody"
+        else
+            rm -f "$qtmp"
+            reply '500' 'application/json; charset=utf-8' '{"error":"qr_failed"}'
+        fi
+        ;;
+    /api/ftp)
+        # GET = status, POST action=start|stop.  ftpctl.sh owns the process
+        # (busybox tcpsvd + ftpd, LAN address only, anonymous read-write) and
+        # prints key=value lines; this maps them to JSON for the launcher.
+        faction=$(printf '%s' "$body_in&$query" | tr '&' '\n' | sed -n 's/^action=//p' | head -1 | tr -d '\r')
+        case "$faction" in start|stop) ;; *) faction=status ;; esac
+        # Start needs a bindable LAN address; give DHCP the same short grace
+        # period as launch.  Status/stop never wait.
+        case "$faction" in
+            start) fip=$(wait_launch_ip) ;;
+            *)     fip=$(launch_ip) ;;
+        esac
+        fstat=0
+        fout=$(sh "$BASE/ftpctl.sh" "$faction" "$fip" 2>&1) || fstat=$?
+        fget() { printf '%s\n' "$fout" | sed -n "s/^$1=//p" | head -1 | tr -d '\r'; }
+        frun=false
+        [ "$(fget running)" = 1 ] && frun=true
+        fport=$(fget port)
+        case "$fport" in ''|*[!0-9]*) fport=0 ;; esac
+        fpid=$(fget pid)
+        case "$fpid" in ''|*[!0-9]*) fpid=0 ;; esac
+        fhost=$(fget host)
+        froot=$(fget root)
+        [ -n "$froot" ] || froot=$DRUM_DIR/samples
+        furl=$(fget url)
+        [ "$frun" = true ] || furl=
+        frw=1
+        [ "$(fget readwrite)" = 0 ] && frw=0
+        freleased=$(fget released)
+        case "$freleased" in 0|1) ;; *) freleased=0 ;; esac
+        ferr=$(fget error)
+        fdet=
+        case "$ferr" in
+            no_lan_ip) net_note ftp; fdet=$(net_detail '') ;;
+            bad_host) net_note ftp ;;
+        esac
+        fok=true
+        if [ "$fstat" -ne 0 ]; then
+            fok=false
+            [ -n "$ferr" ] || ferr=ftp_failed
+        fi
+        reply '200' 'application/json; charset=utf-8' \
+            "$(printf '{"ok":%s,"running":%s,"host":"%s","port":%s,"pid":%s,"url":"%s","root":"%s","readwrite":%s,"released":%s,"error":"%s","detail":"%s"}' \
+                "$fok" "$frun" "$(json_escape "$fhost")" "$fport" "$fpid" \
+                "$(json_escape "$furl")" "$(json_escape "$froot")" "$frw" "$freleased" \
+                "$(json_escape "$ferr")" "$fdet")"
+        ;;
+    /api/bt/devices)
+        [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
+        reply '200' 'application/json; charset=utf-8' "$(bt_devices_json)"
+        ;;
     /api/bt)
+        bt_action=
         case "$body_in" in
+            *action=scan*) bt_action=scan ;;
             *action=connect*) bt_action=connect ;;
             *action=disconnect*) bt_action=disconnect ;;
             *action=trust*) bt_action=trust ;;
             *action=untrust*) bt_action=untrust ;;
-            *) bt_action= ;;
         esac
-        if [ -n "$bt_action" ]; then
-            case "$bt_action" in
-                connect|disconnect|trust|untrust) bt_ctl "$bt_action" ;;
-            esac
-            reply '200' 'application/json; charset=utf-8' "$(printf '{"ok":true,"action":"%s"}' "$bt_action")"
+        bt_mac_req=$(printf '%s' "$body_in" | tr '&' '\n' | sed -n 's/^mac=//p' | head -1 | tr -d '\r')
+        if [ -n "$bt_mac_req" ]; then
+            is_mac "$bt_mac_req" || { reply '400' 'application/json; charset=utf-8' '{"error":"bad_mac"}'; exit 0; }
         else
-            info=$(bt_get)
-            connected=$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*Connected:[[:space:]]*//p' | head -1 || :)
-            paired=$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*Paired:[[:space:]]*//p' | head -1 || :)
-            trusted=$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*Trusted:[[:space:]]*//p' | head -1 || :)
-            name=$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*Name:[[:space:]]*//p' | head -1 || :)
-            rssi=$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*RSSI:[[:space:]]*//p' | head -1 || :)
-            [ -n "$connected" ] || connected=no
-            [ -n "$paired" ] || paired=no
-            [ -n "$trusted" ] || trusted=no
-            [ -n "$name" ] || name=unknown
-            [ -n "$rssi" ] || rssi=unknown
-            reply '200' 'application/json; charset=utf-8' \
-                "$(printf '{"mac":"%s","connected":"%s","paired":"%s","trusted":"%s","name":"%s","rssi":"%s"}' \
-                    "$BT_MAC" "$(json_escape "$connected")" "$(json_escape "$paired")" \
-                    "$(json_escape "$trusted")" "$(json_escape "$name")" "$(json_escape "$rssi")")"
+            bt_mac_req=$(bt_current_mac)
         fi
+        case "$bt_action" in
+            scan)
+                bt_secs=$(printf '%s' "$body_in" | tr '&' '\n' | sed -n 's/^seconds=//p' | head -1 | tr -d '\r')
+                case "$bt_secs" in ''|*[!0-9]*) bt_secs=$BT_SCAN_SECONDS ;; esac
+                [ "$bt_secs" -ge 3 ] 2>/dev/null || bt_secs=3
+                [ "$bt_secs" -le 30 ] 2>/dev/null || bt_secs=30
+                bt_scan_start "$bt_secs"
+                reply '200' 'application/json; charset=utf-8' \
+                    "$(printf '{"ok":true,"action":"scan","seconds":%s}' "$bt_secs")"
+                ;;
+            connect)
+                bt_save_device "$bt_mac_req"
+                bt_ctl connect "$bt_mac_req"
+                reply '200' 'application/json; charset=utf-8' \
+                    "$(printf '{"ok":true,"action":"connect","mac":"%s"}' "$bt_mac_req")"
+                ;;
+            disconnect|trust|untrust)
+                bt_ctl "$bt_action" "$bt_mac_req"
+                reply '200' 'application/json; charset=utf-8' \
+                    "$(printf '{"ok":true,"action":"%s","mac":"%s"}' "$bt_action" "$bt_mac_req")"
+                ;;
+            *)
+                reply '200' 'application/json; charset=utf-8' "$(bt_status_json)"
+                ;;
+        esac
         ;;
     /api/presets)
         if [ "$method" = GET ]; then
@@ -534,6 +1512,78 @@ EOF
             reply '200' 'application/json; charset=utf-8' \
                 "$(printf '{"ok":true,"slot":%s,"name":"%s"}' "$slot" "$(json_escape "$pname")")"
         fi
+        ;;
+    /drum)
+        if [ -f "$BASE/drum.html" ]; then
+            body=$(sed "s/__TOKEN__/$DTOKEN/g" "$BASE/drum.html")
+        else
+            body='<!doctype html><meta charset="utf-8"><h1>drum.html missing</h1>'
+        fi
+        reply '200' 'text/html; charset=utf-8' "$body"
+        ;;
+    /api/drum/state)
+        # Ask drumd for a fresh snapshot before reading.  peak means "max
+        # since the previous write", so reading the file alone can miss a
+        # hit that landed after the last state write.
+        ( printf 'state\n' > "$DRUM_CMD_FIFO" ) </dev/null >/dev/null 2>&1 &
+        stw=$!
+        ( sleep 1; kill -KILL "$stw" 2>/dev/null || : ) </dev/null >/dev/null 2>&1 &
+        sleep 0.1
+        if [ -f "$DRUM_STATE_FILE" ]; then
+            reply '200' 'application/json; charset=utf-8' "$(cat "$DRUM_STATE_FILE")"
+        else
+            reply '200' 'application/json; charset=utf-8' '{"running":0,"events":[]}'
+        fi
+        ;;
+    /api/drum)
+        dq=$(printf '%s' "$query" | tr '&' '\n')
+        d_hit=$(printf '%s\n' "$dq" | sed -n 's/^hit=//p' | head -1)
+        d_vel=$(printf '%s\n' "$dq" | sed -n 's/^vel=//p' | head -1)
+        d_kit=$(printf '%s\n' "$dq" | sed -n 's/^kit=//p' | head -1)
+        d_vol=$(printf '%s\n' "$dq" | sed -n 's/^vol=//p' | head -1)
+        d_learn=$(printf '%s\n' "$dq" | sed -n 's/^learn=//p' | head -1)
+        d_map=$(printf '%s\n' "$dq" | sed -n 's/^map=//p' | head -1)
+        d_keys=$(printf '%s\n' "$dq" | sed -n 's/^keys=//p' | head -1)
+        # keys arrives URL-encoded (set/clear buttons use encodeURIComponent).
+        d_keys=$(printf '%s' "$d_keys" | sed 's/%3[aA]/:/g; s/%2[cC]/,/g')
+        d_line=
+        if [ -n "$d_hit" ]; then
+            case "$d_hit" in [0-7]) ;; *) reply '400' 'application/json; charset=utf-8' '{"error":"bad_hit"}'; exit 0 ;; esac
+            case "$d_vel" in ''|*[!0-9]*) d_vel=110 ;; esac
+            if [ "$d_vel" -lt 1 ]; then d_vel=110; fi
+            if [ "$d_vel" -gt 127 ]; then d_vel=127; fi
+            d_line="hit $d_hit $d_vel"
+        elif [ -n "$d_kit" ]; then
+            safe_name "$d_kit" || { reply '400' 'application/json; charset=utf-8' '{"error":"bad_kit"}'; exit 0; }
+            d_line="kit $d_kit"
+        elif [ -n "$d_vol" ]; then
+            case "$d_vol" in ''|*[!0-9]*) reply '400' 'application/json; charset=utf-8' '{"error":"bad_vol"}'; exit 0 ;; esac
+            if [ "$d_vol" -gt 127 ]; then d_vol=127; fi
+            d_line="vol $d_vol"
+        elif [ -n "$d_learn" ]; then
+            case "$d_learn" in
+                0|1|2|3|4|5|6|7|off) ;;
+                *) reply '400' 'application/json; charset=utf-8' '{"error":"bad_learn"}'; exit 0 ;;
+            esac
+            d_line="learn $d_learn"
+        elif [ -n "$d_map" ]; then
+            case "$d_map" in [0-7]) ;; *) reply '400' 'application/json; charset=utf-8' '{"error":"bad_map_pad"}'; exit 0 ;; esac
+            [ -n "$d_keys" ] || { reply '400' 'application/json; charset=utf-8' '{"error":"bad_keys"}'; exit 0; }
+            if [ "$d_keys" != "-" ]; then
+                printf '%s' "$d_keys" | grep -Eq '^(note|cc):[0-9]+(,(note|cc):[0-9]+)*$' \
+                    || { reply '400' 'application/json; charset=utf-8' '{"error":"bad_keys"}'; exit 0; }
+                [ ${#d_keys} -le 39 ] || { reply '400' 'application/json; charset=utf-8' '{"error":"keys_too_long"}'; exit 0; }
+            fi
+            d_line="map $d_map $d_keys"
+        else
+            reply '400' 'application/json; charset=utf-8' '{"error":"bad_request"}'
+            exit 0
+        fi
+        # Same guard as /api/cmd: a dead drumd must not hold the socket.
+        ( printf '%s\n' "$d_line" > "$DRUM_CMD_FIFO" ) </dev/null >/dev/null 2>&1 &
+        drum_writer=$!
+        ( sleep 2; kill -KILL "$drum_writer" 2>/dev/null || : ) </dev/null >/dev/null 2>&1 &
+        reply '200' 'application/json; charset=utf-8' '{"ok":true}'
         ;;
     /api/state)
         if [ -f "$STATE_FILE" ]; then
@@ -672,8 +1722,9 @@ EOF
 <script>(function(){var t=localStorage.e1theme||'dark';document.documentElement.dataset.theme=t})()</script>
 <h1>E1<b>▮</b>PADMAP <span style="font-size:10px;color:var(--dim)">/tmp/e1-map.conf</span></h1>
 <main>
-<h2>MIDI LEARN</h2>
+<h2>MIDI LEARN <span id="src" class="st"></span></h2>
 <div id="learn" class="learnbox">IDLE</div>
+<div class="btinfo">CC 旋钮不是单独的蓝牙设备；转动后会在下方 MIDI 事件里显示为 <b>cc 编号 值</b>（例如 <b>cc 35 64</b>）。</div>
 <div class="row">
 <button id="lend">END LEARN</button><button id="lall">CLEAR MAP</button>
 </div>
@@ -712,22 +1763,30 @@ function serialize(o){
   for(i=1;i<=16;i++)if(o['padtone'+i]!=null)l5.push('padtone'+i+'='+o['padtone'+i]);
   return [l1.join(' '),l2.join(' '),l3.join(' '),l4.join(' '),l5.join(' ')].filter(function(x){return x}).join('\n');
 }
-function setKey(k,v){var o=parse();o[k]=String(v);ta.value=serialize(o);saveMap()}
+function setKey(k,v){var o=parse();o[k]=String(v);ta.value=serialize(o);return saveMap()}
 function saveMap(){return fetch('/api/map?csrf='+TOK,{method:'POST',headers:{'Content-Type':'text/plain'},body:ta.value})
   .then(function(r){return r.json()}).then(function(j){msg.textContent=j.ok?'saved':'error'})}
-function startLearn(target){learn=target;learnSeq=S&&S.midi_seq?S.midi_seq:0;
+function startLearn(target){learn=target;
+  // null means "baseline on the next poll": avoids capturing an old ring
+  // event when the page has not fetched /api/state yet.
+  learnSeq=S&&S.midi_seq!=null?S.midi_seq:null;
   learnBox.className='learnbox on';learnBox.textContent='LEARN '+target+' — press the pad / button / knob now'}
 function endLearn(){learn=null;learnBox.className='learnbox';learnBox.textContent='IDLE'}
 function capture(ev){
   if(!learn||!ev)return;
   var seq=ev.match(/^(\d+):/),raw=ev.replace(/^\d+:/,'');
-  if(seq&&learnSeq&&+seq[1]<=learnSeq)return;
+  if(seq&&learnSeq!=null&&+seq[1]<=learnSeq)return;
   var m=raw.match(/^note (\d+) /),c=raw.match(/^cc (\d+) /),k,v=null;
   if(learn.indexOf('pad')===0&&m){k=learn;v=m[1]}
   else if(learn.indexOf('btn_cc_')===0&&c){k=learn;v=c[1]}
   else if(learn.indexOf('knobcc')===0&&c){k=learn;v=c[1]}
   else if(learn.indexOf('btn_')===0&&m){k=learn;v=m[1]}
-  if(k&&v!==null){setKey(k,v);msg.textContent='captured '+raw;endLearn()}
+  if(k&&v!==null){
+    endLearn();
+    var label=k+'='+v;
+    learnBox.textContent='CAPTURED '+label;
+    setKey(k,v).then(function(){renderAll();msg.textContent='captured '+label+' from '+raw});
+  }
 }
 function toneOptions(sel,cur){
   var o=document.createElement('option');o.value='-1';o.textContent='GLOBAL';sel.appendChild(o);
@@ -782,12 +1841,22 @@ document.getElementById('f').onsubmit=function(e){e.preventDefault();saveMap().t
 function poll(){
   fetch('/api/state').then(function(r){return r.json()}).then(function(s){
     S=s;document.getElementById('midi').textContent=(s.midi||['no events yet']).join('\n');
-    if(learn&&s.midi_seq!=null&&s.midi_seq>learnSeq&&s.midi&&s.midi.length){
+    if(learn&&learnSeq==null&&s.midi_seq!=null){
+      learnSeq=s.midi_seq;   // baseline: ignore everything already in the ring
+    }else if(learn&&s.midi_seq!=null&&s.midi_seq>learnSeq&&s.midi&&s.midi.length){
       for(var q=s.midi.length-1;q>=0;q--){capture(s.midi[q]);if(!learn)break}
     }
   }).catch(function(){});
 }
+function srcPoll(){
+  fetch('/api/bt').then(function(r){return r.json()}).then(function(b){
+    var el=document.getElementById('src');
+    el.textContent='SRC '+(b.name||'?')+' · '+(b.connected==='yes'?'connected':'offline');
+    el.className='st'+(b.connected==='yes'?' on':'');
+  }).catch(function(){});
+}
 setInterval(poll,400);poll();
+setInterval(srcPoll,5000);srcPoll();
 fetch('/api/presets').then(function(r){return r.json()}).then(function(a){presets=a;renderAll()}).catch(renderAll);
 renderAll();
 </script>
