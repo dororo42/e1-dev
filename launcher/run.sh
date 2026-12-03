@@ -1,0 +1,186 @@
+#!/bin/sh
+# Framebuffer launcher for E1 (320x320), started from /userdata/system/SogouE1
+# (the hook read by /usr/bin/SogouLunch.sh) on every boot by default.
+#
+# Exit-code contract with the hook:
+#   0      user pressed "恢复原生界面"/"退出" -> native for the rest of boot
+#   other  startup failure / crash           -> native, respawn retries later
+BASE=/userdata/system/launcher
+RT=/tmp/e1launcher
+LOG=/tmp/e1launcher.log
+WEB=/mnt/sdcard/e1-linux/e1web
+# The init environment may lack the sbin dirs where ip/ifconfig/wpa/dhcpcd are.
+PATH=/usr/sbin:/sbin:/usr/bin:/bin:${PATH:-}
+export PATH
+
+mkdir -p "$RT"
+chmod 700 "$RT"
+touch "$LOG"
+chmod 600 "$LOG"
+TOK=$(cat "$WEB/token" 2>/dev/null || :)
+case "$TOK" in ''|*[!0-9a-fA-F]*) TOK= ;; esac
+IDLE=${E1_LAUNCHER_IDLE:-300}
+case "$IDLE" in ''|*[!0-9]*) IDLE=300 ;; esac
+# Page-2 title; the page is a list of launch tools, so the default is neutral.
+# Override at boot with E1_LAUNCHER_TOOLS="..."; quotes/backslashes are dropped
+# because the value is embedded in a JS string literal.
+TOOLS=$(printf '%s' "${E1_LAUNCHER_TOOLS:-工具}" | tr -d '"\\')
+printf '.pragma library\nvar TOK = "%s";\nvar IDLE = %s;\nvar TOOLS_TITLE = "%s";\n' \
+    "$TOK" "$IDLE" "$TOOLS" > "$RT/token.js"
+chmod 600 "$RT/token.js"
+cp -f "$BASE/qml/main.qml" "$RT/main.qml"
+
+# The launcher buttons POST to the local API.  After a cold boot nothing else
+# starts it, so bring it up here (idempotent, LAN-only).  Backgrounded so the
+# UI appears without waiting for inetd.  Its token lines are filtered out.
+if [ -f "$WEB/start.sh" ]; then
+    ( /bin/sh "$WEB/start.sh" 2>&1 | sed -e '/access token:/d' -e '/open: http/d' >>"$LOG" ) &
+fi
+
+export QT_QPA_PLATFORM_PLUGIN_PATH=/usr/lib/qt/plugins/
+export QT_QPA_FONTDIR=/usr/share/fonts
+export QMLSCENE_DEVICE=softwarecontext
+export QT_QUICK_BACKEND=software
+export QT_QUICK_RENDER_LOOP=basic
+export QT_QPA_FB_DRM=1
+export QT_LINUXFB_DRM_LOGO=/etc/sogou/boot.bmp
+export QT_QPA_PLATFORM=linuxfb:fb=/dev/fb0:size=320x320:mmSize=320x320:offset=0x0:tty=/dev/ttyS4
+export QT_QPA_EVDEV_KEYBOARD_PARAMETERS=/dev/input/event3:/dev/input/event1
+export QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS=/dev/input/event0:rotate=0
+export LC_CTYPE=C.UTF-8
+export LD_LIBRARY_PATH=/data/system/lib:/data:$LD_LIBRARY_PATH
+
+# adb must stay available while this launcher owns the screen.  The native
+# UI is what normally brings up the USB gadget and adbd (it runs
+# /etc/init.d/S50usbdevice start adb); in launcher mode that app never runs,
+# so the gadget/adbd are set up here, idempotently, and re-checked while the
+# UI is up.  Nothing here touches the sound card or any engine.
+adbd_up() {
+    pidof adbd >/dev/null 2>&1 && return 0
+    ps | grep -q '[a]dbd' && return 0
+    return 1
+}
+
+ensure_adb() {
+    cf=/sys/kernel/config/usb_gadget/rockchip
+    udc=$(cat "$cf/UDC" 2>/dev/null || :)
+    if [ -z "$udc" ]; then
+        echo "[run] usb gadget down, starting S50usbdevice" >>"$LOG"
+        /etc/init.d/S50usbdevice start >>"$LOG" 2>&1 || :
+        # The init script can bail out early if configfs state is partial;
+        # make sure adbd itself is up afterwards.
+        if ! adbd_up; then
+            sleep 1
+            echo "[run] adbd still missing, starting it directly" >>"$LOG"
+            start-stop-daemon --start --quiet --background --exec /usr/bin/adbd >>"$LOG" 2>&1 || :
+        fi
+    elif ! adbd_up; then
+        echo "[run] adbd missing, restarting it" >>"$LOG"
+        start-stop-daemon --start --quiet --background --exec /usr/bin/adbd >>"$LOG" 2>&1 || :
+    fi
+}
+
+# --- station WiFi while the launcher owns the screen ----------------------
+# The native SogouE1 app is what normally starts wpa_supplicant and dhcpcd.
+# In launcher mode that app never runs, so wlan0 would stay down and FTP/QR
+# would never get an address.  Start the same station link here: read-only use
+# of the native config, no file is written, an already running daemon is
+# reused, and nothing is stopped when the launcher exits so the native UI can
+# keep using the same daemons.
+net_addr4() {
+    a=$(ip -4 addr show "$1" 2>/dev/null \
+        | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1 || :)
+    [ -n "$a" ] || a=$(ifconfig "$1" 2>/dev/null \
+        | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | head -1 || :)
+    [ -n "$a" ] || a=$(ifconfig "$1" 2>/dev/null \
+        | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1 || :)
+    printf '%s' "$a"
+}
+
+net_ready() {
+    a=$(net_addr4 wlan0)
+    case "$a" in ''|127.*|169.254.*) return 1 ;; esac
+    return 0
+}
+
+ensure_net() {
+    wpac=/data/cfg/wpa_supplicant.conf
+    if [ ! -f "$wpac" ]; then
+        echo "[net] $wpac missing; leaving WiFi to the native app" >>"$LOG"
+        return 1
+    fi
+    wpab=$(command -v wpa_supplicant 2>/dev/null || printf '/usr/sbin/wpa_supplicant')
+    dhcb=$(command -v dhcpcd 2>/dev/null || printf '/sbin/dhcpcd')
+    [ -x "$wpab" ] || { echo "[net] wpa_supplicant not found" >>"$LOG"; return 1; }
+    n=0
+    dhcp_child=
+    while [ "$n" -lt 12 ]; do
+        if net_ready; then
+            echo "[net] wlan0 ready: $(net_addr4 wlan0)" >>"$LOG"
+            return 0
+        fi
+        ip link set wlan0 up >>"$LOG" 2>&1 || :
+        if ! pidof wpa_supplicant >/dev/null 2>&1; then
+            echo "[net] starting wpa_supplicant (native config, read-only)" >>"$LOG"
+            "$wpab" -B -i wlan0 -c "$wpac" >>"$LOG" 2>&1 || :
+        fi
+        if ! pidof dhcpcd >/dev/null 2>&1; then
+            if [ -n "$dhcp_child" ] && kill -0 "$dhcp_child" 2>/dev/null; then
+                :   # previous dhcpcd is still waiting for its lease
+            elif [ -x "$dhcb" ]; then
+                echo "[net] starting dhcpcd" >>"$LOG"
+                "$dhcb" wlan0 -AL -t 0 >>"$LOG" 2>&1 &
+                dhcp_child=$!
+            fi
+        fi
+        sleep 5
+        n=$((n + 1))
+    done
+    if net_ready; then
+        echo "[net] wlan0 ready: $(net_addr4 wlan0)" >>"$LOG"
+        return 0
+    fi
+    echo "[net] no address after ${n}x5s; check /data/cfg/wpa_supplicant.conf" >>"$LOG"
+    return 1
+}
+
+ensure_adb
+
+qmlscene "$RT/main.qml" >>"$LOG" 2>&1 &
+QPID=$!
+
+# Network comes up in the background so the UI never waits for it.  The QML
+# side retries the start action with a reason ("wlan0 未就绪" / "等待分配
+# 地址") while this bootstrap runs.  Daemons are intentionally left running
+# when the launcher exits: the native UI reuses them.
+ensure_net >>"$LOG" 2>&1 &
+
+# Keep adb alive for the whole launcher session (e.g. if a USB reconfig or a
+# stray kill takes adbd down).  Cheap: sleeps 30 s per round, exits with the UI.
+(
+    while kill -0 "$QPID" 2>/dev/null; do
+        sleep 30
+        ensure_adb
+    done
+) >/dev/null 2>&1 &
+
+# Startup watchdog: if the window never takes /dev/dri/card0, kill it so the
+# hook can restore the native UI instead of leaving a black screen.
+i=0
+while [ "$i" -lt 15 ]; do
+    kill -0 "$QPID" 2>/dev/null || break
+    ls -l "/proc/$QPID/fd" 2>/dev/null | grep -q 'dri/card0' && break
+    sleep 1
+    i=$((i + 1))
+done
+if kill -0 "$QPID" 2>/dev/null && ! ls -l "/proc/$QPID/fd" 2>/dev/null | grep -q 'dri/card0'; then
+    echo "[run] no DRM takeover after ${i}s, killing launcher" >>"$LOG"
+    kill -TERM "$QPID" 2>/dev/null
+    sleep 1
+    kill -KILL "$QPID" 2>/dev/null
+fi
+
+wait "$QPID"
+rc=$?
+rm -rf "$RT"
+exit $rc
