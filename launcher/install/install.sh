@@ -1,0 +1,219 @@
+#!/bin/sh
+# On-device installer for the E1 launcher/web payload.
+#   sh install.sh <stage_dir>
+#
+# Order: single-instance lock -> firmware identity -> free space -> payload
+# manifest -> backup -> atomic replace -> post-install verification
+# (installed hashes, key strings, port 18080 listener).  Any failure rolls the
+# targets back from the backup directory.  Nothing is rebooted or stopped.
+#
+# E1_ROOT is a test hook: it prefixes every device path so the same script can
+# be exercised against a fake root on the build host.  With E1_ROOT set, the
+# /proc mount and listener checks are reported as skipped.
+set -u
+
+STAGE=${1:-}
+[ -n "$STAGE" ] && [ -d "$STAGE" ] || { echo "INSTALL_FAIL stage_missing"; exit 2; }
+ROOT=${E1_ROOT:-}
+TS=$(date +%Y%m%d-%H%M%S)
+LOCK=${E1_LOCK:-/tmp/e1-install.lock}
+FILES_TSV=$STAGE/files.tsv
+MANIFEST=$STAGE/manifest.sha256
+OK=0
+BACKUP=
+LOCK_MODE=
+LOCKDIR=
+
+say() { printf '%s\n' "$*"; }
+fail() { printf 'INSTALL_FAIL %s\n' "$*"; exit 1; }
+
+# Defaults from the stub, overridable for tests and for a deliberate re-pin.
+if [ -f "$STAGE/target.conf" ]; then
+    # shellcheck disable=SC1090
+    . "$STAGE/target.conf"
+fi
+EXPECT_VERSION=${E1_EXPECT_VERSION:-${EXPECT_VERSION:-}}
+EXPECT_SHA=${E1_EXPECT_SOGOUE1_SHA256:-${EXPECT_SOGOUE1_SHA256:-}}
+MIN_KB=${E1_MIN_USERDATA_KB:-${MIN_USERDATA_KB:-2048}}
+PORT=${E1_PORT:-${PORT:-18080}}
+
+restore_backup() {
+    [ -n "$BACKUP" ] && [ -d "$BACKUP" ] || return 0
+    while IFS='|' read -r f dest mode existed; do
+        case "$dest" in ''|'#'*) continue ;; esac
+        d=$ROOT$dest
+        if [ "$existed" = 1 ]; then
+            if cp -p "$BACKUP/files$dest" "$d.tmp.$$" 2>/dev/null; then
+                mv -f "$d.tmp.$$" "$d" || say "ROLLBACK_FAIL $dest"
+            else
+                say "ROLLBACK_FAIL $dest"
+            fi
+        else
+            rm -f "$d"
+        fi
+    done <"$BACKUP/plan.tsv"
+}
+
+finish() {
+    rc=$?
+    if [ "$OK" -ne 1 ]; then
+        say "== rollback"
+        restore_backup
+        [ -n "$BACKUP" ] && say "ROLLED_BACK $BACKUP"
+    fi
+    if [ "$LOCK_MODE" = mkdir ] && [ -n "$LOCKDIR" ]; then
+        rm -rf "$LOCKDIR"
+    fi
+    exit "$rc"
+}
+trap finish EXIT
+
+# ---- single instance ------------------------------------------------------
+if [ -z "$ROOT" ] && command -v flock >/dev/null 2>&1; then
+    exec 9>"$LOCK" || fail lock_open
+    flock -xn 9 || fail another_install_running
+    LOCK_MODE=flock
+else
+    LOCKDIR=$LOCK.d
+    if ! mkdir "$LOCKDIR" 2>/dev/null; then
+        lp=$(cat "$LOCKDIR/pid" 2>/dev/null || :)
+        if [ -n "$lp" ] && kill -0 "$lp" 2>/dev/null; then
+            fail another_install_running
+        fi
+        rm -rf "$LOCKDIR"
+        mkdir "$LOCKDIR" 2>/dev/null || fail another_install_running
+    fi
+    printf '%s\n' "$$" >"$LOCKDIR/pid"
+    LOCK_MODE=mkdir
+fi
+say "== lock=$LOCK_MODE ts=$TS root=${ROOT:-/}"
+
+# ---- firmware identity ----------------------------------------------------
+[ -n "$EXPECT_VERSION" ] || fail expected_version_unset
+[ -n "$EXPECT_SHA" ] || fail expected_sha256_unset
+INFO=$ROOT/etc/sogou/system_version.info
+[ -f "$INFO" ] || fail no_system_version_info
+have_ver=$(sed -n 's/.*"system_version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$INFO" | head -1)
+[ "$have_ver" = "$EXPECT_VERSION" ] || fail "firmware_version:$have_ver!=$EXPECT_VERSION"
+[ -f "$ROOT/usr/bin/SogouE1" ] || fail no_sogoue1
+have_sha=$(sha256sum "$ROOT/usr/bin/SogouE1" | cut -d' ' -f1)
+[ "$have_sha" = "$EXPECT_SHA" ] || fail "firmware_sha256:$have_sha"
+say "firmware=ok version=$have_ver"
+
+# ---- layout and space -----------------------------------------------------
+if [ -z "$ROOT" ]; then
+    grep -q '[[:space:]]/mnt/sdcard[[:space:]]' /proc/mounts \
+        || fail sdcard_not_mounted
+fi
+for d in /userdata/system/launcher /userdata/system/launcher/qml \
+         /mnt/sdcard/e1-linux/e1web; do
+    mkdir -p "$ROOT$d" || fail "mkdir:$d"
+    [ -w "$ROOT$d" ] || fail "not_writable:$d"
+done
+free_kb=$(df -Pk "$ROOT/userdata" | awk 'NR==2 {print $4}')
+case "$free_kb" in ''|*[!0-9]*) fail "df_unreadable" ;; esac
+[ "$free_kb" -ge "$MIN_KB" ] || fail "low_space:${free_kb}KB<$MIN_KB"
+say "free_userdata_kb=$free_kb"
+
+# ---- payload manifest -----------------------------------------------------
+[ -f "$FILES_TSV" ] || fail files_tsv_missing
+[ -f "$MANIFEST" ] || fail manifest_missing
+n=0
+while read -r h f; do
+    [ -n "$f" ] || continue
+    [ -f "$STAGE/$f" ] || fail "payload_missing:$f"
+    got=$(sha256sum "$STAGE/$f" | cut -d' ' -f1)
+    [ "$got" = "$h" ] || fail "payload_hash:$f"
+    n=$((n + 1))
+done <"$MANIFEST"
+want=$(wc -l <"$FILES_TSV")
+[ "$n" -eq "$want" ] || fail "payload_count:$n!=$want"
+say "payload=ok files=$n"
+
+# ---- backup plan ----------------------------------------------------------
+BACKUP=$ROOT/userdata/e1-install-backup/$TS
+mkdir -p "$BACKUP" || fail backup_dir
+: >"$BACKUP/plan.tsv"
+while IFS='|' read -r f dest mode; do
+    case "$dest" in ''|'#'*) continue ;; esac
+    d=$ROOT$dest
+    if [ -e "$d" ]; then
+        mkdir -p "$BACKUP/files$(dirname "$dest")" || fail backup_mkdir
+        cp -p "$d" "$BACKUP/files$dest" || fail "backup_copy:$dest"
+        existed=1
+    else
+        existed=0
+    fi
+    printf '%s|%s|%s|%s\n' "$f" "$dest" "$mode" "$existed" >>"$BACKUP/plan.tsv"
+done <"$FILES_TSV"
+say "backup=$BACKUP"
+
+# ---- install --------------------------------------------------------------
+while IFS='|' read -r f dest mode; do
+    case "$dest" in ''|'#'*) continue ;; esac
+    d=$ROOT$dest
+    cp "$STAGE/$f" "$d.tmp.$$" || fail "install_copy:$dest"
+    chmod "$mode" "$d.tmp.$$" || fail "install_chmod:$dest"
+    mv -f "$d.tmp.$$" "$d" || fail "install_move:$dest"
+done <"$FILES_TSV"
+if [ "${E1_TEST_FAIL_AFTER_INSTALL:-0}" = 1 ]; then
+    fail test_injected_after_install
+fi
+sync 2>/dev/null || :
+say "installed=$n"
+
+# ---- post-install verification -------------------------------------------
+while IFS='|' read -r f dest mode; do
+    case "$dest" in ''|'#'*) continue ;; esac
+    d=$ROOT$dest
+    got=$(sha256sum "$d" | cut -d' ' -f1)
+    want_h=$(awk -v f="$f" '$2 == f {print $1}' "$MANIFEST")
+    [ "$got" = "$want_h" ] || fail "verify_hash:$dest"
+    got_mode=$(ls -l "$d" | cut -c1-10)
+    case "$mode:$got_mode" in
+        755:-rwxr-xr-x|644:-rw-r--r--) ;;
+        *) fail "verify_mode:$dest:$got_mode" ;;
+    esac
+done <"$FILES_TSV"
+
+check_key() {
+    grep -qF "$2" "$ROOT$1" || fail "key_string:$1:$2"
+}
+check_key /userdata/system/launcher/run.sh ensure_bt
+check_key /userdata/system/launcher/qml/main.qml ftpGetting
+check_key /mnt/sdcard/e1-linux/e1web/api.sh bt-up.sh
+check_key /mnt/sdcard/e1-linux/e1web/bt-up.sh rtk_hciattach
+check_key /mnt/sdcard/e1-linux/e1web/drum.html "function btPost"
+say "key_strings=ok"
+
+if [ -z "$ROOT" ]; then
+    hex=$(awk -v p="$PORT" 'BEGIN {printf "%04X", p}')
+    awk -v h=":$hex" '$2 ~ h"$" && $4 == "0A" {f = 1} END {exit !f}' \
+        /proc/net/tcp /proc/net/tcp6 2>/dev/null || fail "port_not_listening:$PORT"
+    say "port_listen=yes:$PORT"
+    qpid=$(pidof qmlscene 2>/dev/null | awk '{print $1}')
+    if [ -n "$qpid" ]; then
+        say "launcher_pid=$qpid (running UI is not restarted by this deploy)"
+    else
+        say "launcher_pid=none"
+    fi
+    # This payload installs scripts and HTML only; there is no long-lived
+    # executable whose /proc/<pid>/exe hash could be compared.  If one is
+    # added later, set E1_RUNTIME_ELF and E1_RUNTIME_PID to enforce it here.
+    if [ -n "${E1_RUNTIME_ELF:-}" ] && [ -n "${E1_RUNTIME_PID:-}" ]; then
+        exe=$(readlink "/proc/$E1_RUNTIME_PID/exe" 2>/dev/null || :)
+        [ "$exe" = "$E1_RUNTIME_ELF" ] || fail "runtime_exe:$exe"
+        a=$(sha256sum "$exe" | cut -d' ' -f1)
+        b=$(sha256sum "$E1_RUNTIME_ELF" | cut -d' ' -f1)
+        [ "$a" = "$b" ] || fail runtime_sha256
+        say "runtime_binary=ok:$exe"
+    else
+        say "runtime_binary=skipped(no_elf_payload)"
+    fi
+else
+    say "port_listen=skipped_fake_root"
+    say "runtime_binary=skipped_fake_root"
+fi
+
+OK=1
+say "INSTALL_OK files=$n backup=$BACKUP"
