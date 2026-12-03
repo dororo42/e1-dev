@@ -1,0 +1,80 @@
+#!/bin/sh
+# /userdata/system/SogouE1 : UI hook read by /usr/bin/SogouLunch.sh.
+#
+# Default at every boot: show the framebuffer launcher.
+# One-shot native switch: `touch /userdata/system/launcher/native` (or `off`)
+# then trigger respawn / reboot -> native UI once; the switch is consumed and
+# later boots return to the launcher.
+# Safety:
+#   * launcher files missing/broken      -> exec native
+#   * launcher calls Qt.exit(42)         -> user "恢复原生界面": native this boot
+#   * launcher crashes / quick failure   -> native; after 3 quick failures it
+#                                           stays native for this boot
+#   * any other clean exit (rc=0)        -> native now, retried on respawn
+# /tmp is tmpfs, so all per-boot state vanishes on reboot.
+BASE=/userdata/system/launcher
+LOG=/tmp/e1launcher.log
+SESSION=/tmp/e1launcher.session-native
+SKIP=/tmp/e1launcher.skip
+
+# Web-started engines (picoloop/drumd) and the BLE MIDI bridge hold the sound
+# card and keep injecting notes.  They must never outlive the launcher: when
+# the hook falls back to the native UI, stop them first.  The FIFO guard keeps
+# a normal boot (no engines) free of extra work.
+stop_web_audio() {
+    if [ -p /tmp/e1-cmd.fifo ] || [ -p /tmp/e1-drum.cmd ]; then
+        if [ -f /mnt/sdcard/e1-linux/e1web/control.sh ]; then
+            /bin/sh /mnt/sdcard/e1-linux/e1web/control.sh stop >/dev/null 2>&1 || :
+        fi
+        if [ -f /mnt/sdcard/e1-linux/e1web/stop-drum.sh ]; then
+            /bin/sh /mnt/sdcard/e1-linux/e1web/stop-drum.sh >/dev/null 2>&1 || :
+        fi
+    fi
+    return 0
+}
+
+# Native UI already chosen for this boot (user exit, crash loop, switch).
+if [ -f "$SESSION" ] || [ -f "$SKIP" ]; then
+    stop_web_audio
+    exec /usr/bin/SogouE1 "$@"
+fi
+
+# One-shot "use native this session" request.
+if [ -f "$BASE/native" ] || [ -f "$BASE/off" ]; then
+    rm -f "$BASE/native" "$BASE/off"
+    touch "$SESSION"
+    echo "[hook] native switch consumed" >>"$LOG"
+    stop_web_audio
+    exec /usr/bin/SogouE1 "$@"
+fi
+
+if [ -f "$BASE/run.sh" ]; then
+    read up _ < /proc/uptime
+    t0=${up%.*}
+    /bin/sh "$BASE/run.sh"
+    rc=$?
+    read up _ < /proc/uptime
+    t1=${up%.*}
+    el=$((t1 - t0))
+    echo "[hook] launcher exit rc=$rc after ${el}s" >>"$LOG"
+    if [ "$rc" -eq 42 ]; then
+        # Explicit user choice: "恢复原生界面"/"退出" (Qt.exit(42)).
+        touch "$SESSION"
+        echo "[hook] user requested native" >>"$LOG"
+    elif [ "$el" -lt 5 ]; then
+        n=$(cat /tmp/e1launcher.fail 2>/dev/null || echo 0)
+        n=$((n + 1))
+        echo "$n" > /tmp/e1launcher.fail
+        echo "[hook] quick exit rc=$rc #$n" >>"$LOG"
+        if [ "$n" -ge 3 ]; then
+            touch "$SKIP"
+            echo "[hook] $n quick launcher failures; native for this boot" >>"$LOG"
+        fi
+    else
+        rm -f /tmp/e1launcher.fail
+        [ "$rc" -eq 0 ] && echo "[hook] unexpected clean exit; native, will retry on respawn" >>"$LOG"
+    fi
+fi
+
+stop_web_audio
+exec /usr/bin/SogouE1 "$@"

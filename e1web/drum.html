@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<script>(function(){var t='dark';try{t=localStorage.getItem('e1drum-theme')||'dark'}catch(e){}document.documentElement.setAttribute('data-theme',t)})()</script>
+<title>E1 DRUM</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<style>
+ /* ---- theme tokens: all colours live here ---------------------------- */
+ :root,html[data-theme=dark]{
+  --bg:#0a0e12;--panel:#12181f;--deep:#0d1319;--line:#2a3b4c;--line2:#1d2a36;
+  --txt:#e6f0f6;--dim:#5c7484;--acc:#35e07a;--acc2:#fbbf24;--ink:#0a0e12;
+  --glow:none;--scan:none;color-scheme:dark;
+  --padonfg:#06170d;--learnglow:0 0 10px rgba(251,191,36,.45);
+  --sbtrack:#0b1117;--sbthumb:#2a3b4c;
+ }
+ html[data-theme=light]{
+  --bg:#eef1f5;--panel:#ffffff;--deep:#e6ebf1;--line:#b9c6d3;--line2:#d5dee7;
+  --txt:#17222e;--dim:#75869a;--acc:#0d9150;--acc2:#b26a00;--ink:#ffffff;
+  --glow:none;--scan:none;color-scheme:light;
+  --padonfg:#ffffff;--learnglow:0 0 10px rgba(178,106,0,.35);
+  --sbtrack:#e6ebf1;--sbthumb:#b9c6d3;
+ }
+ html[data-theme=cyber]{
+  --bg:#090016;--panel:#170a2f;--deep:#120726;--line:#4321a8;--line2:#2a1568;
+  --txt:#eadeff;--dim:#9d86c9;--acc:#00e5ff;--acc2:#ff2ec4;--ink:#090016;
+  --glow:0 0 8px var(--acc);--scan:none;color-scheme:dark;
+  --padonfg:#001014;--learnglow:0 0 12px var(--acc2);
+  --sbtrack:#0d0420;--sbthumb:#4321a8;
+ }
+ html[data-theme=matrix]{
+  --bg:#000000;--panel:#04120a;--deep:#020a05;--line:#0f4d26;--line2:#0a3319;
+  --txt:#b8ffcf;--dim:#3f8f5f;--acc:#00ff41;--acc2:#9dff00;--ink:#000000;
+  --glow:0 0 6px rgba(0,255,65,.75);--scan:none;color-scheme:dark;
+  --padonfg:#001a08;--learnglow:0 0 14px rgba(157,255,0,.85);
+  --sbtrack:#020a05;--sbthumb:#0f4d26;
+ }
+ html[data-theme=neon]{
+  --bg:#0a0014;--panel:#160a26;--deep:#10051d;--line:#3d1a6e;--line2:#26124a;
+  --txt:#f2e9ff;--dim:#9b7fc4;--acc:#b14cff;--acc2:#00f0ff;--ink:#0a0014;
+  --glow:0 0 10px var(--acc);--scan:none;color-scheme:dark;
+  --padonfg:#0a0014;--learnglow:0 0 12px var(--acc2);
+  --sbtrack:#0b0018;--sbthumb:#3d1a6e;
+ }
+ html[data-theme=pix]{
+  --bg:#101018;--panel:#1b1b2b;--deep:#141422;--line:#f4f4ff;--line2:#ffffff;
+  --txt:#ffffff;--dim:#9aa0ff;--acc:#ffd400;--acc2:#ff3f6f;--ink:#000000;
+  --glow:none;--scan:none;color-scheme:dark;
+  --padonfg:#000000;--learnglow:none;
+  --sbtrack:#101018;--sbthumb:#ffd400;
+  --radius:0px;--shadow:4px 4px 0 #000000;
+ }
+ :root{--padbg:var(--deep);--padline:var(--line2);--padsub:var(--dim);
+       --padon:var(--acc);--btnbg:var(--panel);--btntxt:var(--dim);--btnline:var(--line2);
+       --radius:10px;--shadow:none}
+
+ /* ---- scrollbars (thin / rounded / themed) -------------------------- */
+ *{scrollbar-width:thin;scrollbar-color:var(--sbthumb) var(--sbtrack)}
+ ::-webkit-scrollbar{width:8px;height:8px}
+ ::-webkit-scrollbar-track{background:var(--sbtrack);border-radius:99px}
+ ::-webkit-scrollbar-thumb{background:var(--sbthumb);border-radius:99px;
+      border:2px solid var(--sbtrack);min-height:24px}
+ ::-webkit-scrollbar-thumb:hover{background:var(--acc)}
+ ::-webkit-scrollbar-corner{background:var(--sbtrack)}
+ html[data-theme=pix] ::-webkit-scrollbar-thumb{border-radius:0}
+ html[data-theme=pix] ::-webkit-scrollbar-track{border-radius:0}
+
+ body{max-width:820px}
+ .pads{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0}
+ @media(max-width:560px){.pads{grid-template-columns:repeat(2,1fr)}}
+ .pad{position:relative;border:2px solid var(--padline);background:var(--padbg);border-radius:var(--radius);
+      min-height:96px;display:flex;flex-direction:column;justify-content:center;align-items:center;
+      gap:4px;cursor:pointer;user-select:none;padding:6px;transition:background .08s;
+      box-shadow:var(--shadow);touch-action:manipulation}
+ .pad b{font-size:16px;letter-spacing:2px;color:var(--acc)}
+ .pad span{font-size:11px;color:var(--padsub);word-break:break-all;text-align:center}
+ .pad.on{background:var(--padon);border-color:var(--padon)}
+ .pad.on b,.pad.on span{color:var(--padonfg)}
+ .pad.learn{border-color:var(--acc2);box-shadow:var(--learnglow,0 0 10px rgba(251,191,36,.45))}
+ html[data-theme=pix] .pad{border-width:3px}
+ html[data-theme=pix] .pad.on{box-shadow:2px 2px 0 #000;border-width:3px}
+ html[data-theme=matrix] body{text-shadow:0 0 3px rgba(0,255,65,.25)}
+ html[data-theme=pix] body{font-family:ui-monospace,'Courier New',monospace;letter-spacing:.5px}
+ .learnbtn{position:absolute;top:4px;right:4px;font-size:11px;padding:2px 6px;border-radius:calc(var(--radius) - 4px);
+           border:1px solid var(--btnline);background:var(--btnbg);color:var(--btntxt);cursor:pointer}
+ .learnbtn.on{color:var(--acc2);border-color:var(--acc2)}
+ .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:6px 0}
+ .big{font-size:20px;color:var(--acc)}
+ #events{max-height:150px;overflow:auto;font-size:11px;line-height:1.5}
+ .warn{color:var(--acc2)}
+ .btn{background:var(--btnbg);color:var(--btntxt);border:1px solid var(--btnline);
+      border-radius:calc(var(--radius) - 2px);padding:6px 10px;font:inherit;cursor:pointer}
+ .btn:active{background:var(--acc);color:var(--ink);border-color:var(--acc)}
+ html[data-theme=pix] .btn,html[data-theme=pix] .learnbtn{border-width:2px;box-shadow:2px 2px 0 #000}
+
+ /* ---- layout + theme row: left aligned, wraps on narrow screens ---- */
+ .themebar{display:flex;align-items:center;justify-content:flex-start;gap:8px;
+      flex-wrap:wrap;padding:4px 0;margin:8px 0 2px}
+ .themebar .tlabel{font-size:11px;color:var(--dim);white-space:nowrap}
+ .chips{display:flex;gap:6px;flex-wrap:nowrap}
+ .chip{flex:0 0 auto;font-size:11px;line-height:1;padding:4px 8px;border-radius:999px;
+      border:1px solid var(--line2);background:var(--panel);color:var(--dim);cursor:pointer}
+ .chip.on{border-color:var(--acc);color:var(--acc);background:var(--deep);box-shadow:var(--glow)}
+ html[data-theme=pix] .chip{border-radius:0;border-width:2px}
+
+ /* ---- manual map editor: same 2x4 grid as the pads ------------------ */
+ #mapedit summary{cursor:pointer;color:var(--acc)}
+ #maprows.mapgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:6px 0}
+ @media(max-width:560px){#maprows.mapgrid{grid-template-columns:repeat(2,1fr)}}
+ .mapcell{border:1px solid var(--line2);background:var(--deep);border-radius:calc(var(--radius) - 4px);
+      padding:6px;display:grid;grid-template-columns:1fr auto auto;gap:4px;align-items:center}
+ .mapcell b{grid-column:1/-1;font-size:11px;color:var(--acc);letter-spacing:1px}
+ .mapcell input{min-width:0;width:100%;font:inherit;font-size:11px;padding:3px 5px;
+      background:var(--panel);color:var(--txt);border:1px solid var(--line2);border-radius:5px;box-sizing:border-box}
+ .mapcell .btn{font-size:10px;padding:2px 5px;letter-spacing:0}
+ .tip{font-size:11px;color:var(--dim);margin-top:4px}
+
+ /* ---- layout edit mode --------------------------------------------- */
+ .pad .mv{display:none;gap:4px;margin-top:2px}
+ .pad.edit .mv{display:flex}
+ .pad.edit .learnbtn{display:none}
+ .pad.edit{cursor:default}
+ .mv button{font:inherit;font-size:12px;line-height:1;padding:2px 7px;border-radius:6px;
+      background:var(--btnbg);color:var(--btntxt);border:1px solid var(--btnline);cursor:pointer}
+ .mv button:active{background:var(--acc);color:var(--ink);border-color:var(--acc)}
+ #themebtn{min-width:76px;text-align:center}
+
+ /* ---- 320px handheld: 40px targets, no horizontal scroll ---------- */
+ @media(max-width:360px){
+  body{padding:10px}
+  h1{font-size:13px;letter-spacing:2px}
+  .btn,.chip{min-height:40px;padding:8px 12px}
+  select{min-height:40px;max-width:100%}
+  input[type=range]{width:100%;height:40px}
+  .learnbtn{min-width:40px;min-height:40px;font-size:13px;top:2px;right:2px}
+  .pad{min-height:100px}
+  .pad.edit .mv{display:grid;grid-template-columns:1fr 1fr;gap:6px;width:100%;margin-top:6px}
+  .mv button{min-height:40px;padding:4px 0}
+  #themebtn{min-height:40px;min-width:96px}
+  .mapcell{grid-template-columns:1fr 1fr;gap:6px;padding:8px}
+  .mapcell input{grid-column:1/-1;min-height:40px;font-size:12px}
+  .mapcell .btn{min-height:40px;font-size:12px;padding:4px 0}
+ }
+</style>
+</head>
+<body>
+<header>
+  <h1>E1 <b>DRUM</b></h1>
+  <span id="st" class="st">offline</span>
+</header>
+
+<div class="sec">MIDI 输入源
+  <div class="row">
+    <select id="src"></select>
+    <button id="conn" type="button" class="btn">连接</button>
+    <button id="scan" type="button" class="btn">扫描</button>
+    <span id="btinfo" class="st"></span>
+  </div>
+</div>
+
+<div class="sec">KIT / 音量
+  <div class="row">
+    <select id="kit">
+      <option value="r808">r808</option>
+      <option value="r909">r909</option>
+      <option value="lm1">lm1</option>
+      <option value="mpc60">mpc60</option>
+      <option value="r55">r55</option>
+      <option value="r606">r606</option>
+      <option value="r707">r707</option>
+      <option value="ry30">ry30</option>
+      <option value="rz1">rz1</option>
+      <option value="sid">sid</option>
+      <option value="dmx">dmx</option>
+      <option value="emu">emu</option>
+      <option value="ddd">ddd</option>
+      <option value="acu">acu</option>
+      <option value="acu2">acu2</option>
+      <option value="tom">tom</option>
+      <option value="ext">ext (perc)</option>
+    </select>
+    <input id="vol" type="range" min="0" max="127" value="110">
+    <span id="volv" class="big">110</span>
+    <button id="learnoff" type="button" class="btn">结束学习</button>
+  </div>
+  <div class="tip" id="learnhelp" style="line-height:1.6">
+    学习：点某个 pad 的 <b>L</b>，再敲 MIDI 键，会自动绑定并保存。<br>
+    <b>结束学习</b>：只退出学习状态并保存当前映射，不会取消已绑定键、不会清空映射。<br>
+    要取消某个绑定：到“手动映射”区点该 pad 的“清除”。
+  </div>
+  <div id="hint" class="warn"></div>
+  <div id="err" class="warn"></div>
+</div>
+
+<div id="pads" class="pads"></div>
+
+<div class="sec">
+  <details id="mapedit">
+    <summary>手动映射（note / CC）</summary>
+    <div id="maprows" class="mapgrid"></div>
+    <div class="tip">格式：note:36 或 cc:35，多个用英文逗号，如 note:36,cc:35。点“清除”只解绑该 pad 的映射，不影响其它 pad。</div>
+  </details>
+</div>
+
+<div class="themebar">
+  <button id="layoutbtn" type="button" class="chip">Pad Layout</button>
+  <span class="tlabel">主题</span>
+  <button id="themebtn" type="button" class="chip on">深色</button>
+  <span id="layoutops" style="display:none">
+    <button id="layoutsave" type="button" class="btn">保存布局</button>
+    <button id="layoutdef" type="button" class="btn">恢复默认</button>
+    <button id="layoutcancel" type="button" class="btn">取消</button>
+  </span>
+</div>
+<div id="layoutmsg" class="tip" style="margin-top:0"></div>
+
+<div class="sec">状态
+  <div class="row"><span>LAST</span><span id="last" class="big">–</span>
+    <span>HITS</span><span id="hits" class="big">0</span>
+    <span id="learnmsg"></span></div>
+  <pre id="events">–</pre>
+</div>
+
+<script>
+var TOK="__TOKEN__";
+var PADN=["KICK","SNARE","CLAP","CH","OH","CRASH","RIM","TOM"];
+var THEMES=[["dark","深色"],["light","浅色"],["cyber","赛博"],["matrix","矩阵"],["neon","霓虹"],["pix","8bit"]];
+var pads=[], lastSeq=-1, lastPad=-1, learning=-1, mapNow=[], flashUntil=[];
+var LAYOUT_KEY='e1drum-layout';
+var layout=[0,1,2,3,4,5,6,7], draft=[], editing=false;
+
+function el(id){return document.getElementById(id)}
+function showErr(t){var e=el('err');if(e)e.textContent=t||''}
+
+function req(url,opt){
+  if(window.fetch)return fetch(url,opt||{});
+  return new Promise(function(res,rej){
+    var x=new XMLHttpRequest();x.open((opt&&opt.method)||'GET',url);x.onload=function(){res(x)};
+    x.onerror=function(){rej(new Error('xhr'))};x.send((opt&&opt.body)||null);
+  });
+}
+
+/* POST with explicit empty body so every browser sends Content-Length: 0,
+ * and surface failures instead of swallowing them. */
+function post(q){
+  return req('/api/drum?csrf='+TOK+'&'+q,{method:'POST',body:'',cache:'no-store'})
+    .then(function(r){
+      if(!r.ok){showErr('操作失败 HTTP '+r.status+(r.status===403?'（token 过期，请重新打开带 token 的链接）':''));return false}
+      showErr('');return true;
+    }).catch(function(){showErr('网络错误：操作未送达，请重试');return false});
+}
+
+/* ---- pad layout: visual slot order, persisted locally --------------- */
+function identityLayout(){return [0,1,2,3,4,5,6,7]}
+function loadLayout(){
+  var a=null;
+  try{a=JSON.parse(localStorage.getItem(LAYOUT_KEY)||'null')}catch(e){}
+  if(a&&a.length===8){
+    var seen={},ok=true;
+    for(var i=0;i<8;i++){
+      var n=a[i];
+      if(typeof n!=='number'||n<0||n>7||n%1!==0||seen[n]){ok=false;break}
+      seen[n]=1;
+    }
+    if(ok)return a;
+  }
+  return identityLayout();
+}
+function saveLayout(){
+  try{localStorage.setItem(LAYOUT_KEY,JSON.stringify(layout))}catch(e){}
+}
+function shownLayout(){return editing?draft:layout}
+function colsNow(){
+  return (window.matchMedia&&window.matchMedia('(max-width:560px)').matches)?2:4;
+}
+function setLayoutMsg(t){var e=el('layoutmsg');if(e)e.textContent=t||''}
+function applyOrder(){
+  var L=shownLayout();
+  for(var i=0;i<8;i++){
+    var d=el('pad'+i);
+    if(!d)continue;
+    d.style.order=String(L.indexOf(i));
+    if(d.classList)d.classList.toggle('edit',editing);
+    else d.className='pad'+(editing?' edit':'');
+  }
+  buildMapRows();
+}
+function movePad(pad,dir){
+  if(!editing)return;
+  var L=draft,s=L.indexOf(pad);
+  if(s<0)return;
+  var c=colsNow(),t=-1;
+  if(dir==='u')t=s-c;
+  else if(dir==='d')t=s+c;
+  else if(dir==='l'){if(s%c>0)t=s-1}
+  else if(dir==='r'){if(s%c<c-1)t=s+1}
+  if(t<0||t>7)return;
+  var tmp=L[s];L[s]=L[t];L[t]=tmp;
+  applyOrder();
+  setLayoutMsg('已移动 '+PADN[pad]+'，点“保存布局”生效');
+}
+
+function renderPads(){
+  var box=el('pads');
+  if(pads.length===8)return;
+  for(var i=0;i<8;i++){
+    (function(i){
+      var d=document.createElement('div');
+      d.className='pad'; d.id='pad'+i; d.tabIndex=0;
+      var b=document.createElement('b'); b.textContent=PADN[i];
+      var s=document.createElement('span'); s.id='map'+i; s.textContent='—';
+      var l=document.createElement('button'); l.className='learnbtn'; l.textContent='L';
+      l.onclick=function(ev){ev.stopPropagation();setLearn(i)};
+      l.onpointerdown=function(ev){ev.stopPropagation()};
+      d.appendChild(l); d.appendChild(b); d.appendChild(s);
+      var mv=document.createElement('div'); mv.className='mv';
+      var dirs=[['u','↑','上移'],['l','←','左移'],['r','→','右移'],['d','↓','下移']];
+      for(var k=0;k<dirs.length;k++){
+        (function(dir,label,title){
+          var mb=document.createElement('button'); mb.type='button';
+          mb.textContent=label; mb.title=title;
+          mb.onclick=function(ev){ev.stopPropagation();movePad(i,dir)};
+          mb.onpointerdown=function(ev){ev.stopPropagation()};
+          mv.appendChild(mb);
+        })(dirs[k][0],dirs[k][1],dirs[k][2]);
+      }
+      d.appendChild(mv);
+      d.onpointerdown=function(){if(editing)return;flash(i)};
+      d.onclick=function(){if(editing)return;post('hit='+i+'&vel=110')};
+      d.onkeydown=function(ev){
+        if(editing)return;
+        if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();post('hit='+i+'&vel=110');flash(i)}
+      };
+      box.appendChild(d); pads.push(d);
+    })(i);
+  }
+}
+
+function flash(i){
+  var d=el('pad'+i); if(!d)return;
+  d.className='pad'+(editing?' edit':'')+' on'+(learning===i?' learn':'');
+  flashUntil[i]=Date.now()+140;
+  setTimeout(function(){
+    if(Date.now()>=flashUntil[i])d.className='pad'+(editing?' edit':'')+(learning===i?' learn':'');
+  },140);
+}
+
+function setLearn(i){
+  post('learn='+((learning===i)?'off':String(i)));
+}
+
+function applyState(s){
+  var run=!!s.running;
+  el('st').textContent=run?'running':'offline';
+  el('st').className='st'+(run?' on':'');
+  el('hint').textContent=run?'':'drumd 未运行，请先执行 start-drum.sh';
+  if(s.kit&&el('kit').value!==s.kit)el('kit').value=s.kit;
+  if(s.vol!=null){el('vol').value=s.vol;el('volv').textContent=s.vol}
+  learning=(s.learning==null)?-1:s.learning;
+  mapNow=s.map||[];
+  for(var i=0;i<8;i++){
+    var m=el('map'+i); if(m)m.textContent=mapNow[i]||'—';
+    var inp=el('mi'+i);
+    if(inp&&document.activeElement!==inp)inp.value=mapNow[i]||'';
+    var d=el('pad'+i);
+    if(d&&Date.now()>=flashUntil[i])d.className='pad'+(editing?' edit':'')+(learning===i?' learn':'');
+    var lb=d?d.querySelector('.learnbtn'):null;
+    if(lb){lb.className='learnbtn'+(learning===i?' on':'');lb.textContent=learning===i?'✓':'L'}
+  }
+  el('learnmsg').textContent=learning>=0
+    ?('学习 PAD '+(learning+1)+'：请敲击要绑定的 MIDI 键；触发后自动保存并退出。')
+    :'';
+  el('last').textContent=s.last||'–';
+  el('hits').textContent=(s.hits!=null?s.hits:0);
+  el('events').textContent=(s.events||[]).join('\n')||'–';
+  if(s.seq!==lastSeq){
+    lastSeq=s.seq;
+    if(s.last_pad!=null&&s.last_pad>=0&&s.last_pad!==lastPad)flash(s.last_pad);
+    if(s.last_pad!=null)lastPad=s.last_pad;
+  }
+}
+
+function poll(){
+  req('/api/drum/state?token='+TOK).then(function(r){
+    if(!r.ok)throw new Error('http '+r.status);
+    return r.json();
+  }).then(function(s){showErr('');applyState(s)})
+   .catch(function(){showErr('无法获取状态：drumd 未运行或 token 已过期')});
+}
+
+function srcRender(b){
+  var sel=el('src'); var cur=sel.value;
+  var list=(b&&b.devices)||[]; var html='';
+  for(var i=0;i<list.length;i++){
+    var d=list[i];
+    html+='<option value="'+d.mac+'">'+(d.name||d.mac)+(d.connected==='yes'?' ✓':'')+'</option>';
+  }
+  sel.innerHTML=html||'<option value="">(no device)</option>';
+  if(cur)sel.value=cur;
+  if(b.selected&&!sel.value)sel.value=b.selected;
+  var c=b.selected||sel.value;
+  for(var j=0;j<list.length;j++)if(list[j].mac===c){
+    var d=list[j];
+    el('btinfo').textContent=(d.name||d.mac)+' · '+(d.connected==='yes'?'connected':'offline');
+    el('btinfo').className='st'+(d.connected==='yes'?' on':'');
+  }
+}
+
+function srcPoll(){req('/api/bt/devices?token='+TOK).then(function(r){return r.json()}).then(srcRender).catch(function(){})}
+
+/* ---- manual map rows: same order as the pad grid, 4x2 (2x4 narrow) ---- */
+var mapVals={};
+function buildMapRows(){
+  var box=el('maprows');
+  var old=box.querySelectorAll('input');
+  for(var q=0;q<old.length;q++)mapVals[old[q].id]=old[q].value;
+  box.innerHTML='';
+  var L=shownLayout();
+  for(var slot=0;slot<8;slot++){
+    (function(pad){
+      var cell=document.createElement('div'); cell.className='mapcell';
+      var b=document.createElement('b'); b.textContent=PADN[pad]+' · P'+(pad+1);
+      var inp=document.createElement('input'); inp.id='mi'+pad; inp.placeholder='note:36 / cc:35';
+      inp.value=mapVals['mi'+pad]||''; inp.spellcheck=false; inp.autocomplete='off';
+      var set=document.createElement('button'); set.type='button'; set.className='btn'; set.textContent='设置';
+      var clr=document.createElement('button'); clr.type='button'; clr.className='btn'; clr.textContent='清除';
+      set.onclick=function(){
+        var v=(inp.value||'').replace(/\s+/g,'');
+        if(!v){showErr('请输入 note:NN 或 cc:NN');return}
+        post('map='+pad+'&keys='+encodeURIComponent(v));
+      };
+      clr.onclick=function(){inp.value='';mapVals['mi'+pad]='';post('map='+pad+'&keys=-')};
+      cell.appendChild(b);cell.appendChild(inp);cell.appendChild(set);cell.appendChild(clr);
+      box.appendChild(cell);
+    })(L[slot]);
+  }
+}
+
+/* ---- theme: one button, click cycles to the next theme ---- */
+function themeIndex(t){
+  for(var i=0;i<THEMES.length;i++)if(THEMES[i][0]===t)return i;
+  return 0;
+}
+function themeApply(t,save){
+  var th=THEMES[themeIndex(t)];
+  document.documentElement.setAttribute('data-theme',th[0]);
+  if(save!==false){try{localStorage.setItem('e1drum-theme',th[0])}catch(e){}}
+  var b=el('themebtn');
+  if(b){b.textContent=th[1];b.className='chip on';b.setAttribute('data-t',th[0])}
+}
+function themeNext(){
+  var cur=document.documentElement.getAttribute('data-theme')||'dark';
+  themeApply(THEMES[(themeIndex(cur)+1)%THEMES.length][0]);
+}
+
+/* ---- layout edit mode ---- */
+function layoutEnter(){
+  if(editing)return;
+  draft=layout.slice(); editing=true;
+  el('layoutops').style.display=''; el('layoutbtn').className='chip on';
+  applyOrder(); setLayoutMsg('用每个 pad 的箭头换位，完成后保存');
+}
+function layoutExit(){
+  editing=false; el('layoutops').style.display='none'; el('layoutbtn').className='chip';
+  applyOrder();
+}
+function layoutSave(){
+  layout=draft.slice(); saveLayout();
+  editing=false; el('layoutops').style.display='none'; el('layoutbtn').className='chip';
+  applyOrder(); setLayoutMsg('布局已保存');
+}
+function layoutDefault(){
+  layout=identityLayout(); saveLayout();
+  draft=layout.slice();
+  applyOrder(); setLayoutMsg('已恢复默认布局');
+}
+
+el('conn').onclick=function(){
+  var m=el('src').value; if(!m)return;
+  req('/api/bt?csrf='+TOK,{method:'POST',body:'action=connect&mac='+encodeURIComponent(m)})
+    .then(function(){setTimeout(srcPoll,1500)}).catch(function(){});
+};
+el('scan').onclick=function(){
+  req('/api/bt?csrf='+TOK,{method:'POST',body:'action=scan'})
+    .then(function(){setTimeout(srcPoll,1500)}).catch(function(){});
+};
+el('kit').onchange=function(){post('kit='+this.value)};
+el('vol').oninput=function(){
+  el('volv').textContent=this.value;
+  post('vol='+this.value);
+};
+el('learnoff').onclick=function(){post('learn=off')};
+el('layoutbtn').onclick=layoutEnter;
+el('layoutsave').onclick=layoutSave;
+el('layoutdef').onclick=layoutDefault;
+el('layoutcancel').onclick=function(){draft=[];layoutExit();setLayoutMsg('')};
+el('themebtn').onclick=themeNext;
+if(window.addEventListener)window.addEventListener('resize',function(){if(editing)applyOrder()});
+
+layout=loadLayout();
+renderPads();
+applyOrder();
+themeApply(document.documentElement.getAttribute('data-theme')||'dark',false);
+poll();setInterval(poll,350);
+srcPoll();setInterval(srcPoll,5000);
+</script>
+</body>
+</html>
