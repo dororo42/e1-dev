@@ -674,6 +674,19 @@ case "$path" in
             reply '405' 'text/plain' 'method not allowed'; exit 0
         fi
         ;;
+    /api/shuffle)
+        if [ "$method" = GET ]; then
+            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+        elif [ "$method" = POST ]; then
+            has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+        else
+            reply '405' 'text/plain' 'method not allowed'; exit 0
+        fi
+        ;;
+    /api/shuffle/qr)
+        [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
+        is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+        ;;
     /map)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
         is_authed "$query" || {
@@ -1418,6 +1431,75 @@ EOF
                 "$fok" "$frun" "$(json_escape "$fhost")" "$fport" "$fpid" \
                 "$(json_escape "$furl")" "$(json_escape "$froot")" "$frw" "$freleased" \
                 "$(json_escape "$ferr")" "$fdet")"
+        ;;
+    /api/shuffle)
+        # GET = status, POST action=start|stop.  shufflectl.sh owns e1rs
+        # (fixed port 18090, LAN address only, replaceable webroot) and prints
+        # key=value lines; this maps them to JSON for the launcher.  The e1web
+        # token is passed by file, so it never shows up in a process list.
+        saction=$(printf '%s' "$body_in&$query" | tr '&' '\n' | sed -n 's/^action=//p' | head -1 | tr -d '\r')
+        case "$saction" in start|stop) ;; *) saction=status ;; esac
+        # Start may precede DHCP just like launch/FTP; give it the same grace.
+        case "$saction" in
+            start) sip=$(wait_launch_ip) ;;
+            *)     sip=$(launch_ip) ;;
+        esac
+        sstat=0
+        sout=$(E1_SHUFFLE_TOKEN_FILE="$BASE/token" \
+               sh "$BASE/shufflectl.sh" "$saction" "$sip" 2>&1) || sstat=$?
+        sget() { printf '%s\n' "$sout" | sed -n "s/^$1=//p" | head -1 | tr -d '\r'; }
+        srun=false
+        [ "$(sget running)" = 1 ] && srun=true
+        sport=$(sget port)
+        case "$sport" in ''|*[!0-9]*) sport=0 ;; esac
+        spid=$(sget pid)
+        case "$spid" in ''|*[!0-9]*) spid=0 ;; esac
+        shost=$(sget host)
+        sroot=$(sget root)
+        surl=$(sget url)
+        [ "$srun" = true ] || surl=
+        serr=$(sget error)
+        sdet=
+        case "$serr" in
+            no_lan_ip) net_note shuffle; sdet=$(net_detail '') ;;
+            bad_host) net_note shuffle ;;
+        esac
+        sok=true
+        if [ "$sstat" -ne 0 ]; then
+            sok=false
+            [ -n "$serr" ] || serr=shuffle_failed
+        fi
+        reply '200' 'application/json; charset=utf-8' \
+            "$(printf '{"ok":%s,"running":%s,"host":"%s","port":%s,"pid":%s,"url":"%s","root":"%s","error":"%s","detail":"%s"}' \
+                "$sok" "$srun" "$(json_escape "$shost")" "$sport" "$spid" \
+                "$(json_escape "$surl")" "$(json_escape "$sroot")" \
+                "$(json_escape "$serr")" "$sdet")"
+        ;;
+    /api/shuffle/qr)
+        # e1qr takes any URL, so it renders the ShuffleDrummer entry as well.
+        # The token only appears inside the bitmap; it is never logged here.
+        sqhost=$(launch_ip)
+        [ -n "$sqhost" ] || { net_note shuffle_qr
+            reply '503' 'application/json; charset=utf-8' \
+                "$(printf '{"error":"no_lan_ip","detail":"%s"}' "$(net_detail '')")"
+            exit 0; }
+        sport=$(E1_SHUFFLE_TOKEN_FILE="$BASE/token" sh "$BASE/shufflectl.sh" status 2>/dev/null \
+            | sed -n 's/^port=//p' | head -1 | tr -d '\r')
+        case "$sport" in ''|*[!0-9]*) sport=18090 ;; esac
+        if [ -n "$TOKEN" ]; then
+            squrl="http://$sqhost:$sport/t/$TOKEN/"
+        else
+            squrl="http://$sqhost:$sport/"
+        fi
+        sqtmp="/tmp/e1qr.$$.pbm"
+        if "$DRUM_DIR/e1qr" -b 1 -o "$sqtmp" "$squrl" >/dev/null 2>&1 && [ -s "$sqtmp" ]; then
+            sqbody=$(cat "$sqtmp")
+            rm -f "$sqtmp"
+            reply '200' 'image/x-portable-bitmap' "$sqbody"
+        else
+            rm -f "$sqtmp"
+            reply '500' 'application/json; charset=utf-8' '{"error":"qr_failed"}'
+        fi
         ;;
     /api/bt/devices)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }

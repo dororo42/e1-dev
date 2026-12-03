@@ -106,7 +106,8 @@ if [ -z "$ROOT" ]; then
         || fail sdcard_not_mounted
 fi
 for d in /userdata/system/launcher /userdata/system/launcher/qml \
-         /mnt/sdcard/e1-linux/e1web; do
+         /mnt/sdcard/e1-linux/e1web \
+         /mnt/sdcard/e1-linux/shuffle /mnt/sdcard/e1-linux/shuffle/webroot; do
     mkdir -p "$ROOT$d" || fail "mkdir:$d"
     [ -w "$ROOT$d" ] || fail "not_writable:$d"
 done
@@ -181,7 +182,10 @@ check_key() {
 }
 check_key /userdata/system/launcher/run.sh ensure_bt
 check_key /userdata/system/launcher/qml/main.qml ftpGetting
+check_key /userdata/system/launcher/qml/main.qml ShuffleDrummer
 check_key /mnt/sdcard/e1-linux/e1web/api.sh bt-up.sh
+check_key /mnt/sdcard/e1-linux/e1web/api.sh shufflectl.sh
+check_key /mnt/sdcard/e1-linux/e1web/shufflectl.sh E1RS_TOKEN_FILE
 check_key /mnt/sdcard/e1-linux/e1web/bt-up.sh rtk_hciattach
 check_key /mnt/sdcard/e1-linux/e1web/drum.html "function btPost"
 say "key_strings=ok"

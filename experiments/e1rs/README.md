@@ -42,8 +42,9 @@ size 1,124,696 B   （无 .dynamic，qemu-aarch64 直接可跑）
 | 项 | 命令要点 | 结果 |
 |---|---|---|
 | 访问码 | 无凭据 GET `/api/ping` | `401` |
-| 访问码 | `?k=<token>` / `X-E1RS-Token` / Cookie / `/t/<token>/` 前缀 | `200` |
-| 首页 | `GET /` 与 `/t/<token>/` | `200`，返回内嵌页面 |
+| 访问码 | `?k=<token>` / `X-E1RS-Token` / Cookie | `200` |
+| 二维码入口 | `GET /t/<token>/` | `302` → `/`，`Set-Cookie: e1rs=<token>`；错码 `401` |
+| 首页 | `GET /`（带 cookie） | `200`：有 `<root>/index.html` 时优先，否则回退内嵌页 |
 | 静态文件 | `GET /assets/sample.wav` (100000 B) | `200` `audio/wav` len=100000 |
 | Range | `Range: bytes=0-9` | `206`，`Content-Range: bytes 0-9/100000`，body 10 B |
 | 后缀 Range | `Range: bytes=-4` | `206` |
@@ -62,7 +63,7 @@ size 1,124,696 B   （无 .dynamic，qemu-aarch64 直接可跑）
 
 | 文件 | 职责 |
 |---|---|
-| `src/main.rs` | 配置（env）、监听循环、路由、每连接线程（上限 64） |
+| `src/main.rs` | 配置（env，token 可由 `E1RS_TOKEN_FILE` 读取）、`/t/<code>/` 302 种 cookie、监听循环、路由、每连接线程（上限 64） |
 | `src/net.rs` | 原始 socket + `SO_REUSEADDR`（std 的 TcpListener 不设它，control.sh 重启会撞 TIME_WAIT） |
 | `src/http.rs` | 请求解析（16 KiB 头 / 1 MiB body 上限）、路径百分号解码、安全 join、MIME、ETag/Last-Modified/304、单段 Range/206/416、64 KiB 分块发送 |
 | `src/ws.rs` | RFC6455 握手（SHA-1+base64）、服务端文本帧/心跳、专用读线程做断线检测 |
@@ -83,7 +84,8 @@ WebSocket 客户端消息处理（客户端只收不发；Ping/Pong 由服务端
 ## 访问码与二维码（评估结论）
 
 - 现状：api.sh 是**单一静态 token**（URL query + cookie），QML 走回环；设备上已有 `e1qr`
-  二进制可把 URL 渲染成二维码。
+  二进制可把 URL 渲染成二维码。launcher 的 ShuffleDrummer 按钮经 `shufflectl.sh` 以
+  `E1RS_TOKEN_FILE` 传入同一 token，网页根目录可整体替换。
 - PoC 已实现 token 的四种入口 + `/t/<code>/` 路径前缀（二维码最省事的编码形式）。
 - **不建议现在做"每会话一次性码"**：需要服务端保存签发/过期/单次消费/绑定来源状态，
   收益只在"超出家庭局域网、多人可访问"的场景；在隔离 LAN 内静态长 token + 二维码足够。

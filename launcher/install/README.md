@@ -8,7 +8,7 @@
 | 文件 | 作用 |
 |---|---|
 | `target.conf` | 期望固件版本 `1.2.6`、`/usr/bin/SogouE1` 的 sha256、userdata 最小空闲、端口 |
-| `targets.conf` | 覆盖矩阵：`源|目标|权限`，共 5 项：launcher `run.sh`、`qml/main.qml`、e1web `api.sh`、`bt-up.sh`、`drum.html` |
+| `targets.conf` | 覆盖矩阵：`源|目标|权限`，共 6 项：launcher `run.sh`、`qml/main.qml`、e1web `api.sh`、`shufflectl.sh`、`bt-up.sh`、`drum.html` |
 | `stage.sh` | 按 targets 组装 stage 目录，生成 `files.tsv`，产出并自校验 `manifest.sha256` |
 | `install.sh` | 设备侧执行：preflight → 校验 → 备份 → 安装 → 装后校验；失败走 EXIT trap 回滚 |
 | `host-deploy.sh` | 设计主机侧：stage → 本机 manifest 复验 → adb 身份检查 → push → 远端执行 → 日志 |
@@ -39,11 +39,24 @@
 ## 装后校验
 
 1. 每个目标文件的 sha256 与 manifest 一致；权限位 `ls -l | cut -c1-10` 与目标一致。
-2. 关键字符串存在：`ensure_bt`、`ftpGetting`、`bt-up.sh`、`rtk_hciattach`、`function btPost`。
+2. 关键字符串存在：`ensure_bt`、`ftpGetting`、`ShuffleDrummer`、`bt-up.sh`、`shufflectl.sh`、
+   `E1RS_TOKEN_FILE`、`rtk_hciattach`、`function btPost`。
 3. 监听检查：解析 `/proc/net/tcp{,6}`，比对十六进制端口且 `st == 0A`（LISTEN），
    而不是 `ss`/`netstat`（设备上没有）。PoC 默认端口 18080，可被 `target.conf` 覆盖。
 4. 可选运行中二进制校验：给 `E1_RUNTIME_ELF`/`E1_RUNTIME_PID` 时比对 `/proc/<pid>/exe` 的哈希
    （用于 wrapper 类替换后确认实际执行体）。
+
+## ShuffleDrummer（e1rs）部署
+
+- 固定端口 **18090**（不与 18080 控制口 / FTP 2121 冲突），由 `e1web/shufflectl.sh` 启停，
+  `api.sh` 通过 `/api/shuffle`、`/api/shuffle/qr` 转发给 launcher。
+- 网页根目录 `/mnt/sdcard/e1-linux/shuffle/webroot/`，安装时创建；**放入 `index.html` 即替换内置页面**，
+  不放则回退到二进制内嵌的占位页。UI 目前仍是 PoC 占位，可整体替换。
+- 访问码复用 `e1web/token`，以文件方式传给 e1rs（`E1RS_TOKEN_FILE`），不出现在进程列表；
+  二维码编码 `http://<LAN-IP>:18090/t/<token>/`，`/t/` 入口 302 到 `/` 并种 cookie。
+- e1rs 二进制**不进 git、不进 payload**（架构相关），需单独推送到设备：
+  `adb push target/aarch64-unknown-linux-gnu/release/e1rs /mnt/sdcard/e1-linux/e1web/e1rs`
+  并 `chmod 755`（或设 `E1_SHUFFLE_BIN` 指向实际路径）。未推送时按钮报「缺少服务程序」。
 
 ## 设计取舍
 

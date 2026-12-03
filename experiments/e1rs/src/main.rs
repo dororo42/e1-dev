@@ -37,7 +37,7 @@ struct Config {
 fn main() {
     let cfg = Arc::new(Config {
         bind: env::var("E1RS_BIND").unwrap_or_else(|_| "0.0.0.0:18090".into()),
-        token: env::var("E1RS_TOKEN").unwrap_or_default(),
+        token: token_from_env(),
         root: env::var("E1RS_ROOT").ok().filter(|s| !s.is_empty()).map(PathBuf::from),
         midi_fifo: env::var("E1RS_MIDI_FIFO")
             .unwrap_or_else(|_| "/tmp/e1-picoloop-midi.fifo".into()),
@@ -90,6 +90,21 @@ fn main() {
     }
 }
 
+fn token_from_env() -> String {
+    let t = env::var("E1RS_TOKEN").unwrap_or_default();
+    if !t.is_empty() {
+        return t;
+    }
+    // The E1 launcher passes the e1web token by file so it never appears in
+    // the process list.  First line, trimmed; empty on any error (auth off).
+    match env::var("E1RS_TOKEN_FILE") {
+        Ok(p) if !p.is_empty() => std::fs::read_to_string(p)
+            .map(|s| s.lines().next().unwrap_or("").trim().to_string())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
 fn uptime(start: SystemTime) -> u64 {
     start.elapsed().map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -118,6 +133,23 @@ fn handle(
     };
 
     let (path, pre) = auth::strip_prefix(&cfg.token, &req.path);
+    if pre && !cfg.token.is_empty() {
+        // QR/access-code entry: /t/<code>/... sets the session cookie and
+        // redirects to the clean path, so later asset/API requests carry the
+        // credential without the secret staying in the address bar.
+        let cookie = format!(
+            "e1rs={}; Path=/; Max-Age=2592000; SameSite=Lax",
+            cfg.token
+        );
+        let headers = vec![
+            ("Location".to_string(), path.clone()),
+            ("Set-Cookie".to_string(), cookie),
+            ("Cache-Control".to_string(), "no-store".to_string()),
+        ];
+        let _ = http::write_head_only(&mut stream, 302, "Found", &headers);
+        log::line(&format!("{} {} 302 token-entry", peer, req.path));
+        return;
+    }
     if !pre && !auth::authorized(&cfg.token, &req) {
         log::line(&format!("{} {} 401", peer, req.path));
         let _ = http::write_simple(
@@ -244,6 +276,18 @@ fn route(
             }
         }
         "/" | "/index.html" => {
+            // The deployed webroot may carry a real UI; the embedded page is
+            // only the fallback, so replacing webroot/index.html needs no
+            // rebuild.
+            if let Some(root) = &cfg.root {
+                let idx = root.join("index.html");
+                if idx.is_file() {
+                    return match http::serve_file(stream, req, &idx) {
+                        Ok(()) => 200,
+                        Err(_) => 500,
+                    };
+                }
+            }
             let headers = [("Cache-Control", "no-cache"), ("ETag", "\"e1rs-poc-1\"")];
             if req
                 .header("if-none-match")

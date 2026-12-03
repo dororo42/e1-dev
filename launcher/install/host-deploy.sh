@@ -45,5 +45,21 @@ echo "== install"
     echo "rc=$?"
 } 2>&1 | tee "$LOG"
 rc=${PIPESTATUS[0]}
+
+# Optional: e1rs is architecture-specific and never part of git or the
+# manifest payload, so it is pushed separately and verified by hash.
+if [ "$rc" -eq 0 ] && [ -n "${E1_SHUFFLE_BIN:-}" ]; then
+    echo "== shuffle binary"
+    [ -f "$E1_SHUFFLE_BIN" ] || { echo "DEPLOY_FAIL shuffle_bin_missing"; exit 1; }
+    adb -s "$SERIAL" push "$E1_SHUFFLE_BIN" /mnt/sdcard/e1-linux/e1web/e1rs.tmp >/dev/null \
+        || { echo "DEPLOY_FAIL shuffle_bin_push"; exit 1; }
+    adb -s "$SERIAL" shell "chmod 755 /mnt/sdcard/e1-linux/e1web/e1rs.tmp && mv -f /mnt/sdcard/e1-linux/e1web/e1rs.tmp /mnt/sdcard/e1-linux/e1web/e1rs" \
+        || { echo "DEPLOY_FAIL shuffle_bin_chmod"; exit 1; }
+    local_sha=$(sha256sum "$E1_SHUFFLE_BIN" | cut -d' ' -f1)
+    remote_sha=$(adb -s "$SERIAL" shell "sha256sum /mnt/sdcard/e1-linux/e1web/e1rs" | cut -d' ' -f1 | tr -d '\r')
+    [ "$local_sha" = "$remote_sha" ] || { echo "DEPLOY_FAIL shuffle_bin_sha"; exit 1; }
+    echo "shuffle_bin=ok sha256=$local_sha"
+fi
+
 echo "== log=$LOG rc=$rc"
 exit "$rc"

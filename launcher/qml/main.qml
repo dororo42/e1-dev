@@ -3,11 +3,11 @@ import QtQuick.Window 2.2
 import "token.js" as T
 
 // E1 320x320 launcher.
-//   page 1 - 启动器: [Drummer][Picoloop] / [E1 原生系统] / hint + status
-//   page 2 - FTP:    start/stop anonymous read-write LAN FTP
-//   qr     - full-width QR for the current short-lived LAN URL
-// Swipe right on 启动器 to enter FTP; swipe left on FTP to return.  The page
-// order in the Flickable is therefore FTP (x=0) then home (x=320), and the
+//   page 1 - 启动器: [Drummer][ShuffleDrummer] / [E1 原生系统] / hint + status
+//   page 2 - 工具:   FTP + PicoLoop start/stop (same row layout)
+//   qr     - full-width QR for the current LAN URL (drum / synth / shuffle)
+// Swipe right on 启动器 to enter 工具; swipe left on 工具 to return.  The page
+// order in the Flickable is therefore 工具 (x=0) then home (x=320), and the
 // initial contentX is 320.  The QR view is opened by a successful launch and
 // leaves with 返回.
 Window {
@@ -18,9 +18,9 @@ Window {
     color: "#0a0e12"
     flags: Qt.FramelessWindowHint
 
-    property int page: 0              // 0 = 启动器, 1 = FTP (inside the Flickable)
+    property int page: 0              // 0 = 启动器, 1 = 工具（FTP / PicoLoop）
     property string view: "main"      // main | qr
-    property string mode: ""          // drum | synth
+    property string mode: ""          // drum | synth | shuffle (qr view only)
     property string status: "状态：就绪"
     property string statusKind: "idle" // idle | busy | ok | err
     property string urlHost: ""
@@ -35,10 +35,13 @@ Window {
     // Qt.exit(42) (same one-shot semantics as the button).  The limit can be
     // shortened for tests through token.js (IDLE, written by run.sh from
     // E1_LAUNCHER_IDLE).  Counting is suppressed while anything is in use:
-    // engine starting/running, FTP running, QR page open, or a launch busy.
+    // engine starting/running, FTP or ShuffleDrummer running, QR page open,
+    // or a launch busy.
     property int idleLimit: (typeof T.IDLE === "number" && T.IDLE > 0) ? T.IDLE : 300
     property int idleLeft: 300
-    property bool idleOn: view === "main" && page === 0 && !busy && !netWaiting && !ftpRunning && mode === ""
+    property bool idleOn: view === "main" && page === 0 && !busy && !netWaiting
+                          && !ftpRunning && !shuffleRunning
+                          && (mode === "" || mode === "shuffle")
 
     // ---- FTP state (page 2) ----
     property bool ftpRunning: false
@@ -59,6 +62,20 @@ Window {
     property bool ftpWaiting: false
     property int ftpTries: 0
 
+    // ---- ShuffleDrummer state (home page) ----
+    // e1rs, a LAN web server on a fixed port.  Same retry-on-no-IP rule as
+    // FTP; the button toggles start/stop and opens the QR on a fresh start.
+    property bool shuffleRunning: false
+    property bool shuffleBusy: false
+    property bool shuffleGetting: false
+    property string shuffleHost: ""
+    property int shufflePort: 0
+    property string shuffleUrl: ""
+    property string shuffleRoot: ""
+    property string shuffleErr: ""
+    property bool shuffleWaiting: false
+    property int shuffleTries: 0
+
     // Page-2 title comes from run.sh (E1_LAUNCHER_TOOLS), so renaming the page
     // never needs a QML change.  T.TOOLS_TITLE is absent on older token.js.
     property string toolsTitle: (typeof T.TOOLS_TITLE === "string" && T.TOOLS_TITLE !== "")
@@ -69,6 +86,7 @@ Window {
     ListModel {
         id: toolModel
         ListElement { toolKey: "ftp"; toolName: "FTP" }
+        ListElement { toolKey: "picoloop"; toolName: "PicoLoop" }
     }
 
     function errText(c) {
@@ -112,6 +130,39 @@ Window {
         return m[c] || ("FTP 操作失败：" + c);
     }
 
+    function shuffleErrText(c) {
+        var m = {
+            no_server: "设备缺少 ShuffleDrummer 服务程序",
+            bind_failed: "ShuffleDrummer 启动失败，请重试",
+            ports_busy: "端口 18090 已被占用",
+            leftover_stuck: "旧 ShuffleDrummer 进程无法清理",
+            no_lan_ip: "网络未就绪：没有局域网地址",
+            bad_host: "没有可用的局域网地址",
+            bad_root: "网页目录不可用",
+            stop_failed: "停止失败，请重试",
+            shuffle_failed: "ShuffleDrummer 操作失败",
+            bad_csrf: "页面会话已过期",
+            bad_token: "页面会话已过期"
+        };
+        return m[c] || ("ShuffleDrummer 操作失败：" + c);
+    }
+
+    // Button caption on the home page: address:port once it is up.
+    function shuffleLabel() {
+        if (win.shuffleWaiting) return "等待网络…";
+        if (win.shuffleBusy) return win.shuffleRunning ? "停止中…" : "启动中…";
+        if (win.shuffleRunning)
+            return win.shuffleHost !== ""
+                   ? (win.shuffleHost + ":" + win.shufflePort) : "运行中";
+        return win.shuffleErr !== "" ? "失败" : "未启动";
+    }
+    function shuffleColor() {
+        if (win.shuffleWaiting || win.shuffleBusy) return "#fbbf24";
+        if (win.shuffleRunning) return "#35e07a";
+        if (win.shuffleErr !== "") return "#ff8888";
+        return "#8fa3b5";
+    }
+
     // Per-tool presentation, keyed by toolKey.  Unknown keys fall back to
     // inert defaults so a new entry cannot break the page.
     // One row = one line: name on the left, state on the right, nothing else
@@ -123,16 +174,33 @@ Window {
             if (win.ftpRunning) return win.ftpPort > 0 ? ("运行中 " + win.ftpPort) : "运行中";
             return "未启动";
         }
+        if (k === "picoloop") {
+            if (win.busy) return "启动中…";
+            return win.mode === "synth" ? "运行中" : "未启动";
+        }
         return "";
     }
     function toolStatusColor(k) {
         if (k === "ftp" && win.ftpWaiting) return "#fbbf24";
         if (k === "ftp" && win.ftpBusy) return "#fbbf24";
         if (k === "ftp" && win.ftpRunning) return "#35e07a";
+        if (k === "picoloop" && win.busy) return "#fbbf24";
+        if (k === "picoloop" && win.mode === "synth") return "#35e07a";
         return "#8fa3b5";
     }
     function toolDo(k) {
         if (k === "ftp") win.ftpToggle();
+        else if (k === "picoloop") { win.resetIdle(); win.post("start", "synth"); }
+    }
+    function toolActive(k) {
+        if (k === "ftp") return win.ftpRunning;
+        if (k === "picoloop") return win.mode === "synth";
+        return false;
+    }
+    function toolDim(k) {
+        if (k === "ftp") return win.ftpBusy;
+        if (k === "picoloop") return win.busy;
+        return false;
     }
 
     function setStatus(s, kind) {
@@ -237,6 +305,12 @@ Window {
                 }
                 return;
             }
+            if (x.status === 503) {
+                var je = null;
+                try { je = JSON.parse(x.responseText); } catch (et) {}
+                setStatus("网络未就绪（" + win.whyText((je && je.detail) || "") + "）", "err");
+                return;
+            }
             if (x.status !== 200) {
                 setStatus("二维码生成失败（HTTP " + x.status + "）", "err");
                 return;
@@ -249,8 +323,11 @@ Window {
             win.qrBits = a.slice(3).join("");
             qrCanvas.requestPaint();
         };
-        x.open("GET", "http://127.0.0.1:18080/api/launch/qr?mode=" + m +
-               "&token=" + T.TOK + "&t=" + Date.now(), true);
+        var u = (m === "shuffle")
+            ? ("http://127.0.0.1:18080/api/shuffle/qr?token=" + T.TOK + "&t=" + Date.now())
+            : ("http://127.0.0.1:18080/api/launch/qr?mode=" + m +
+               "&token=" + T.TOK + "&t=" + Date.now());
+        x.open("GET", u, true);
         x.send();
     }
 
@@ -318,9 +395,123 @@ Window {
         x.send("action=" + act);
     }
 
+    function shuffleApply(j) {
+        win.shuffleRunning = !!j.running;
+        win.shuffleHost = j.host || "";
+        win.shufflePort = j.port || 0;
+        win.shuffleUrl = j.url || "";
+        win.shuffleRoot = j.root || "";
+        if (!j.ok && j.error)
+            win.shuffleErr = shuffleErrText(j.error);
+        else
+            win.shuffleErr = "";
+    }
+
+    function shuffleGet() {
+        if (shuffleBusy || shuffleWaiting || shuffleGetting) return;
+        shuffleGetting = true;
+        var x = new XMLHttpRequest();
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            shuffleGetting = false;
+            if (x.status !== 200) return;   // keep the last known state
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { return; }
+            shuffleApply(j);
+        };
+        x.open("GET", "http://127.0.0.1:18080/api/shuffle?token=" + T.TOK +
+               "&t=" + Date.now(), true);
+        x.send();
+    }
+
+    function shuffleToggle() {
+        if (shuffleBusy || shuffleWaiting) return;
+        shuffleBusy = true;
+        shuffleErr = "";
+        var act = shuffleRunning ? "stop" : "start";
+        setStatus(act === "start" ? "状态：ShuffleDrummer 启动中…（3–5 秒）"
+                                  : "状态：ShuffleDrummer 停止中…", "busy");
+        var x = new XMLHttpRequest();
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            shuffleBusy = false;
+            if (x.status !== 200) {
+                win.shuffleErr = "操作失败 HTTP " + x.status;
+                setStatus("状态：ShuffleDrummer 操作失败（HTTP " + x.status + "）", "err");
+                return;
+            }
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) {
+                win.shuffleErr = "响应格式错误";
+                setStatus("状态：ShuffleDrummer 操作失败", "err");
+                return;
+            }
+            if (!j.ok && act === "start" &&
+                (j.error === "no_lan_ip" || j.error === "bad_host")) {
+                win.shuffleTries = win.shuffleTries + 1;
+                var sdt = j.detail || "";
+                if (win.shuffleTries <= 10) {
+                    win.shuffleWaiting = true;
+                    setStatus("网络未就绪（" + win.whyText(sdt) + "），正在等待 WiFi…（" +
+                              win.shuffleTries + "/10）", "busy");
+                    shuffleRetry.restart();
+                    return;
+                }
+                win.shuffleTries = 0;
+                win.shuffleErr = "WiFi 未启动（" + win.whyText(sdt) + "）：请先进入「E1 原生系统」联网后再回启动器";
+                setStatus("状态：" + win.shuffleErr, "err");
+                return;
+            }
+            if (j.ok) { win.shuffleTries = 0; win.shuffleWaiting = false; }
+            shuffleApply(j);
+            if (!j.ok) {
+                setStatus("状态：" + win.shuffleErr, "err");
+                return;
+            }
+            if (act === "start" && j.running) {
+                win.mode = "shuffle";
+                splitUrl(j.url || "");
+                win.tokenExp = 0;
+                win.view = "qr";
+                win.qrBits = "";
+                win.qrSize = 0;
+                setStatus("状态：ShuffleDrummer 运行中", "ok");
+                loadQr("shuffle", false);
+            } else if (act === "stop") {
+                if (win.mode === "shuffle") win.mode = "";
+                setStatus("状态：ShuffleDrummer 已停止", "idle");
+            } else {
+                setStatus("状态：ShuffleDrummer 运行中", "ok");
+            }
+        };
+        x.open("POST", "http://127.0.0.1:18080/api/shuffle?csrf=" + T.TOK, true);
+        x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        x.send("action=" + act);
+    }
+
+    // QR refresh: engine links are re-minted server-side; the ShuffleDrummer
+    // link is a stable address, so it only needs re-rendering.
+    function refreshQr() {
+        if (win.mode === "shuffle") {
+            win.qrBits = "";
+            win.qrSize = 0;
+            loadQr("shuffle", false);
+        } else {
+            win.post("refresh", win.mode);
+        }
+    }
+
+    function qrTitle() {
+        if (win.mode === "drum") return "扫码打开 鼓机";
+        if (win.mode === "synth") return "扫码打开 PicoLoop";
+        if (win.mode === "shuffle") return "扫码打开 ShuffleDrummer";
+        return "扫码打开";
+    }
+
     onPageChanged: {
-        if (page === 1 && view === "main" && !ftpBusy && !ftpWaiting)
-            ftpGet();
+        if (view !== "main") return;
+        if (page === 1 && !ftpBusy && !ftpWaiting) ftpGet();
+        if (page === 0 && !shuffleBusy && !shuffleWaiting) shuffleGet();
     }
 
     // Renew shortly before the 30 min token expires so a code left on screen
@@ -336,13 +527,16 @@ Window {
         }
     }
 
-    // Poll the FTP status on both main pages: the idle timer must know a
-    // transfer is in progress even after swiping back to home.
+    // Poll FTP and ShuffleDrummer status on the main pages: the idle timer
+    // must know a transfer/server is up even after swiping between pages.
     Timer {
         interval: 8000
         repeat: true
         running: win.view === "main"
-        onTriggered: if (!win.ftpBusy) win.ftpGet()
+        onTriggered: {
+            if (!win.ftpBusy) win.ftpGet()
+            if (!win.shuffleBusy) win.shuffleGet()
+        }
     }
 
     // WiFi/DHCP may still be coming up when a tool is tapped; retry the queued
@@ -371,6 +565,16 @@ Window {
         }
     }
 
+    Timer {
+        id: shuffleRetry
+        interval: 4000
+        repeat: false
+        onTriggered: {
+            win.shuffleWaiting = false;
+            win.shuffleToggle();
+        }
+    }
+
     // Idle countdown: runs only on an untouched home page with nothing in use.
     Timer {
         id: idleTimer
@@ -381,6 +585,7 @@ Window {
             if (win.idleLeft > 0) win.idleLeft -= 1
             // Final freshness check just before the exit decision.
             if (win.idleLeft === 2 && !win.ftpBusy) win.ftpGet()
+            if (win.idleLeft === 2 && !win.shuffleBusy) win.shuffleGet()
             if (win.idleLeft <= 0) {
                 console.log("idle " + win.idleLimit + "s reached: returning to native")
                 Qt.exit(42)
@@ -487,20 +692,37 @@ Window {
 
                 Rectangle {
                     width: 142; height: 92; radius: 8
-                    color: maS.pressed ? "#1d2a36" : "#12181f"
+                    color: maSh.pressed ? "#1d2a36" : "#12181f"
                     border.width: 2
-                    border.color: "#00e5ff"
-                    Text {
+                    border.color: "#fbbf24"
+                    Column {
                         anchors.centerIn: parent
-                        text: "Picoloop"
-                        color: "#00e5ff"
-                        font.pixelSize: 19
-                        font.bold: true
+                        spacing: 2
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: "Shuffle"
+                            color: "#fbbf24"
+                            font.pixelSize: 17
+                            font.bold: true
+                        }
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: "Drummer"
+                            color: "#fbbf24"
+                            font.pixelSize: 17
+                            font.bold: true
+                        }
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: win.shuffleLabel()
+                            color: win.shuffleColor()
+                            font.pixelSize: 9
+                        }
                     }
                     MouseArea {
-                        id: maS
+                        id: maSh
                         anchors.fill: parent
-                        onClicked: { win.resetIdle(); win.post("start", "synth") }
+                        onClicked: { win.resetIdle(); win.shuffleToggle() }
                     }
                 }
             }
@@ -584,7 +806,7 @@ Window {
                 anchors.top: parent.top
                 anchors.topMargin: 36
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: "点一项即可启动 / 停止"
+                text: "点一项即可启用 / 打开"
                 color: "#5c7484"
                 font.pixelSize: 9
             }
@@ -600,9 +822,8 @@ Window {
                     width: 296; height: 58; radius: 8
                     color: rowMa.pressed ? "#1d2a36" : "#12181f"
                     border.width: 1
-                    border.color: (model.toolKey === "ftp" && win.ftpRunning)
-                                  ? "#2e5d43" : "#22303d"
-                    opacity: (model.toolKey === "ftp" && win.ftpBusy) ? 0.6 : 1
+                    border.color: win.toolActive(model.toolKey) ? "#2e5d43" : "#22303d"
+                    opacity: win.toolDim(model.toolKey) ? 0.6 : 1
 
                     // Whole row toggles the function; no separate button text.
                     MouseArea {
@@ -700,6 +921,7 @@ Window {
                     win.view = "main";
                     win.page = 0;
                     fl.contentX = 320;
+                    if (win.mode === "shuffle") win.mode = "";
                 }
             }
         }
@@ -710,7 +932,7 @@ Window {
             anchors.horizontalCenter: parent.horizontalCenter
             width: 180
             horizontalAlignment: Text.AlignHCenter
-            text: "扫码打开 " + (win.mode === "drum" ? "鼓机" : "PicoLoop")
+            text: win.qrTitle()
             color: "#35e07a"
             font.pixelSize: 12
         }
@@ -728,7 +950,7 @@ Window {
             MouseArea {
                 id: maR
                 anchors.fill: parent
-                onClicked: win.post("refresh", win.mode)
+                onClicked: win.refreshQr()
             }
         }
 
