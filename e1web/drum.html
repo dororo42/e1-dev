@@ -237,9 +237,18 @@ function showErr(t){var e=el('err');if(e)e.textContent=t||''}
 
 function req(url,opt){
   if(window.fetch)return fetch(url,opt||{});
+  // Legacy WebView/WebKit path: callers use ok/status/json() from fetch(),
+  // which a bare XMLHttpRequest does not have (poll() and srcPoll() would
+  // otherwise treat every reply as an error).  Normalise the response.
   return new Promise(function(res,rej){
-    var x=new XMLHttpRequest();x.open((opt&&opt.method)||'GET',url);x.onload=function(){res(x)};
-    x.onerror=function(){rej(new Error('xhr'))};x.send((opt&&opt.body)||null);
+    var x=new XMLHttpRequest();x.open((opt&&opt.method)||'GET',url);
+    x.onload=function(){
+      res({ok:x.status>=200&&x.status<300,status:x.status,
+           json:function(){return Promise.resolve(JSON.parse(x.responseText))},
+           text:function(){return Promise.resolve(x.responseText)}});
+    };
+    x.onerror=function(){rej(new Error('xhr'))};
+    x.send((opt&&opt.body)||null);
   });
 }
 
