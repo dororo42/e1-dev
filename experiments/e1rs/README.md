@@ -1,7 +1,18 @@
 # e1rs — 面向 E1 的零依赖 Rust 静态/中继服务器 PoC
 
-状态：**可在 144 上交叉编译，已在 144 本机（native）与 qemu-aarch64 下通过功能自测**。
-真机（E1）运行、BLE 主机链路、与音频引擎并发均**未验证**（设备本轮不在线）。
+状态：**可在 144 上交叉编译**；已在 144（native、qemu-aarch64）与真机 E1（内核 4.4.143）
+上运行，18090 页面、`/t/<token>/` 302、FIFO→WS 均已实测。**自本版起默认局域网免登录**
+（`E1RS_AUTH` 未设置即开放；设为 `1/on/true/yes` 恢复访问码门禁）。
+
+## 局域网免登录（默认）与安全边界
+
+- 默认（`E1RS_AUTH` 未设置或 `0`）：`/`、静态资源、`/ws`、`/api/state`、`/api/cmd`
+  在局域网内**无需任何凭据**即可访问与操作。适合“手机与 E1 同一可信热点/交换机”的台架场景。
+- 恢复门禁：启动前 `E1RS_AUTH=1 sh shufflectl.sh start`（shufflectl 默认传 `0`，会透传该变量）。
+- `/t/<token>/` 在两种模式下都保留：token 已配置时仍返回 `302` + `Set-Cookie`，
+  旧二维码继续可用（免登录模式下它只是“兼容入口”，不构成鉴权）。
+- 风险：同网段任何人都能打开页面、发 `/api/cmd`、订阅 WS。**不要在不可信网络
+  （公共 Wi-Fi、开放热点）上运行；确需暴露时设 `E1RS_AUTH=1` 并轮换 token。**
 
 ## 为什么是 std-only
 
@@ -22,7 +33,7 @@ export CARGO_BUILD_TARGET=aarch64-unknown-linux-gnu
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
 export CARGO_TARGET_DIR=/tmp/e1rust/poc-target
 export RUSTFLAGS="-C link-arg=--sysroot=/tmp/e1rust/xenial -C target-feature=+crt-static"
-cargo build --release          # 源码目录：144:/tmp/e1rust/poc/e1rs
+cargo build --release          # 源码目录：144:/home/doro/E1-dev/experiments/e1rs
 ```
 
 产物（实测）：
@@ -30,6 +41,8 @@ cargo build --release          # 源码目录：144:/tmp/e1rust/poc/e1rs
 ```
 e1rs: ELF 64-bit LSB executable, ARM aarch64, statically linked, stripped
 size 1,124,696 B   （无 .dynamic，qemu-aarch64 直接可跑）
+sha256 1fa712a56009eeb0de1f861ef79512a7cc79c10337d5b97bc65320c1afe5a958
+      （2026-12-04 免登录版；上一版 f0f1b4d5…）
 ```
 
 原生 x86_64 同一份代码：391,536 B；单 WS 客户端时 `VmRSS 2,580 kB`、`Threads 2`
@@ -41,10 +54,11 @@ size 1,124,696 B   （无 .dynamic，qemu-aarch64 直接可跑）
 
 | 项 | 命令要点 | 结果 |
 |---|---|---|
-| 访问码 | 无凭据 GET `/api/ping` | `401` |
-| 访问码 | `?k=<token>` / `X-E1RS-Token` / Cookie | `200` |
-| 二维码入口 | `GET /t/<token>/` | `302` → `/`，`Set-Cookie: e1rs=<token>`；错码 `401` |
-| 首页 | `GET /`（带 cookie） | `200`：有 `<root>/index.html` 时优先，否则回退内嵌页 |
+| 免登录（默认） | 无凭据 GET `/`、`/api/ping` | `200`（`E1RS_AUTH` 未设置） |
+| 门禁（可选） | `E1RS_AUTH=1` 时无凭据 GET `/api/ping` | `401` |
+| 门禁（可选） | `E1RS_AUTH=1` + `?k=<token>` / `X-E1RS-Token` / Cookie | `200` |
+| 二维码入口 | `GET /t/<token>/`（两种模式） | `302` → `/`，`Set-Cookie: e1rs=<token>`；错码走普通路由 |
+| 首页 | `GET /` | `200`：有 `<root>/index.html` 时优先，否则回退内嵌页 |
 | 静态文件 | `GET /assets/sample.wav` (100000 B) | `200` `audio/wav` len=100000 |
 | Range | `Range: bytes=0-9` | `206`，`Content-Range: bytes 0-9/100000`，body 10 B |
 | 后缀 Range | `Range: bytes=-4` | `206` |
@@ -63,7 +77,7 @@ size 1,124,696 B   （无 .dynamic，qemu-aarch64 直接可跑）
 
 | 文件 | 职责 |
 |---|---|
-| `src/main.rs` | 配置（env，token 可由 `E1RS_TOKEN_FILE` 读取）、`/t/<code>/` 302 种 cookie、监听循环、路由、每连接线程（上限 64） |
+| `src/main.rs` | 配置（env：`E1RS_AUTH` 默认 0=免登录，token 可由 `E1RS_TOKEN_FILE` 读取）、`/t/<code>/` 302 种 cookie、监听循环、路由、每连接线程（上限 64） |
 | `src/net.rs` | 原始 socket + `SO_REUSEADDR`（std 的 TcpListener 不设它，control.sh 重启会撞 TIME_WAIT） |
 | `src/http.rs` | 请求解析（16 KiB 头 / 1 MiB body 上限）、路径百分号解码、安全 join、MIME、ETag/Last-Modified/304、单段 Range/206/416、64 KiB 分块发送 |
 | `src/ws.rs` | RFC6455 握手（SHA-1+base64）、服务端文本帧/心跳、专用读线程做断线检测 |
@@ -126,16 +140,16 @@ E1 上没有 ALSA seq、没有 bluealsa，也没有用 BlueZ D-Bus API。实际�
 - 多设备（设计，未实现）：每 MAC 一条 FIFO（如 `/tmp/e1-midi-<mac>.fifo`），e1rs 同时读多路，
   JSON 里加 `src` 字段，前端按来源分轨；当前单 FIFO 只支持一台活动设备。
 
-## 真机待验证清单（本轮均未做）
+## 真机验证（2026-12-04，已做）
 
-1. 静态 aarch64 二进制在 E1（内核 4.4.143）上启动、绑定端口、Cookie/WS 行为。
-2. `SO_REUSEADDR` FFI 在设备上重启不撞 TIME_WAIT。
-3. 与 api.sh(18080) 并存时端口/内存/线程表现（建议 e1rs 用 18090 一类独立端口）。
-4. 与 picoloop 引擎同时读 FIFO 的字节分流是否正确（FIFO 多读者是广播语义）。
-5. 真实 BLE 键盘/打击垫经桥 → FIFO → WS 的端到端延迟与丢包。
-6. `bt-up` 的 ttyS4 与 linuxfb 共用 UART 的实际风险（服务本身不碰串口）。
-7. 音频引擎播放时 WiFi/浏览器并发的 CPU/内存水位（512 MB 设备）。
-8. 无 TLS 的局域网暴露面与 token 长度/轮换策略。
+1. 静态 aarch64 二进制在 E1（内核 4.4.143）启动、绑定 18090、页面/`/t/`/WS 正常。
+2. 与 api.sh(18080) 并存：两个 LISTEN 同时存在，18080 不受影响。
+3. FIFO→e1rs→WS：写入 `90 3C 64`、`80 3C 00`，WS 收到 `status:144` 与 `status:128` 两帧。
+4. `SO_REUSEADDR` 在设备上 stop/start 不撞 TIME_WAIT（换 pid 正常重绑）。
+5. 内存：`VmRSS/VmHWM ≈ 36 kB`、`Threads 2`（该内核统计口径偏小，进程确在服务请求）。
+
+仍未做：真实 BLE 打击垫按键 → 桥 → FIFO 的端到端（需现场按键）；音频引擎运行时的
+CPU/内存水位；不可信网络下的暴露面（见上节，默认请勿暴露）。
 
 ## 前端独立性
 

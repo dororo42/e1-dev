@@ -11,8 +11,10 @@
 #
 # The webroot defaults to /mnt/sdcard/e1-linux/shuffle/webroot and can be
 # replaced wholesale (drop a new index.html) without touching the binary.
-# The access code is the same e1web token, read from a file so it never
-# appears in the process list; the QR URL is http://HOST:PORT/t/<token>/.
+# The page is LAN-open by default (E1RS_AUTH=0); export E1RS_AUTH=1 to
+# restore the access-code gate.  When the gate is on, the code is the same
+# e1web token, read from a file so it never appears in the process list; the
+# QR URL http://HOST:PORT/t/<token>/ keeps working in both modes.
 #
 # Prints key=value lines and never prints credentials:
 #   running=0|1 pid= host= port= root= url= error=CODE
@@ -172,11 +174,14 @@ do_start() {
 
     : >"$LOG" 2>/dev/null || :
     # Bind all interfaces: the launcher talks over loopback and phones over
-    # the LAN, and e1rs itself is the only listener on this port.
+    # the LAN, and e1rs itself is the only listener on this port.  The page
+    # is LAN-open by default (E1RS_AUTH=0); export E1RS_AUTH=1 to restore
+    # the access-code gate without touching this script.
     if command -v setsid >/dev/null 2>&1; then
         setsid sh -c 'echo $$ >"$1"; shift; exec "$@"' sh "$PIDF" \
             env E1RS_BIND="0.0.0.0:$PORT" \
                 E1RS_ROOT="$ROOT" E1RS_TOKEN_FILE="$TOKEN_FILE" \
+                E1RS_AUTH="${E1RS_AUTH:-0}" \
                 E1RS_MIDI_FIFO="${E1RS_MIDI_FIFO:-/tmp/e1-picoloop-midi.fifo}" \
                 E1RS_CMD_FIFO="${E1RS_CMD_FIFO:-/tmp/e1-cmd.fifo}" \
             "$BIN" >>"$LOG" 2>&1 </dev/null &
@@ -184,6 +189,7 @@ do_start() {
         sh -c 'echo $$ >"$1"; shift; exec "$@"' sh "$PIDF" \
             env E1RS_BIND="0.0.0.0:$PORT" \
                 E1RS_ROOT="$ROOT" E1RS_TOKEN_FILE="$TOKEN_FILE" \
+                E1RS_AUTH="${E1RS_AUTH:-0}" \
                 E1RS_MIDI_FIFO="${E1RS_MIDI_FIFO:-/tmp/e1-picoloop-midi.fifo}" \
                 E1RS_CMD_FIFO="${E1RS_CMD_FIFO:-/tmp/e1-cmd.fifo}" \
             "$BIN" >>"$LOG" 2>&1 </dev/null &

@@ -1,5 +1,6 @@
 // e1rs — PoC server for the E1: static files with Range/cache headers,
-// access-code gate, WebSocket channel fed by the picoloop BLE-MIDI fifo.
+// WebSocket channel fed by the picoloop BLE-MIDI fifo.  The LAN page is open
+// by default (E1RS_AUTH=1 restores the access-code gate).
 // std-only on purpose: the cross build must work on a host whose proxy
 // blocks crates.io.
 
@@ -28,6 +29,7 @@ const MAX_CONN: usize = 64;
 struct Config {
     bind: String,
     token: String,
+    auth: bool,
     root: Option<PathBuf>,
     midi_fifo: String,
     cmd_fifo: String,
@@ -38,6 +40,7 @@ fn main() {
     let cfg = Arc::new(Config {
         bind: env::var("E1RS_BIND").unwrap_or_else(|_| "0.0.0.0:18090".into()),
         token: token_from_env(),
+        auth: auth_enabled(),
         root: env::var("E1RS_ROOT").ok().filter(|s| !s.is_empty()).map(PathBuf::from),
         midi_fifo: env::var("E1RS_MIDI_FIFO")
             .unwrap_or_else(|_| "/tmp/e1-picoloop-midi.fifo".into()),
@@ -60,10 +63,11 @@ fn main() {
         }
     };
     log::line(&format!(
-        "listening on {} root={:?} auth={} demo={}",
+        "listening on {} root={:?} auth={} token={} demo={}",
         cfg.bind,
         cfg.root,
-        if cfg.token.is_empty() { "off" } else { "on" },
+        if cfg.auth { "on" } else { "off" },
+        if cfg.token.is_empty() { "unset" } else { "set" },
         cfg.demo
     ));
 
@@ -102,6 +106,20 @@ fn token_from_env() -> String {
             .map(|s| s.lines().next().unwrap_or("").trim().to_string())
             .unwrap_or_default(),
         _ => String::new(),
+    }
+}
+
+/// LAN-open by default: the ShuffleDrummer page is meant to be opened from a
+/// phone on the station network without an access code.  Set E1RS_AUTH=1
+/// (on/true/yes) to restore the token gate; /t/<token>/ keeps working in
+/// either mode so old QR codes still land on the page.
+fn auth_enabled() -> bool {
+    match env::var("E1RS_AUTH") {
+        Ok(v) => matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "on" | "true" | "yes"
+        ),
+        Err(_) => false,
     }
 }
 
@@ -150,7 +168,7 @@ fn handle(
         log::line(&format!("{} {} 302 token-entry", peer, req.path));
         return;
     }
-    if !pre && !auth::authorized(&cfg.token, &req) {
+    if !pre && cfg.auth && !auth::authorized(&cfg.token, &req) {
         log::line(&format!("{} {} 401", peer, req.path));
         let _ = http::write_simple(
             &mut stream,

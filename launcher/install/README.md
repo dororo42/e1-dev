@@ -52,8 +52,11 @@
   `api.sh` 通过 `/api/shuffle`、`/api/shuffle/qr` 转发给 launcher。
 - 网页根目录 `/mnt/sdcard/e1-linux/shuffle/webroot/`，安装时创建；**放入 `index.html` 即替换内置页面**，
   不放则回退到二进制内嵌的占位页。UI 目前仍是 PoC 占位，可整体替换。
-- 访问码复用 `e1web/token`，以文件方式传给 e1rs（`E1RS_TOKEN_FILE`），不出现在进程列表；
-  二维码编码 `http://<LAN-IP>:18090/t/<token>/`，`/t/` 入口 302 到 `/` 并种 cookie。
+- **默认局域网免登录**：e1rs 自 2026-12-04 版起默认不校验访问码（`E1RS_AUTH` 未设置/`0`），
+  LAN 内直接打开 18090 即可；`shufflectl.sh` 默认传 `E1RS_AUTH=0`，启动前 `export E1RS_AUTH=1`
+  可恢复门禁。**安全边界：同网段任何人都能打开页面、发 `/api/cmd`、订阅 WS，仅在可信网络使用。**
+- 访问码（门禁开启时）复用 `e1web/token`，以文件方式传给 e1rs（`E1RS_TOKEN_FILE`），不出现在进程列表；
+  二维码编码 `http://<LAN-IP>:18090/t/<token>/`，两种模式下 `/t/` 入口都 302 到 `/` 并种 cookie。
 - e1rs 二进制**不进 git、不进 payload**（架构相关），需单独推送到设备：
   `adb push target/aarch64-unknown-linux-gnu/release/e1rs /mnt/sdcard/e1-linux/e1web/e1rs`
   并 `chmod 755`（或设 `E1_SHUFFLE_BIN` 指向实际路径）。未推送时按钮报「缺少服务程序」。
