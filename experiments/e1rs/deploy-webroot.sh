@@ -39,17 +39,22 @@ host_count=$(find "$SRC" -type f | wc -l)
 host_bytes=$(du -sb "$SRC" | awk '{print $1}')
 echo "src=$SRC files=$host_count bytes=$host_bytes serial=$SERIAL"
 
-# Space check: need the tree plus 20% headroom.
+# Space check: new tree + 20% + a full copy of the current tree (the single
+# backup) + reserve.  The old backup is pruned later, after the new one exists.
 free_kb=$($A shell "df -Pk $DST 2>/dev/null | awk 'NR==2 {print \$4}'" | tr -d '\r')
-need_kb=$(( (host_bytes / 1024) * 12 / 10 + 2048 ))
+old_kb=$($A shell "du -sk $DST 2>/dev/null | awk '{print \$1}'" | tr -d '\r')
+case "$old_kb" in ''|*[!0-9]*) old_kb=0 ;; esac
+need_kb=$(( (host_bytes / 1024) * 12 / 10 + old_kb + 2048 ))
 case "$free_kb" in ''|*[!0-9]*) echo "DEPLOY_FAIL df_unreadable"; exit 1 ;; esac
 [ "$free_kb" -ge "$need_kb" ] || { echo "DEPLOY_FAIL low_space:${free_kb}KB<$need_kb"; exit 1; }
-echo "free_kb=$free_kb need_kb=$need_kb"
+echo "free_kb=$free_kb need_kb=$need_kb old_kb=$old_kb"
 
 # Back up whatever is there now (the placeholder/previous tree), outside the
 # served root so it never shows up as a file of the site.
 $A shell "if [ -d $DST ] && [ -n \"\$(ls -A $DST 2>/dev/null)\" ]; then mkdir -p $BAK && cp -a $DST/. $BAK/; fi; mkdir -p $DST"
 echo "backup=$BAK"
+# Keep only the newest webroot backup; log every deletion by path.
+$A shell "n=0; for b in \$(ls -1dt ${DST}.bak-* 2>/dev/null); do n=\$((n+1)); if [ \$n -gt 1 ]; then rm -rf \"\$b\" && echo pruned_backup=\$b || echo prune_backup_failed=\$b; fi; done"
 
 # One tar stream is much faster than 637 individual adb pushes.
 tar -czf "$TGZ" -C "$SRC" .

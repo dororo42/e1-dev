@@ -11,11 +11,22 @@ B=/mnt/sdcard/e1-linux/e1web
 L=/userdata/system/launcher
 TS=$(date +%Y%m%d-%H%M%S)
 echo "TS=$TS"
+free_kb=$(df -Pk /userdata 2>/dev/null | awk 'NR==2 {print $4}')
+case "$free_kb" in ''|*[!0-9]*) echo "deploy_fail df_unreadable"; exit 1 ;; esac
+[ "$free_kb" -ge 2048 ] || { echo "deploy_fail low_space:${free_kb}KB<2048"; exit 1; }
 echo "== before"
 md5sum "$B/api.sh" "$L/run.sh" "$L/qml/main.qml" 2>/dev/null || :
 
 for f in "$B/api.sh" "$L/run.sh" "$L/qml/main.qml"; do
     [ -f "$f" ] && cp -f "$f" "$f.bak-$TS" || echo "backup $f failed"
+done
+# One backup generation only: delete older .bak-* and say exactly what went.
+for f in "$B/api.sh" "$L/run.sh" "$L/qml/main.qml"; do
+    n=0
+    for b in $(ls -1dt "$f".bak-* 2>/dev/null); do
+        n=$((n + 1))
+        if [ "$n" -gt 1 ]; then rm -f "$b" && echo "pruned_backup=$b"; fi
+    done
 done
 
 cp -f /tmp/api.sh.new   "$B/api.sh"       && chmod 755 "$B/api.sh"       || echo "install api failed"

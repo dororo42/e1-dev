@@ -22,6 +22,11 @@ if [ -e "$WRAPPER" ]; then
     backup="$WRAPPER.backup.$stamp"
     cp -p "$WRAPPER" "$backup"
     printf '%s\n' "$backup" > "$MARKER"
+    n=0
+    for b in $(ls -1dt "$WRAPPER".backup.* 2>/dev/null); do
+        n=$((n + 1))
+        if [ "$n" -gt 1 ]; then rm -f "$b" && echo "pruned_backup=$b"; fi
+    done
 else
     : > "$MARKER"
 fi

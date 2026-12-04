@@ -113,8 +113,21 @@ for d in /userdata/system/launcher /userdata/system/launcher/qml \
 done
 free_kb=$(df -Pk "$ROOT/userdata" | awk 'NR==2 {print $4}')
 case "$free_kb" in ''|*[!0-9]*) fail "df_unreadable" ;; esac
-[ "$free_kb" -ge "$MIN_KB" ] || fail "low_space:${free_kb}KB<$MIN_KB"
-say "free_userdata_kb=$free_kb"
+# Payload + the backup copy of the files being replaced + the reserve.  A
+# bare reserve check can still run out of space halfway through the copy.
+payload_kb=$(du -sk "$STAGE" 2>/dev/null | awk '{print $1}')
+case "$payload_kb" in ''|*[!0-9]*) payload_kb=0 ;; esac
+backup_kb=0
+while IFS='|' read -r _f dest _mode; do
+    case "$dest" in ''|'#'*) continue ;; esac
+    [ -e "$ROOT$dest" ] || continue
+    k=$(du -sk "$ROOT$dest" 2>/dev/null | awk '{print $1}')
+    case "$k" in ''|*[!0-9]*) k=0 ;; esac
+    backup_kb=$((backup_kb + k))
+done <"$FILES_TSV"
+need_kb=$((payload_kb + backup_kb + MIN_KB))
+[ "$free_kb" -ge "$need_kb" ] ||     fail "low_space:${free_kb}KB<${need_kb}KB(payload=${payload_kb}+backup=${backup_kb}+reserve=${MIN_KB})"
+say "free_userdata_kb=$free_kb need_kb=$need_kb payload_kb=$payload_kb backup_kb=$backup_kb"
 
 # ---- payload manifest -----------------------------------------------------
 [ -f "$FILES_TSV" ] || fail files_tsv_missing
@@ -149,6 +162,23 @@ while IFS='|' read -r f dest mode; do
 done <"$FILES_TSV"
 say "backup=$BACKUP"
 
+# Only the latest complete backup is kept.  Pruning happens after the new
+# backup is complete, so a failed install still has this one to roll back to.
+prune_backups() {
+    bdir=$ROOT/userdata/e1-install-backup
+    [ -d "$bdir" ] || return 0
+    n=0
+    for d in $(ls -1dt "$bdir"/* 2>/dev/null); do
+        [ -d "$d" ] || continue
+        n=$((n + 1))
+        if [ "$n" -gt 1 ]; then
+            rm -rf "$d" || say "prune_backup_failed=$d"
+            say "pruned_backup=$d"
+        fi
+    done
+}
+prune_backups
+
 # ---- install --------------------------------------------------------------
 while IFS='|' read -r f dest mode; do
     case "$dest" in ''|'#'*) continue ;; esac
@@ -161,7 +191,7 @@ if [ "${E1_TEST_FAIL_AFTER_INSTALL:-0}" = 1 ]; then
     fail test_injected_after_install
 fi
 sync 2>/dev/null || :
-say "installed=$n"
+say "installed=$want"
 
 # ---- post-install verification -------------------------------------------
 while IFS='|' read -r f dest mode; do
@@ -183,6 +213,8 @@ check_key() {
 check_key /userdata/system/launcher/run.sh ensure_bt
 check_key /userdata/system/launcher/qml/main.qml ftpGetting
 check_key /userdata/system/launcher/qml/main.qml ShuffleDrummer
+check_key /userdata/system/launcher/qml/pages/HomePage.qml ShuffleDrummer
+check_key /userdata/system/launcher/qml/components/QrOverlay.qml onBitsChanged
 check_key /mnt/sdcard/e1-linux/e1web/api.sh bt-up.sh
 check_key /mnt/sdcard/e1-linux/e1web/api.sh shufflectl.sh
 check_key /mnt/sdcard/e1-linux/e1web/shufflectl.sh E1RS_TOKEN_FILE
@@ -220,4 +252,4 @@ else
 fi
 
 OK=1
-say "INSTALL_OK files=$n backup=$BACKUP"
+say "INSTALL_OK files=$want backup=$BACKUP"
