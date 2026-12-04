@@ -128,7 +128,7 @@ busybox mktemp -d /userdata/system/.e1-install.XXXXXX
 6. **系统资源校验**（16 行）：`sha256sum -c system-resources.sha256`；并检查 `/etc/sogou/front-config` 存在。
 7. **必备文件清单**（17–19 行）。
 8. **root + 忙碌门**（20–38 行）：AI 整理、GB 游戏、转写 job.lock、蓝牙麦克风、无线管理、删除恢复、多个 SogouE1、录音/回放占用 sdcard/欢迎音、定时录音 armed/claimed/saving，任一命中就拒绝。
-9. **安装前检查**（39 行）：`install-precheck.sh`；检查 root/架构/原厂入口、`/dev/fb0`、`/dev/input/event0/3`、sqlite3/busybox/netstat、数据库完整性和 schema、`ld --list` 依赖。
+9. **安装前检查**（39 行）：`install-precheck.sh`；检查 root/架构/原厂入口、`/dev/fb0`、`/dev/input/event0/3`、sqlite3/busybox/netstat、数据库完整性和 schema、`ld-linux-aarch64.so.1 --list` 依赖。
 10. **解包 GB 运行时**（40–45 行），保留旧 `gb/options.conf`，拒绝未同步的游戏设置。
 11. **保留用户数据**（46–58 行）：`profile`、热点/访问配置、`organizer-task.json`、`schedules`、`transcription`、`transcript-web`、`organizer-config`。
 12. **token/版本/占位**（61–69 行）：沿用旧 token，或生成 32 字节 hex；写 `ControlConfig.qml`；写 `version` = `2.5 / release-native126-20261204-250`；先 `touch disabled`，让 wrapper 在新 payload 未就绪时仍回原厂。
