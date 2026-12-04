@@ -174,6 +174,8 @@ pub fn mime_for(path: &str) -> &'static str {
         "ogg" | "oga" => "audio/ogg",
         "woff2" => "font/woff2",
         "wasm" => "application/wasm",
+        "webmanifest" => "application/manifest+json",
+        "webp" => "image/webp",
         _ => "application/octet-stream",
     }
 }

@@ -135,19 +135,13 @@ fn handle(
     midi: Arc<Midi>,
     start: SystemTime,
 ) {
+    // A preconnect or health probe may open the socket and send nothing;
+    // read_request then hits EOF/timeout.  Close silently: answering such
+    // idle sockets with 400 let a browser reuse a stale error as its
+    // navigation response (Chromium does this with preconnected sockets).
     let req = match http::read_request(&mut stream) {
         Ok(Some(r)) => r,
-        _ => {
-            let _ = http::write_simple(
-                &mut stream,
-                400,
-                "Bad Request",
-                "text/plain; charset=utf-8",
-                b"bad request\n",
-                &[],
-            );
-            return;
-        }
+        _ => return,
     };
 
     let (path, pre) = auth::strip_prefix(&cfg.token, &req.path);
@@ -293,6 +287,54 @@ fn route(
                 }
             }
         }
+        // Offline mirror parity: the original /tmp/review-sd server.py answers
+        // these six endpoints with canned JSON for both GET and POST, and
+        // /health.php with an empty 200.  Everything else stays static.
+        "/save.php" | "/save_beat.php" | "/auth.php" | "/stats.php" | "/share.php"
+        | "/_asset-check.php" => {
+            if req.method != "GET" && req.method != "POST" {
+                let _ = http::write_simple(
+                    stream,
+                    405,
+                    "Method Not Allowed",
+                    "text/plain; charset=utf-8",
+                    b"GET or POST only\n",
+                    &[("Allow", "GET, POST")],
+                );
+                return 405;
+            }
+            let body: &[u8] = match path {
+                "/save_beat.php" => b"{\"ok\": false, \"error\": \"offline\"}",
+                "/auth.php" => b"{\"ok\": false, \"logged\": false}",
+                "/share.php" => b"{\"ok\": false}",
+                _ => b"{}",
+            };
+            let _ = http::write_simple(
+                stream,
+                200,
+                "OK",
+                "application/json",
+                body,
+                &[("Cache-Control", "no-store")],
+            );
+            200
+        }
+        "/health.php" => {
+            if req.method == "GET" {
+                let _ = http::write_simple(stream, 200, "OK", "text/plain; charset=utf-8", b"", &[]);
+                200
+            } else {
+                let _ = http::write_simple(
+                    stream,
+                    404,
+                    "Not Found",
+                    "text/plain; charset=utf-8",
+                    b"not found\n",
+                    &[],
+                );
+                404
+            }
+        }
         "/" | "/index.html" => {
             // The deployed webroot may carry a real UI; the embedded page is
             // only the fallback, so replacing webroot/index.html needs no
@@ -341,16 +383,44 @@ fn route(
             200
         }
         "/favicon.ico" => {
+            // The mirror ships its own icon; keep the empty 204 only when the
+            // webroot has none (the embedded fallback page has no asset).
+            if let Some(root) = &cfg.root {
+                let ico = root.join("favicon.ico");
+                if ico.is_file() {
+                    return match http::serve_file(stream, req, &ico) {
+                        Ok(()) => 200,
+                        Err(_) => 500,
+                    };
+                }
+            }
             let _ = http::write_head_only(stream, 204, "No Content", &[]);
             204
         }
         _ => match &cfg.root {
             Some(root) => match http::safe_join(root, path) {
-                Some(p) if p.is_file() => match http::serve_file(stream, req, &p) {
-                    Ok(()) => 200,
-                    Err(_) => 500,
-                },
-                _ => {
+                Some(p) => {
+                    // SimpleHTTPRequestHandler answered /dir/ with dir/index.html;
+                    // keep that behaviour for the mirror's /guides/ link.
+                    let p = if p.is_dir() { p.join("index.html") } else { p };
+                    if p.is_file() {
+                        match http::serve_file(stream, req, &p) {
+                            Ok(()) => 200,
+                            Err(_) => 500,
+                        }
+                    } else {
+                        let _ = http::write_simple(
+                            stream,
+                            404,
+                            "Not Found",
+                            "text/plain; charset=utf-8",
+                            b"not found\n",
+                            &[],
+                        );
+                        404
+                    }
+                }
+                None => {
                     let _ = http::write_simple(
                         stream,
                         404,

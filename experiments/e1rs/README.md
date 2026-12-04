@@ -1,8 +1,12 @@
 # e1rs — 面向 E1 的零依赖 Rust 静态/中继服务器 PoC
 
 状态：**可在 144 上交叉编译**；已在 144（native、qemu-aarch64）与真机 E1（内核 4.4.143）
-上运行，18090 页面、`/t/<token>/` 302、FIFO→WS 均已实测。**自本版起默认局域网免登录**
+上运行，18090 页面、`/t/<token>/` 302、FIFO→WS 均已实测。**自上一版起默认局域网免登录**
 （`E1RS_AUTH` 未设置即开放；设为 `1/on/true/yes` 恢复访问码门禁）。
+
+2026-12-04 第二轮改动：新增 shuffledrummer-offline 整树静态托管（PHP 桩、目录
+index、favicon）、`e1-midi-shim.js`，并把“空闲预连接”改为静默关闭（原先回 400 会让
+Chromium 把陈旧的 400 当成导航响应）。
 
 ## 局域网免登录（默认）与安全边界
 
@@ -41,8 +45,8 @@ cargo build --release          # 源码目录：144:/home/doro/E1-dev/experiment
 ```
 e1rs: ELF 64-bit LSB executable, ARM aarch64, statically linked, stripped
 size 1,124,696 B   （无 .dynamic，qemu-aarch64 直接可跑）
-sha256 1fa712a56009eeb0de1f861ef79512a7cc79c10337d5b97bc65320c1afe5a958
-      （2026-12-04 免登录版；上一版 f0f1b4d5…）
+sha256 9baec138c6d4906292a7e08eaca52fc9ce6b55798e1c7c5e18fffddf15a7444f
+      （2026-12-04 静态镜像托管版；上一版 05519cb5…，再上 f0f1b4d5…）
 ```
 
 原生 x86_64 同一份代码：391,536 B；单 WS 客户端时 `VmRSS 2,580 kB`、`Threads 2`
@@ -72,6 +76,37 @@ sha256 1fa712a56009eeb0de1f861ef79512a7cc79c10337d5b97bc65320c1afe5a958
 | 真实 FIFO | 写入 `90 3C 64 3E 50 80 3C 00`（含 running status） | 依次解析出 noteOn 60、noteOn 62(vel 80)、noteOff 60，seq 1/2/3 |
 | 命令口 | `POST /api/cmd` 写入 `play 1` + `bpm 140` | `200 ok`，命令 FIFO 读端收到两行 |
 | 引擎未跑 | cmd FIFO 无读端 | `503 engine_not_running`（O_NONBLOCK 打开失败，不阻塞） |
+| PHP 桩 | 6 个端点 GET/POST | 全部 `200`，JSON 与 server.py 一致；`/health.php` GET 200 空体 |
+| 镜像首页 | `/`、`/src/main.js`、`/styles/controls.css` | `200`；index 182,559 B（注入 shim 后） |
+| 镜像 wav | `Range: bytes=0-99` | `200`/`206`，35,900 B，md5 与设备一致 |
+| Chromium | 127.0.0.1 模式 + CDP | 整页渲染、无 JS 异常、MIDI shim 收到 3 帧 |
+
+## shuffledrummer-offline 静态托管（2026-12-04）
+
+`deploy-webroot.sh` 把 `/tmp/review-sd/shuffledrummer-offline` 整树推到
+`/mnt/sdcard/e1-linux/shuffle/webroot`（637 文件 / 132 MB），并在 `index.html` 的
+`</head>` 前注入一次 `<script src="/e1-midi-shim.js"></script>`；shim 随之上传。
+
+- 路由桩：`/save.php`、`/stats.php`、`/_asset-check.php` 返回 `{}`；
+  `/save_beat.php` → `{"ok": false, "error": "offline"}`；`/auth.php` →
+  `{"ok": false, "logged": false}`；`/share.php` → `{"ok": false}`；
+  `/health.php` GET 200 空体（非 GET 404）；`/guides/` 走目录 → `index.html`。
+- **域名锁（未改动）**：原页 `src/main.js` 开头只允许 `shuffledrummer.com`、
+  `www.shuffledrummer.com`、`localhost`、`127.0.0.1`，其他主机名立即替换页面为
+  “This is an unauthorized copy…”。所以手机访问 `http://<E1-IP>:18090/` 会看到该提示；
+  这是原作者的授权控制，**本仓库不绕过**。仅在作者允许的 `127.0.0.1` 模式
+  （144 上 `adb forward tcp:18091 tcp:18090`，Chromium 打开 `http://127.0.0.1:18091/`）
+  验证了整页渲染、资源与 MIDI。要在手机上使用，请先取得原作者对离线部署的授权。
+- **MIDI shim**：`web/e1-midi-shim.js` 用 WS(`/ws`) 适配
+  `navigator.requestMIDIAccess()`，合成一个 `E1 BLE MIDI` input。实测向
+  `/tmp/e1-picoloop-midi.fifo` 写入 `90 3C 64 3E 50 80 3C 00` 后，页面侧收到
+  `[144,60,100] [144,62,80] [128,60,0]` 三帧，控制台无 JS 异常。
+- 空闲连接：客户端只建连不发请求（Chromium 预连接）时，服务端直接关闭；此前回 400
+  会让浏览器把这条陈旧的 400 当成导航响应，页面显示 “bad request”。
+- 离线镜像自带缺口：`assets/perso/lvl6..8.png`、`assets/tooltips/bubble-01-click-play.png`、
+  `/cdn-cgi/rum` 为 404；`http://localhost:8124/` 探活被拒，均不影响主界面。
+- 回滚：设备上保留了 `webroot.bak-20261204-183008`（占位页）与
+  `e1rs.bak-20261204-184102`（上一版二进制）。
 
 ## 模块
 
