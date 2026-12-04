@@ -29,6 +29,12 @@ printf '.pragma library\nvar TOK = "%s";\nvar IDLE = %s;\nvar TOOLS_TITLE = "%s"
     "$TOK" "$IDLE" "$TOOLS" > "$RT/token.js"
 chmod 600 "$RT/token.js"
 cp -f "$BASE/qml/main.qml" "$RT/main.qml"
+# Split pages/components are loaded by relative imports from main.qml.  Clear
+# the old copies so a renamed/removed component never lingers in /tmp.
+rm -rf "$RT/pages" "$RT/components"
+mkdir -p "$RT/pages" "$RT/components"
+cp -R "$BASE/qml/pages/." "$RT/pages/" 2>/dev/null || :
+cp -R "$BASE/qml/components/." "$RT/components/" 2>/dev/null || :
 
 # The launcher buttons POST to the local API.  After a cold boot nothing else
 # starts it, so bring it up here (idempotent, LAN-only).  Backgrounded so the

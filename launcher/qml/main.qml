@@ -1,6 +1,8 @@
 import QtQuick 2.9
 import QtQuick.Window 2.2
 import "token.js" as T
+import "pages"
+import "components"
 
 // E1 320x320 launcher.
 //   page 1 - 启动器: [Drummer] / [ShuffleDrummer] / [E1 原生系统] (three full rows) / hint + status
@@ -321,7 +323,6 @@ Window {
             if (!(n > 0 && n < 200)) { setStatus("二维码尺寸异常", "err"); return; }
             win.qrSize = n;
             win.qrBits = a.slice(3).join("");
-            qrCanvas.requestPaint();
         };
         var u = (m === "shuffle")
             ? ("http://127.0.0.1:18080/api/shuffle/qr?token=" + T.TOK + "&t=" + Date.now())
@@ -642,232 +643,38 @@ Window {
             easing.type: Easing.OutCubic
         }
 
-        // ---------- page 1: 启动器 (content x=320) ----------
-        Item {
-            x: 320; y: 0; width: 320; height: 320
-
-            // Taps on empty space still count as activity.
-            MouseArea {
-                anchors.fill: parent
-                z: -1
-                onClicked: win.resetIdle()
-            }
-
-            Text {
-                id: title
-                anchors.top: parent.top
-                anchors.topMargin: 12
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: "启动器"
-                color: "#e6f0f6"
-                font.pixelSize: 20
-                font.bold: true
-            }
-
-            // Three full-width rows: Drummer / ShuffleDrummer / E1 原生系统.
-            Column {
-                id: homeRows
-                anchors.top: title.bottom
-                anchors.topMargin: 10
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: 296
-                spacing: 8
-
-                Rectangle {
-                    width: 296; height: 56; radius: 8
-                    color: maD.pressed ? "#1d2a36" : "#12181f"
-                    border.width: 2
-                    border.color: "#35e07a"
-                    Text {
-                        anchors.centerIn: parent
-                        text: "Drummer"
-                        color: "#35e07a"
-                        font.pixelSize: 22
-                        font.bold: true
-                    }
-                    MouseArea {
-                        id: maD
-                        anchors.fill: parent
-                        onClicked: { win.resetIdle(); win.post("start", "drum") }
-                    }
-                }
-
-                Rectangle {
-                    width: 296; height: 56; radius: 8
-                    color: maSh.pressed ? "#1d2a36" : "#12181f"
-                    border.width: 2
-                    border.color: "#fbbf24"
-                    Column {
-                        anchors.centerIn: parent
-                        spacing: 2
-                        Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            text: "ShuffleDrummer"
-                            color: "#fbbf24"
-                            font.pixelSize: 19
-                            font.bold: true
-                        }
-                        Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            text: win.shuffleLabel()
-                            color: win.shuffleColor()
-                            font.pixelSize: 9
-                        }
-                    }
-                    MouseArea {
-                        id: maSh
-                        anchors.fill: parent
-                        onClicked: { win.resetIdle(); win.shuffleToggle() }
-                    }
-                }
-
-                Rectangle {
-                    id: bNative
-                    width: 296; height: 56; radius: 8
-                    color: maN.pressed ? "#1d2a36" : "#0d1319"
-                    border.width: 1; border.color: "#2a3b4c"
-                    Text {
-                        anchors.centerIn: parent
-                        text: "E1 原生系统"
-                        color: "#c9d6e2"
-                        font.pixelSize: 17
-                    }
-                    MouseArea {
-                        id: maN
-                        anchors.fill: parent
-                        onClicked: Qt.exit(42)   // native for the rest of this boot
-                    }
-                }
-            }
-
-            Column {
-                anchors.top: homeRows.bottom
-                anchors.topMargin: 10
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: 296
-                spacing: 6
-
-                Text {
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
-                    text: win.status
-                    color: win.statusKind === "ok" ? "#35e07a"
-                         : win.statusKind === "err" ? "#ff8888"
-                         : win.statusKind === "busy" ? "#fbbf24"
-                         : "#8fa3b5"
-                    font.pixelSize: 13
-                    font.bold: win.statusKind === "ok"
-                }
-                Text {
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.Wrap
-                    text: "启动约需 3–5 秒 · 切换引擎会先停止当前引擎"
-                    color: "#5c7484"
-                    font.pixelSize: 10
-                }
-
-                Text {
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
-                    visible: win.idleOn
-                    text: win.idleText()
-                    color: "#46606f"
-                    font.pixelSize: 9
-                }
-            }
+        HomePage {
+            x: 320; y: 0
+            statusText: win.status
+            statusKind: win.statusKind
+            idleOn: win.idleOn
+            idleText: win.idleText()
+            shuffleText: win.shuffleLabel()
+            shuffleColor: win.shuffleColor()
+            onDrumClicked: { win.resetIdle(); win.post("start", "drum") }
+            onShuffleClicked: { win.resetIdle(); win.shuffleToggle() }
+            onNativeClicked: Qt.exit(42)
+            onActivity: win.resetIdle()
         }
 
-        // ---------- page 2: launch tools (content x=0) ----------
-        // Title is configurable (run.sh -> T.TOOLS_TITLE).  Every function is
-        // one row from toolModel; adding a row never reflows the layout.
-        Item {
-            x: 0; y: 0; width: 320; height: 320
-
-            Text {
-                anchors.top: parent.top
-                anchors.topMargin: 8
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: win.toolsTitle
-                color: "#00e5ff"
-                font.pixelSize: 20
-                font.bold: true
-            }
-
-            Text {
-                anchors.top: parent.top
-                anchors.topMargin: 36
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: "点一项即可启用 / 打开"
-                color: "#5c7484"
-                font.pixelSize: 9
-            }
-
-            ListView {
-                x: 12; y: 52
-                width: 296; height: 222
-                clip: true
-                spacing: 8
-                model: toolModel
-                delegate: Rectangle {
-                    id: toolRow
-                    width: 296; height: 58; radius: 8
-                    color: rowMa.pressed ? "#1d2a36" : "#12181f"
-                    border.width: 1
-                    border.color: win.toolActive(model.toolKey) ? "#2e5d43" : "#22303d"
-                    opacity: win.toolDim(model.toolKey) ? 0.6 : 1
-
-                    // Whole row toggles the function; no separate button text.
-                    MouseArea {
-                        id: rowMa
-                        anchors.fill: parent
-                        onClicked: win.toolDo(model.toolKey)
-                    }
-
-                    Text {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 16
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: model.toolName
-                        color: "#e6f0f6"
-                        font.pixelSize: 22
-                        font.bold: true
-                    }
-                    Text {
-                        anchors.right: parent.right
-                        anchors.rightMargin: 16
-                        anchors.verticalCenter: parent.verticalCenter
-                        horizontalAlignment: Text.AlignRight
-                        text: win.toolStatus(model.toolKey)
-                        color: win.toolStatusColor(model.toolKey)
-                        font.pixelSize: 20
-                        font.bold: true
-                    }
-                }
-            }
-
-            Text {
-                anchors.top: parent.top
-                anchors.topMargin: 280
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: 296
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
-                visible: win.ftpErr !== ""
-                text: win.ftpErr
-                color: "#ff8888"
-                font.pixelSize: 10
-            }
-
-            Text {
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: 10
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: "左滑返回主页"
-                color: "#5c7484"
-                font.pixelSize: 10
-            }
+        ToolsPage {
+            x: 0; y: 0
+            toolsModel: toolModel
+            titleText: win.toolsTitle
+            statusFor: function(k) { return win.toolStatus(k) }
+            colorFor: function(k) { return win.toolStatusColor(k) }
+            activeFor: function(k) { return win.toolActive(k) }
+            dimFor: function(k) { return win.toolDim(k) }
+            errorText: win.ftpErr
+            onToolActivated: win.toolDo(key)
+            onActivity: win.resetIdle()
         }
+    }
+
+    SwipePreview {
+        z: 6
+        moving: fl.moving
+        offset: fl.contentX
     }
 
     // ---------- page dots ----------
@@ -885,96 +692,20 @@ Window {
         }
     }
 
-    // ---------- QR view ----------
-    Item {
+    // ---------- QR view (loaded as its own component) ----------
+    QrOverlay {
         z: 10
-        anchors.fill: parent
         visible: win.view === "qr"
-
-        Rectangle {
-            anchors.fill: parent
-            color: "#0a0e12"
+        titleText: win.qrTitle()
+        bits: win.qrBits
+        gridSize: win.qrSize
+        onBackClicked: {
+            win.view = "main";
+            win.page = 0;
+            fl.contentX = 320;
+            if (win.mode === "shuffle") win.mode = "";
         }
-
-        Rectangle {
-            x: 8; y: 2; width: 62; height: 26; radius: 4
-            color: maB.pressed ? "#1d2a36" : "#0d1319"
-            border.width: 1; border.color: "#2a3b4c"
-            Text {
-                anchors.centerIn: parent
-                text: "返回"
-                color: "#e6f0f6"
-                font.pixelSize: 12
-            }
-            MouseArea {
-                id: maB
-                anchors.fill: parent
-                onClicked: {
-                    win.view = "main";
-                    win.page = 0;
-                    fl.contentX = 320;
-                    if (win.mode === "shuffle") win.mode = "";
-                }
-            }
-        }
-
-        Text {
-            anchors.top: parent.top
-            anchors.topMargin: 7
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: 180
-            horizontalAlignment: Text.AlignHCenter
-            text: win.qrTitle()
-            color: "#35e07a"
-            font.pixelSize: 12
-        }
-
-        Rectangle {
-            x: 320 - 8 - 62; y: 2; width: 62; height: 26; radius: 4
-            color: maR.pressed ? "#1d2a36" : "#0d1319"
-            border.width: 1; border.color: "#2a3b4c"
-            Text {
-                anchors.centerIn: parent
-                text: "刷新"
-                color: "#e6f0f6"
-                font.pixelSize: 12
-            }
-            MouseArea {
-                id: maR
-                anchors.fill: parent
-                onClicked: win.refreshQr()
-            }
-        }
-
-        // QR plate: exactly the PBM bitmap (code + its quiet zone).  The
-        // server now renders a 1-module quiet zone, so 288 px leaves ~9 px
-        // modules on a 320 screen - visibly larger than the old 4-module
-        // border at 256 px, and the white margin is minimal.
-        Canvas {
-            id: qrCanvas
-            width: 288; height: 288
-            anchors.top: parent.top
-            anchors.topMargin: 30
-            anchors.horizontalCenter: parent.horizontalCenter
-            onPaint: {
-                var g = getContext("2d");
-                g.fillStyle = "#0a0e12";
-                g.fillRect(0, 0, width, height);
-                if (win.qrSize <= 0) return;
-                var n = win.qrSize;
-                var cell = Math.floor(Math.min(width, height) / n);
-                if (cell < 1) return;
-                var off = Math.floor((width - cell * n) / 2);
-                // Plate == the PBM itself (code + its 1-module quiet zone);
-                // pure white gives the scanner the cleanest edge.
-                g.fillStyle = "#ffffff";
-                g.fillRect(off, off, cell * n, cell * n);
-                g.fillStyle = "#000000";
-                for (var i = 0; i < n * n; i++) {
-                    if (win.qrBits.charAt(i) === "1")
-                        g.fillRect(off + (i % n) * cell, off + Math.floor(i / n) * cell, cell, cell);
-                }
-            }
-        }
+        onRefreshClicked: win.refreshQr()
+        onActivity: win.resetIdle()
     }
 }
