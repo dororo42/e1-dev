@@ -3,7 +3,7 @@ import QtQuick.Window 2.2
 import "token.js" as T
 
 // E1 320x320 launcher.
-//   page 1 - 启动器: [Drummer][ShuffleDrummer] / [E1 原生系统] / hint + status
+//   page 1 - 启动器: [Drummer] / [ShuffleDrummer] / [E1 原生系统] (three full rows) / hint + status
 //   page 2 - 工具:   FTP + PicoLoop start/stop (same row layout)
 //   qr     - full-width QR for the current LAN URL (drum / synth / shuffle)
 // Swipe right on 启动器 to enter 工具; swipe left on 工具 to return.  The page
@@ -664,15 +664,17 @@ Window {
                 font.bold: true
             }
 
-            Row {
-                id: row1
+            // Three full-width rows: Drummer / ShuffleDrummer / E1 原生系统.
+            Column {
+                id: homeRows
                 anchors.top: title.bottom
-                anchors.topMargin: 14
+                anchors.topMargin: 10
                 anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 12
+                width: 296
+                spacing: 8
 
                 Rectangle {
-                    width: 142; height: 92; radius: 8
+                    width: 296; height: 56; radius: 8
                     color: maD.pressed ? "#1d2a36" : "#12181f"
                     border.width: 2
                     border.color: "#35e07a"
@@ -691,7 +693,7 @@ Window {
                 }
 
                 Rectangle {
-                    width: 142; height: 92; radius: 8
+                    width: 296; height: 56; radius: 8
                     color: maSh.pressed ? "#1d2a36" : "#12181f"
                     border.width: 2
                     border.color: "#fbbf24"
@@ -700,16 +702,9 @@ Window {
                         spacing: 2
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
-                            text: "Shuffle"
+                            text: "ShuffleDrummer"
                             color: "#fbbf24"
-                            font.pixelSize: 17
-                            font.bold: true
-                        }
-                        Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            text: "Drummer"
-                            color: "#fbbf24"
-                            font.pixelSize: 17
+                            font.pixelSize: 19
                             font.bold: true
                         }
                         Text {
@@ -725,32 +720,29 @@ Window {
                         onClicked: { win.resetIdle(); win.shuffleToggle() }
                     }
                 }
-            }
 
-            Rectangle {
-                id: bNative
-                anchors.top: row1.bottom
-                anchors.topMargin: 14
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: 296; height: 62; radius: 8
-                color: maN.pressed ? "#1d2a36" : "#0d1319"
-                border.width: 1; border.color: "#2a3b4c"
-                Text {
-                    anchors.centerIn: parent
-                    text: "E1 原生系统"
-                    color: "#c9d6e2"
-                    font.pixelSize: 17
-                }
-                MouseArea {
-                    id: maN
-                    anchors.fill: parent
-                    onClicked: Qt.exit(42)   // native for the rest of this boot
+                Rectangle {
+                    id: bNative
+                    width: 296; height: 56; radius: 8
+                    color: maN.pressed ? "#1d2a36" : "#0d1319"
+                    border.width: 1; border.color: "#2a3b4c"
+                    Text {
+                        anchors.centerIn: parent
+                        text: "E1 原生系统"
+                        color: "#c9d6e2"
+                        font.pixelSize: 17
+                    }
+                    MouseArea {
+                        id: maN
+                        anchors.fill: parent
+                        onClicked: Qt.exit(42)   // native for the rest of this boot
+                    }
                 }
             }
 
             Column {
-                anchors.top: bNative.bottom
-                anchors.topMargin: 16
+                anchors.top: homeRows.bottom
+                anchors.topMargin: 10
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: 296
                 spacing: 6
