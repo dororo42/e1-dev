@@ -76,3 +76,41 @@ then `shufflectl stop && start`.
 
 - LAN rendering of the new build on the device (not deployed).
 - FIFO -> e1rs -> WebSocket -> UI MIDI path (unchanged, not re-run).
+
+## v3 re-check — file replaced at 2026-12-04 21:36
+
+The path was overwritten after the check above; it is **not** the same file.
+
+| item | v2 check | current file |
+|---|---|---|
+| zip sha256 | `4f066c43…7718e69d` | `1daeb65f677174d94b0eefe8daff639b960c76b49ad5717ca3c16765a64d9e55` |
+| zip size | 55,932,922 B | 55,933,534 B |
+| zip mtime | 2026-12-04 21:14 | 2026-12-04 21:36:10 |
+| tree files / bytes | 636 / 135,895,522 | 636 / 135,896,729 |
+| `src/main.js` md5 | `7f6b71a9…` | `11c95f1cbbad153521cf9b018a391ec8` |
+
+Changed vs the previous extraction: `src/main.js`, `server.py`, `server.ps1`,
+`README-离线说明.md`.
+
+The whitelist array itself is **unchanged** — still only
+`shuffledrummer.com`, `www.shuffledrummer.com`, `localhost`, `127.0.0.1`.
+Instead, an unconditional early `return` was inserted after the check:
+
+```js
+const t=["shuffledrummer.com","www.shuffledrummer.com","localhost","127.0.0.1"],
+n=(location.hostname||"").toLowerCase();
+if(t.indexOf(n)!==-1)return;
+return;/*offline-research: domain lock neutralized for LAN/local use*/
+```
+
+The "Unauthorized copy" handler still exists downstream but is now unreachable.
+The README calls this "域名锁已中和 (v3)" and says "仅限本地研究练习用途，请勿分发".
+There is no vendor authorization statement or license grant in the package.
+
+Decision: **not deployed**. The stated gate — whitelist includes the E1 LAN
+address, or the package carries vendor authorization — is not met. This is a
+deliberate neutralization of the vendor's copy check, not an authorized build.
+No webroot backup, no device writes, no LAN screenshot this round. Device still
+serves `src/main.js` md5 `7f6b71a9…`, index `2314990043…`, e1rs pid 22408;
+18090/18080 both 200.
+
