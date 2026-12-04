@@ -302,7 +302,7 @@ stack.push("file:///userdata/system/e1wireless/" + modelData.file, StackView.Imm
 - 标题：`pixelSize: 20`，`color: "#e8e9e9"`，顶部 y≈12，下面 1 px 分隔线 `#292a33`。
 - 列表行：`MediaHubPage` 用 296×59 圆角 7 的卡片，标题 22 px、说明 15 px；`UtilitiesPage` 用 320×86 整行，标题 22 px、说明 15 px，右侧 `›`。
 - 底部操作：`WebManagementPage` 两个 156×56 按钮（网址与账号 / 结束管理），边框色 `#454750`、`#584235`。
-- 二维码：内联 200×200（`ConnectionQrCode`，x=60,y=52），用原厂 qrc 里的 `qrcode.js` 在 Canvas 上画。
+- 二维码：组件默认 148×148，管理页按 200×200 使用（`ConnectionQrCode`，x=60,y=52），用原厂 qrc 里的 `qrcode.js` 在 Canvas 上画。
 - 次级文字：`#b0bbc6`；强调橙：`#ff874e`；按下态：`#292a33` / `#343644`。
 - 基数就是原厂 320×320，页面自身写死 `width:320; height:320`。
 
@@ -510,8 +510,7 @@ stack.push("file:///userdata/system/e1wireless/" + modelData.file, StackView.Imm
 7. **开机动画素材与一次播放逻辑**
    `boot-original.png`/`boot-doge.jpeg` 是它的品牌素材；`BootConfig.qml` + `boot_id` 只播一次的做法可以借鉴，但我们的 `QT_LINUXFB_DRM_LOGO` 已经能显示开机图，没必要为动画增加启动延迟。**素材不搬，逻辑可选。**
 
-8. **3 分钟热点空闲关闭**
-   这条其实**适合**我们（我们已有 AP 工具），已放在 §4.3；不属于“不适合”。列在这里是提醒：不要因为它叫“热点”就以为必须依赖原厂；hostapd/dnsmasq 我们也能跑。
+反过来，**热点空闲 180 s 自动关闭是适合我们的**（我们已有 AP 工具），已放在 §4.3；不要因为它叫“热点”就以为必须依赖原厂，hostapd/dnsmasq 我们也能跑。
 
 ---
 
@@ -562,7 +561,7 @@ stack.push("file:///userdata/system/e1wireless/" + modelData.file, StackView.Imm
 | 维度 | 改造版 2.5 | 我们 |
 |---|---|---|
 | 协议 | 无 FTP；HTTP 上传/下载（8081） | 专用 `e1ftpd`（chroot、LAN-only、按需启动）+ 18090 静态站 |
-| 上传 | `web-management.html` 的“媒体文件 → 上传文件”，带 ticket/大小限制 | FTP 客户端上传；无浏览器上传 |
+| 上传 | `web-management.html` 的“媒体文件 → 上传文件”，带 16 hex ticket/会话校验 | FTP 客户端上传；无浏览器上传 |
 | 下载 | `/download/latest` 固定符号链接、`Content-Disposition`；录音/媒体列表 | FTP 浏览；18090 直接静态文件 |
 | 鉴权 | `E1Session` cookie + CSRF ticket | FTP 无账号（LAN-only，启动需 18080 token）；18090 可选 token |
 | 适用 | 手机浏览器，小文件/录音下载 | 批量文件、电脑 FTP 客户端 |
