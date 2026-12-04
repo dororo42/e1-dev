@@ -29,6 +29,8 @@ PORT=${E1_SHUFFLE_PORT:-18090}
 PIDF="$STATE/pid"
 ENVF="$STATE/env"
 LOG="$STATE/e1rs.log"
+TICKET_FILE=${E1_SHUFFLE_TICKET_FILE:-$STATE/ticket}
+TICKET_TTL=${E1_SHUFFLE_TICKET_TTL:-300}
 
 case "$PORT" in
     ''|*[!0-9]*) PORT=18090 ;;
@@ -151,6 +153,25 @@ emit_up() {
         "$1" "$2" "$3" "$ROOT" "$2" "$3"
 }
 
+# Mint one short-lived, single-use QR ticket.  e1rs consumes it on the first
+# /t/<ticket>/ entry (atomic lock + unlink), so the same URL cannot be opened
+# twice.  The ticket is not a long-lived credential and is never logged.
+do_ticket() {
+    ttl=${1:-$TICKET_TTL}
+    case "$ttl" in ''|*[!0-9]*) ttl=300 ;; esac
+    [ "$ttl" -ge 30 ] 2>/dev/null || ttl=30
+    [ "$ttl" -le 3600 ] 2>/dev/null || ttl=3600
+    code=$(dd if=/dev/urandom bs=32 count=1 2>/dev/null | sha256sum | cut -c1-48)
+    case "$code" in ''|*[!0-9a-fA-F]*) die ticket_failed ;; esac
+    exp=$(( $(date +%s) + ttl ))
+    mkdir -p "$STATE" 2>/dev/null || :
+    tmp="$TICKET_FILE.tmp.$$"
+    printf '%s %s\n' "$code" "$exp" >"$tmp" || die ticket_failed
+    chmod 600 "$tmp" 2>/dev/null || :
+    mv -f "$tmp" "$TICKET_FILE" || die ticket_failed
+    printf 'ticket=%s\nexp=%s\nttl=%s\n' "$code" "$exp" "$ttl"
+}
+
 do_start() {
     host=${1:-}
     if p=$(running_pid); then
@@ -184,6 +205,7 @@ do_start() {
                 E1RS_AUTH="${E1RS_AUTH:-0}" \
                 E1RS_MIDI_FIFO="${E1RS_MIDI_FIFO:-/tmp/e1-picoloop-midi.fifo}" \
                 E1RS_CMD_FIFO="${E1RS_CMD_FIFO:-/tmp/e1-cmd.fifo}" \
+                E1RS_TICKET_FILE="$TICKET_FILE" \
             "$BIN" >>"$LOG" 2>&1 </dev/null &
     else
         sh -c 'echo $$ >"$1"; shift; exec "$@"' sh "$PIDF" \
@@ -192,6 +214,7 @@ do_start() {
                 E1RS_AUTH="${E1RS_AUTH:-0}" \
                 E1RS_MIDI_FIFO="${E1RS_MIDI_FIFO:-/tmp/e1-picoloop-midi.fifo}" \
                 E1RS_CMD_FIFO="${E1RS_CMD_FIFO:-/tmp/e1-cmd.fifo}" \
+                E1RS_TICKET_FILE="$TICKET_FILE" \
             "$BIN" >>"$LOG" 2>&1 </dev/null &
     fi
     sleep 1
@@ -262,6 +285,9 @@ case "$cmd" in
         ;;
     start)
         do_start "${1:-}"
+        ;;
+    ticket)
+        do_ticket "${1:-}"
         ;;
     stop)
         do_stop

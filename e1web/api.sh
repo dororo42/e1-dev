@@ -50,9 +50,20 @@ reply() {
     code=$1
     type=$2
     body=$3
+    st=${4:-}
+    if [ -z "$st" ]; then
+        case "$code" in
+            2*|3*) st=ok ;;
+            400|401|403|404|405|413) st=denied ;;
+            409) st=busy ;;
+            503) st=busy ;;
+            504) st=timeout ;;
+            *) st=error ;;
+        esac
+    fi
     size=$(printf '%s' "$body" | wc -c)
-    printf 'HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %s\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n%s' \
-        "$code" "$type" "$size" "$body"
+    printf 'HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %s\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-E1-Status: %s\r\nConnection: close\r\n\r\n%s' \
+        "$code" "$type" "$size" "$st" "$body"
 }
 
 json_escape() {
@@ -686,6 +697,10 @@ case "$path" in
     /api/shuffle/qr)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
         is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+        ;;
+    /api/shuffle/ticket)
+        [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
+        has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
         ;;
     /map)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
@@ -1486,11 +1501,15 @@ EOF
         sport=$(E1_SHUFFLE_TOKEN_FILE="$BASE/token" sh "$BASE/shufflectl.sh" status 2>/dev/null \
             | sed -n 's/^port=//p' | head -1 | tr -d '\r')
         case "$sport" in ''|*[!0-9]*) sport=18090 ;; esac
-        if [ -n "$TOKEN" ]; then
-            squrl="http://$sqhost:$sport/t/$TOKEN/"
-        else
-            squrl="http://$sqhost:$sport/"
-        fi
+        # Mint a one-time ticket for this QR.  The old persistent-token URL is
+        # deliberately gone: a copied QR must not stay valid forever.
+        tst=0
+        tout=$(E1_SHUFFLE_TOKEN_FILE="$BASE/token" sh "$BASE/shufflectl.sh" ticket 2>&1) || tst=$?
+        ticket=$(printf '%s\n' "$tout" | sed -n 's/^ticket=//p' | head -1 | tr -d '\r')
+        case "$ticket" in
+            ''|*[!0-9a-fA-F]*) reply '500' 'application/json; charset=utf-8' '{"error":"ticket_failed"}'; exit 0 ;;
+        esac
+        squrl="http://$sqhost:$sport/t/$ticket/"
         sqtmp="/tmp/e1qr.$$.pbm"
         if "$DRUM_DIR/e1qr" -b 1 -o "$sqtmp" "$squrl" >/dev/null 2>&1 && [ -s "$sqtmp" ]; then
             sqbody=$(cat "$sqtmp")
@@ -1500,6 +1519,33 @@ EOF
             rm -f "$sqtmp"
             reply '500' 'application/json; charset=utf-8' '{"error":"qr_failed"}'
         fi
+        ;;
+    /api/shuffle/ticket)
+        # Control-port minting (POST + csrf).  Same short TTL and single-use
+        # consumption as the QR path; the ticket is returned to the caller but
+        # never logged.
+        thost=$(launch_ip)
+        [ -n "$thost" ] || { net_note shuffle_ticket
+            reply '503' 'application/json; charset=utf-8' \
+                "$(printf '{"ok":false,"error":"no_lan_ip","detail":"%s"}' "$(net_detail '')")"
+            exit 0; }
+        tport=$(E1_SHUFFLE_TOKEN_FILE="$BASE/token" sh "$BASE/shufflectl.sh" status 2>/dev/null \
+            | sed -n 's/^port=//p' | head -1 | tr -d '\r')
+        case "$tport" in ''|*[!0-9]*) tport=18090 ;; esac
+        ttst=0
+        ttout=$(E1_SHUFFLE_TOKEN_FILE="$BASE/token" sh "$BASE/shufflectl.sh" ticket 2>&1) || ttst=$?
+        tticket=$(printf '%s\n' "$ttout" | sed -n 's/^ticket=//p' | head -1 | tr -d '\r')
+        texp=$(printf '%s\n' "$ttout" | sed -n 's/^exp=//p' | head -1 | tr -d '\r')
+        tttl=$(printf '%s\n' "$ttout" | sed -n 's/^ttl=//p' | head -1 | tr -d '\r')
+        case "$tticket" in
+            ''|*[!0-9a-fA-F]*) reply '500' 'application/json; charset=utf-8' '{"ok":false,"error":"ticket_failed"}'; exit 0 ;;
+        esac
+        case "$texp" in ''|*[!0-9]*) texp=0 ;; esac
+        case "$tttl" in ''|*[!0-9]*) tttl=300 ;; esac
+        turl="http://$thost:$tport/t/$tticket/"
+        reply '200' 'application/json; charset=utf-8' \
+            "$(printf '{"ok":true,"ticket":"%s","exp":%s,"ttl":%s,"url":"%s"}' \
+                "$tticket" "$texp" "$tttl" "$(json_escape "$turl")")"
         ;;
     /api/bt/devices)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
@@ -1700,12 +1746,32 @@ EOF
         ;;
     /api/cmd)
         cmd_line=$(printf '%s' "$body_in" | tr -d '\r' | head -c 200)
-        # busybox dd lacks nonblock; use an isolated background writer so a
-        # stopped engine cannot hold the inetd socket or leave unbounded orphans.
+        cmd_deadline=${E1_CMD_DEADLINE:-70}
+        case "$cmd_deadline" in ''|*[!0-9]*) cmd_deadline=70 ;; esac
+        [ "$cmd_deadline" -ge 1 ] 2>/dev/null || cmd_deadline=70
+        # A FIFO open blocks when the engine has no reader.  Keep the writer in
+        # the background and poll it, so the inetd request has a hard deadline
+        # instead of hanging forever; the caller gets an explicit timeout.
         ( printf '%s\n' "$cmd_line" > "$CMD_FIFO" ) </dev/null >/dev/null 2>&1 &
         cmd_writer=$!
-        ( sleep 2; kill -KILL "$cmd_writer" 2>/dev/null || : ) </dev/null >/dev/null 2>&1 &
-        reply '200' 'application/json; charset=utf-8' '{"ok":true}'
+        cmd_wait=0
+        while kill -0 "$cmd_writer" 2>/dev/null; do
+            if [ "$cmd_wait" -ge "$cmd_deadline" ]; then
+                kill -KILL "$cmd_writer" 2>/dev/null || :
+                wait "$cmd_writer" 2>/dev/null || :
+                reply '504' 'application/json; charset=utf-8' \
+                    '{"ok":false,"status":"timeout","error":"timeout"}' timeout
+                exit 0
+            fi
+            sleep 1
+            cmd_wait=$((cmd_wait + 1))
+        done
+        if wait "$cmd_writer" 2>/dev/null; then
+            reply '200' 'application/json; charset=utf-8' '{"ok":true}' ok
+        else
+            reply '503' 'application/json; charset=utf-8' \
+                '{"ok":false,"status":"busy","error":"engine_not_running"}' busy
+        fi
         ;;
     /api/status)
         TMP="$BASE/status.tmp.$$"

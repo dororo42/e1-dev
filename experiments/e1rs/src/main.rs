@@ -9,6 +9,7 @@ mod http;
 mod log;
 mod midi;
 mod net;
+mod ticket;
 mod util;
 mod ws;
 
@@ -24,7 +25,14 @@ use midi::Midi;
 use ws::Hub;
 
 const PAGE: &str = include_str!("../web/index.html");
+const MANIFEST: &str = include_str!("../web/manifest.webmanifest");
+const SERVICE_WORKER: &str = include_str!("../web/sw.js");
+const PWA_JS: &str = include_str!("../web/e1-pwa.js");
+const OFFLINE_HTML: &str = include_str!("../web/offline.html");
+const ICON_192: &[u8] = include_bytes!("../web/icon-192.png");
+const ICON_512: &[u8] = include_bytes!("../web/icon-512.png");
 const MAX_CONN: usize = 64;
+const TICKET_TTL: u64 = 300;
 
 struct Config {
     bind: String,
@@ -33,6 +41,7 @@ struct Config {
     root: Option<PathBuf>,
     midi_fifo: String,
     cmd_fifo: String,
+    ticket_file: Option<PathBuf>,
     demo: bool,
 }
 
@@ -45,6 +54,10 @@ fn main() {
         midi_fifo: env::var("E1RS_MIDI_FIFO")
             .unwrap_or_else(|_| "/tmp/e1-picoloop-midi.fifo".into()),
         cmd_fifo: env::var("E1RS_CMD_FIFO").unwrap_or_else(|_| "/tmp/e1-cmd.fifo".into()),
+        ticket_file: env::var("E1RS_TICKET_FILE")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from),
         demo: env::var("E1RS_DEMO").map(|v| v == "1").unwrap_or(false),
     });
 
@@ -144,15 +157,131 @@ fn handle(
         _ => return,
     };
 
-    let (path, pre) = auth::strip_prefix(&cfg.token, &req.path);
+    // Ticket minting must stay reachable from the expired-link page, which
+    // has no credential yet.  It is a POST so a page prefetch cannot burn a
+    // ticket.
+    if req.path == "/api/ticket" {
+        if req.method != "POST" {
+            let _ = http::write_simple(
+                &mut stream,
+                405,
+                "Method Not Allowed",
+                "text/plain; charset=utf-8",
+                b"POST only\n",
+                &[
+                    ("Allow", "POST"),
+                    ("Cache-Control", "no-store"),
+                    ("X-E1-Status", "denied"),
+                ],
+            );
+            return;
+        }
+        match &cfg.ticket_file {
+            Some(p) => match ticket::mint(p, TICKET_TTL) {
+                Some(t) => {
+                    let body = format!(
+                        "{{\"ok\":true,\"ticket\":\"{}\",\"exp\":{},\"ttl\":{},\"url\":\"/t/{}/\"}}\n",
+                        t.code, t.exp, TICKET_TTL, t.code
+                    );
+                    let _ = http::write_simple(
+                        &mut stream,
+                        200,
+                        "OK",
+                        "application/json; charset=utf-8",
+                        body.as_bytes(),
+                        &[
+                            ("Cache-Control", "no-store"),
+                            ("X-E1-Status", "ok"),
+                        ],
+                    );
+                    log::line(&format!("{} /api/ticket 200 minted", peer));
+                }
+                None => {
+                    let _ = http::write_simple(
+                        &mut stream,
+                        500,
+                        "Internal Server Error",
+                        "application/json; charset=utf-8",
+                        b"{\"ok\":false,\"error\":\"ticket_write_failed\"}\n",
+                        &[
+                            ("Cache-Control", "no-store"),
+                            ("X-E1-Status", "error"),
+                        ],
+                    );
+                }
+            },
+            None => {
+                let _ = http::write_simple(
+                    &mut stream,
+                    503,
+                    "Service Unavailable",
+                    "application/json; charset=utf-8",
+                    b"{\"ok\":false,\"error\":\"ticket_unconfigured\"}\n",
+                    &[
+                        ("Cache-Control", "no-store"),
+                        ("X-E1-Status", "denied"),
+                    ],
+                );
+            }
+        }
+        return;
+    }
+
+    // /t/<ticket>/ is a one-time entry.  The ticket is consumed before the
+    // redirect, so a copy of the URL on another phone gets the expired page.
+    if let Some((code, dest)) = ticket_path(&req.path) {
+        let result = match &cfg.ticket_file {
+            Some(p) => ticket::consume(p, &code),
+            None => ticket::Consume::Invalid,
+        };
+        match result {
+            ticket::Consume::Ok(_) => {
+                let mut headers = vec![
+                    ("Location".to_string(), dest.clone()),
+                    ("Cache-Control".to_string(), "no-store".to_string()),
+                    ("X-E1-Status".to_string(), "ok".to_string()),
+                ];
+                if !cfg.token.is_empty() {
+                    headers.push((
+                        "Set-Cookie".to_string(),
+                        format!("e1rs={}; Path=/; Max-Age=3600; SameSite=Lax", cfg.token),
+                    ));
+                }
+                let _ = http::write_head_only(&mut stream, 302, "Found", &headers);
+                log::line(&format!("{} /t/<ticket> 302 consumed", peer));
+            }
+            ticket::Consume::Busy => {
+                write_ticket_page(
+                    &mut stream,
+                    409,
+                    "链接正在使用",
+                    "这条链接正在被另一台设备打开，请稍后重试。",
+                );
+                log::line(&format!("{} /t/<ticket> 409 busy", peer));
+            }
+            ticket::Consume::Expired | ticket::Consume::Invalid => {
+                let detail = if cfg.ticket_file.is_some() {
+                    "这个二维码已使用或已过期（默认 5 分钟）。"
+                } else {
+                    "此服务未配置一次性票据，请从启动器重新打开 ShuffleDrummer。"
+                };
+                write_ticket_page(&mut stream, 410, "链接已失效", detail);
+                log::line(&format!("{} /t/<ticket> 410 expired", peer));
+            }
+        }
+        return;
+    }
+
+    // In ticket mode /t/<token>/ is deliberately no longer a long-lived
+    // entry; old codes above get the expired page.  Without a ticket file
+    // (manual test run) the legacy token path remains available.
+    let (path, pre) = if cfg.ticket_file.is_some() {
+        (req.path.clone(), false)
+    } else {
+        auth::strip_prefix(&cfg.token, &req.path)
+    };
     if pre && !cfg.token.is_empty() {
-        // QR/access-code entry: /t/<code>/... sets the session cookie and
-        // redirects to the clean path, so later asset/API requests carry the
-        // credential without the secret staying in the address bar.
-        let cookie = format!(
-            "e1rs={}; Path=/; Max-Age=2592000; SameSite=Lax",
-            cfg.token
-        );
+        let cookie = format!("e1rs={}; Path=/; Max-Age=3600; SameSite=Lax", cfg.token);
         let headers = vec![
             ("Location".to_string(), path.clone()),
             ("Set-Cookie".to_string(), cookie),
@@ -170,13 +299,115 @@ fn handle(
             "Unauthorized",
             "text/plain; charset=utf-8",
             b"access code required\n",
-            &[("Cache-Control", "no-store")],
+            &[("Cache-Control", "no-store"), ("X-E1-Status", "denied")],
         );
         return;
     }
 
     let status = route(&mut stream, &req, &path, cfg, &hub, &midi, start);
     log::line(&format!("{} {} {} {}", peer, req.method, path, status));
+}
+
+fn ticket_path(path: &str) -> Option<(String, String)> {
+    let rest = path.strip_prefix("/t/")?;
+    let (code, tail) = match rest.split_once('/') {
+        Some((c, t)) => (c, format!("/{}", t)),
+        None => (rest, "/".to_string()),
+    };
+    if code.is_empty() || code.len() > 96 {
+        return None;
+    }
+    Some((code.to_string(), tail))
+}
+
+fn write_ticket_page(stream: &mut TcpStream, status: u16, title: &str, detail: &str) {
+    let body = format!(
+        "<!doctype html><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<title>{title} - E1 ShuffleDrummer</title>\
+<style>html,body{{margin:0;background:#0a0e12;color:#e6f0f6;font:16px/1.5 sans-serif}}\
+main{{max-width:520px;margin:0 auto;padding:28px 18px}}h1{{font-size:22px;color:#ffb4b4}}\
+p{{color:#9fb3c4}}button{{margin-top:18px;padding:12px 18px;border:0;border-radius:8px;\
+background:#35e07a;color:#07110b;font-size:16px;font-weight:700}}\
+code{{color:#35e07a}}#o{{color:#8fa3b5;font-size:13px;margin-top:12px;white-space:pre-wrap}}\
+</style><main><h1>{title}</h1><p>{detail}</p>\
+<p>点下面按钮生成一张新票据（5 分钟内有效，只能用一次）；也可以回到 E1 启动器再点一次 ShuffleDrummer。</p>\
+<button id=\"b\">重新生成链接</button><div id=\"o\"></div>\
+<script>document.getElementById('b').onclick=function(){{\
+var b=this,o=document.getElementById('o');b.disabled=true;o.textContent='正在生成新链接…';\
+fetch('/api/ticket',{{method:'POST',cache:'no-store'}}).then(function(r){{return r.json()}})\
+.then(function(j){{if(j&&j.ok&&j.url){{location.href=j.url}}else{{b.disabled=false;o.textContent='生成失败：'+((j&&j.error)||'unknown')}}}})\
+.catch(function(e){{b.disabled=false;o.textContent='无法连接服务：'+e}});}};\
+</script></main>",
+        title = title,
+        detail = detail
+    );
+    let _ = http::write_simple(
+        stream,
+        status,
+        if status == 410 { "Gone" } else { "Conflict" },
+        "text/html; charset=utf-8",
+        body.as_bytes(),
+        &[
+            ("Cache-Control", "no-store"),
+            ("X-E1-Status", if status == 410 { "denied" } else { "busy" }),
+        ],
+    );
+}
+
+fn serve_bytes(
+    stream: &mut TcpStream,
+    req: &Request,
+    content_type: &str,
+    body: &[u8],
+    extra: &[(&str, &str)],
+) -> u16 {
+    if req.method == "HEAD" {
+        let mut headers: Vec<(String, String)> = vec![
+            ("Content-Type".to_string(), content_type.to_string()),
+            ("Content-Length".to_string(), body.len().to_string()),
+        ];
+        for (k, v) in extra {
+            headers.push(((*k).to_string(), (*v).to_string()));
+        }
+        let _ = http::write_head_only(stream, 200, "OK", &headers);
+    } else {
+        let _ = http::write_simple(stream, 200, "OK", content_type, body, extra);
+    }
+    200
+}
+
+const PWA_TAGS: &str = concat!(
+    "<meta name=\"theme-color\" content=\"#0a0e12\">",
+    "<meta name=\"apple-mobile-web-app-capable\" content=\"yes\">",
+    "<meta name=\"apple-mobile-web-app-status-bar-style\" content=\"black-translucent\">",
+    "<meta name=\"apple-mobile-web-app-title\" content=\"ShuffleDrummer\">",
+    "<link rel=\"manifest\" href=\"/manifest.webmanifest\">",
+    "<link rel=\"apple-touch-icon\" href=\"/icon-192.png\">",
+    "<link rel=\"icon\" type=\"image/png\" sizes=\"192x192\" href=\"/icon-192.png\">",
+    "<script src=\"/e1-pwa.js\" defer></script>"
+);
+
+fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Inject the PWA links once, just before </head> (case-insensitive).  If the
+/// page has no head, prepend the tags so the shell still installs.
+fn inject_pwa(data: &[u8]) -> Vec<u8> {
+    if find_bytes(data, b"manifest.webmanifest").is_some() {
+        return data.to_vec();
+    }
+    let lower: Vec<u8> = data.iter().map(|b| b.to_ascii_lowercase()).collect();
+    let at = find_bytes(&lower, b"</head>").unwrap_or(0);
+    let mut out = Vec::with_capacity(data.len() + PWA_TAGS.len());
+    out.extend_from_slice(&data[..at]);
+    out.extend_from_slice(PWA_TAGS.as_bytes());
+    out.extend_from_slice(&data[at..]);
+    out
 }
 
 fn route(
@@ -254,7 +485,7 @@ fn route(
                     "Method Not Allowed",
                     "text/plain; charset=utf-8",
                     b"POST only\n",
-                    &[("Allow", "POST")],
+                    &[("Allow", "POST"), ("X-E1-Status", "denied")],
                 );
                 return 405;
             }
@@ -270,7 +501,7 @@ fn route(
                         "OK",
                         "text/plain; charset=utf-8",
                         b"ok\n",
-                        &[("Cache-Control", "no-store")],
+                        &[("Cache-Control", "no-store"), ("X-E1-Status", "ok")],
                     );
                     200
                 }
@@ -281,7 +512,7 @@ fn route(
                         "Service Unavailable",
                         "text/plain; charset=utf-8",
                         b"engine_not_running\n",
-                        &[("Cache-Control", "no-store")],
+                        &[("Cache-Control", "no-store"), ("X-E1-Status", "busy")],
                     );
                     503
                 }
@@ -337,51 +568,75 @@ fn route(
         }
         "/" | "/index.html" => {
             // The deployed webroot may carry a real UI; the embedded page is
-            // only the fallback, so replacing webroot/index.html needs no
-            // rebuild.
-            if let Some(root) = &cfg.root {
+            // only the fallback.  The PWA tags are injected into the response
+            // (not into the webroot file) so the original tree stays byte-
+            // identical and can be replaced wholesale later.
+            let body = if let Some(root) = &cfg.root {
                 let idx = root.join("index.html");
                 if idx.is_file() {
-                    return match http::serve_file(stream, req, &idx) {
-                        Ok(()) => 200,
-                        Err(_) => 500,
-                    };
+                    match std::fs::read(&idx) {
+                        Ok(data) => inject_pwa(&data),
+                        Err(_) => return 500,
+                    }
+                } else {
+                    inject_pwa(PAGE.as_bytes())
                 }
-            }
-            let headers = [("Cache-Control", "no-cache"), ("ETag", "\"e1rs-poc-1\"")];
-            if req
-                .header("if-none-match")
-                .map(|v| v.contains("e1rs-poc-1"))
-                .unwrap_or(false)
-            {
-                let _ = http::write_head_only(
-                    stream,
-                    304,
-                    "Not Modified",
-                    &[("ETag".to_string(), "\"e1rs-poc-1\"".to_string())],
-                );
-                return 304;
-            }
-            if req.method == "HEAD" {
-                let h: Vec<(String, String)> = vec![
-                    ("Content-Type".into(), "text/html; charset=utf-8".into()),
-                    ("Content-Length".into(), PAGE.len().to_string()),
-                    ("Cache-Control".into(), "no-cache".into()),
-                    ("ETag".into(), "\"e1rs-poc-1\"".into()),
-                ];
-                let _ = http::write_head_only(stream, 200, "OK", &h);
             } else {
-                let _ = http::write_simple(
-                    stream,
-                    200,
-                    "OK",
-                    "text/html; charset=utf-8",
-                    PAGE.as_bytes(),
-                    &headers,
-                );
-            }
-            200
+                inject_pwa(PAGE.as_bytes())
+            };
+            serve_bytes(
+                stream,
+                req,
+                "text/html; charset=utf-8",
+                &body,
+                &[("Cache-Control", "no-cache")],
+            )
         }
+        "/manifest.webmanifest" => serve_bytes(
+            stream,
+            req,
+            "application/manifest+json",
+            MANIFEST.as_bytes(),
+            &[("Cache-Control", "no-cache")],
+        ),
+        "/sw.js" => serve_bytes(
+            stream,
+            req,
+            "application/javascript; charset=utf-8",
+            SERVICE_WORKER.as_bytes(),
+            &[
+                ("Cache-Control", "no-cache"),
+                ("Service-Worker-Allowed", "/"),
+            ],
+        ),
+        "/e1-pwa.js" => serve_bytes(
+            stream,
+            req,
+            "application/javascript; charset=utf-8",
+            PWA_JS.as_bytes(),
+            &[("Cache-Control", "no-cache")],
+        ),
+        "/offline.html" => serve_bytes(
+            stream,
+            req,
+            "text/html; charset=utf-8",
+            OFFLINE_HTML.as_bytes(),
+            &[("Cache-Control", "no-cache")],
+        ),
+        "/icon-192.png" => serve_bytes(
+            stream,
+            req,
+            "image/png",
+            ICON_192,
+            &[("Cache-Control", "public, max-age=86400")],
+        ),
+        "/icon-512.png" => serve_bytes(
+            stream,
+            req,
+            "image/png",
+            ICON_512,
+            &[("Cache-Control", "public, max-age=86400")],
+        ),
         "/favicon.ico" => {
             // The mirror ships its own icon; keep the empty 204 only when the
             // webroot has none (the embedded fallback page has no asset).

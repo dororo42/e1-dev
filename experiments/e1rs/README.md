@@ -1,20 +1,25 @@
 # e1rs — 面向 E1 的零依赖 Rust 静态/中继服务器 PoC
 
 状态：**可在 144 上交叉编译**；已在 144（native、qemu-aarch64）与真机 E1（内核 4.4.143）
-上运行，18090 页面、`/t/<token>/` 302、FIFO→WS 均已实测。**自上一版起默认局域网免登录**
+上运行，18090 页面、一次性票据入口、FIFO→WS 均已实测。**自上一版起默认局域网免登录**
 （`E1RS_AUTH` 未设置即开放；设为 `1/on/true/yes` 恢复访问码门禁）。
 
 2026-12-04 第二轮改动：新增 shuffledrummer-offline 整树静态托管（PHP 桩、目录
 index、favicon）、`e1-midi-shim.js`，并把“空闲预连接”改为静默关闭（原先回 400 会让
 Chromium 把陈旧的 400 当成导航响应）。
 
+2026-12-04 第三轮改动：`/t/<48hex>/` 改为 5 分钟、单次消费的一次性票据
+（`POST /api/ticket` 可补票，过期/已用返回 410 页面）；`/api/cmd` 响应补
+`X-E1-Status`；首页注入 PWA manifest / service worker / 离线页（webroot 内容不改）。
+
 ## 局域网免登录（默认）与安全边界
 
 - 默认（`E1RS_AUTH` 未设置或 `0`）：`/`、静态资源、`/ws`、`/api/state`、`/api/cmd`
   在局域网内**无需任何凭据**即可访问与操作。适合“手机与 E1 同一可信热点/交换机”的台架场景。
 - 恢复门禁：启动前 `E1RS_AUTH=1 sh shufflectl.sh start`（shufflectl 默认传 `0`，会透传该变量）。
-- `/t/<token>/` 在两种模式下都保留：token 已配置时仍返回 `302` + `Set-Cookie`，
-  旧二维码继续可用（免登录模式下它只是“兼容入口”，不构成鉴权）。
+- `/t/<48hex>/` 是一次性入口：首次访问 `302` + `Set-Cookie`，同时删除票据；
+  再次访问或超过 5 分钟返回 `410` 页面，可点按钮或 `POST /api/ticket` 重新领票。
+  旧的长期 token URL 不再作为入口。
 - 风险：同网段任何人都能打开页面、发 `/api/cmd`、订阅 WS。**不要在不可信网络
   （公共 Wi-Fi、开放热点）上运行；确需暴露时设 `E1RS_AUTH=1` 并轮换 token。**
 
