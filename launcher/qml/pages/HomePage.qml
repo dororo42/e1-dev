@@ -1,18 +1,19 @@
 import QtQuick 2.9
 
 // Launcher home page.  All state and networking live in main.qml; this file
-// only draws the two project rows and the status lines.  The native-system
-// button lives at the top of ToolsPage, so the home page has no blank row.
+// only draws one row per project: name on the left, state on the right, same
+// geometry and highlight rules as the right-swipe tools page.  Tapping a row
+// starts the program, tapping it again stops it (main.qml owns the toggle).
 Item {
     width: 320
     height: 320
 
-    property string statusText: "状态：就绪"
-    property string statusKind: "idle"
+    property string drumStatus: "未启动"
+    property color drumColor: "#8fa3b5"
+    property string shuffleStatus: "未启动"
+    property color shuffleColor: "#8fa3b5"
     property bool idleOn: false
     property string idleText: ""
-    property string shuffleText: "未启动"
-    property color shuffleColor: "#8fa3b5"
 
     signal drumClicked()
     signal shuffleClicked()
@@ -27,106 +28,102 @@ Item {
     Text {
         id: title
         anchors.top: parent.top
-        anchors.topMargin: 12
+        anchors.topMargin: 8
         anchors.horizontalCenter: parent.horizontalCenter
         text: "启动器"
-        color: "#e6f0f6"
+        color: "#00e5ff"
         font.pixelSize: 20
         font.bold: true
     }
 
-    Column {
-        id: homeRows
-        anchors.top: title.bottom
-        anchors.topMargin: 10
+    Text {
+        anchors.top: parent.top
+        anchors.topMargin: 36
         anchors.horizontalCenter: parent.horizontalCenter
-        width: 296
-        spacing: 8
-
-        Rectangle {
-            width: 296; height: 56; radius: 8
-            color: maD.pressed ? "#1d2a36" : "#12181f"
-            border.width: 2
-            border.color: "#35e07a"
-            Text {
-                anchors.centerIn: parent
-                text: "Drummer"
-                color: "#35e07a"
-                font.pixelSize: 22
-                font.bold: true
-            }
-            MouseArea {
-                id: maD
-                anchors.fill: parent
-                onClicked: { activity(); drumClicked() }
-            }
-        }
-
-        Rectangle {
-            width: 296; height: 56; radius: 8
-            color: maSh.pressed ? "#1d2a36" : "#12181f"
-            border.width: 2
-            border.color: "#fbbf24"
-            Column {
-                anchors.centerIn: parent
-                spacing: 2
-                Text {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    text: "ShuffleDrummer"
-                    color: "#fbbf24"
-                    font.pixelSize: 19
-                    font.bold: true
-                }
-                Text {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    visible: shuffleText !== ""
-                    text: shuffleText
-                    color: shuffleColor
-                    font.pixelSize: 9
-                }
-            }
-            MouseArea {
-                id: maSh
-                anchors.fill: parent
-                onClicked: { activity(); shuffleClicked() }
-            }
-        }
-
+        text: "点一项启用，再点停止"
+        color: "#5c7484"
+        font.pixelSize: 9
     }
 
-    Column {
-        anchors.top: homeRows.bottom
-        anchors.topMargin: 10
-        anchors.horizontalCenter: parent.horizontalCenter
-        width: 296
-        spacing: 6
+    Rectangle {
+        x: 12; y: 52
+        width: 296; height: 58; radius: 8
+        color: maD.pressed ? "#1d2a36" : "#12181f"
+        border.width: 1
+        border.color: (drumStatus === "运行中"
+                       || drumStatus === "启动中…" || drumStatus === "停止中…")
+                      ? "#2e5d43" : "#22303d"
 
         Text {
-            width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            text: statusText
-            color: statusKind === "ok" ? "#35e07a"
-                 : statusKind === "err" ? "#ff8888"
-                 : statusKind === "busy" ? "#fbbf24"
-                 : "#8fa3b5"
-            font.pixelSize: 13
-            font.bold: statusKind === "ok"
+            anchors.left: parent.left
+            anchors.leftMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Drummer"
+            color: "#e6f0f6"
+            font.pixelSize: 22
+            font.bold: true
         }
         Text {
-            width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.Wrap
-            text: "启动约需 3–5 秒 · 切换引擎会先停止当前引擎"
-            color: "#5c7484"
-            font.pixelSize: 10
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            horizontalAlignment: Text.AlignRight
+            text: drumStatus
+            color: drumColor
+            font.pixelSize: 16
+            font.bold: true
+        }
+        MouseArea {
+            id: maD
+            anchors.fill: parent
+            onClicked: { activity(); drumClicked() }
+        }
+    }
+
+    Rectangle {
+        x: 12; y: 118
+        width: 296; height: 58; radius: 8
+        color: maSh.pressed ? "#1d2a36" : "#12181f"
+        border.width: 1
+        border.color: (shuffleStatus === "运行中"
+                       || shuffleStatus === "启动中…" || shuffleStatus === "停止中…")
+                      ? "#2e5d43" : "#22303d"
+
+        Text {
+            anchors.left: parent.left
+            anchors.leftMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            text: "ShuffleDrummer"
+            color: "#e6f0f6"
+            font.pixelSize: 22
+            font.bold: true
         }
         Text {
-            width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            visible: idleOn
-            text: idleText
-            color: "#46606f"
-            font.pixelSize: 9
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            horizontalAlignment: Text.AlignRight
+            text: shuffleStatus
+            color: shuffleColor
+            font.pixelSize: 16
+            font.bold: true
         }
+        MouseArea {
+            id: maSh
+            anchors.fill: parent
+            onClicked: { activity(); shuffleClicked() }
+        }
+    }
+
+    Text {
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 8
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: 296
+        horizontalAlignment: Text.AlignHCenter
+        visible: idleOn
+        text: idleText
+        color: "#46606f"
+        font.pixelSize: 9
     }
 }

@@ -80,6 +80,15 @@ Window {
     property bool shuffleWaiting: false
     property int shuffleTries: 0
 
+    // ---- drum / synth launch state (home + tools rows) ----
+    // launchAction/launchMode describe the request in flight so each row can
+    // show its own 启动中/停止中 instead of a shared status line.  drumErr and
+    // synthErr hold the last start/stop failure for that row.
+    property string launchAction: ""
+    property string launchMode: ""
+    property string drumErr: ""
+    property string synthErr: ""
+
     // ---- WiFi / Bluetooth flags (top-right) ----
     // /api/radio is polled every 3 s.  States come from the kernel/BlueZ
     // (never from a stored preference): connected | ready | starting | off |
@@ -164,20 +173,39 @@ Window {
         return m[c] || ("ShuffleDrummer 操作失败：" + c);
     }
 
-    // Button caption on the home page: address:port once it is up.
+    // Row caption on the home page.  Only "运行中" fits next to the 22 px
+    // project name at 320 px; the address stays in the QR view.
     function shuffleLabel() {
         if (win.shuffleWaiting) return "等待网络…";
         if (win.shuffleBusy) return win.shuffleRunning ? "停止中…" : "启动中…";
-        if (win.shuffleRunning)
-            return win.shuffleHost !== ""
-                   ? (win.shuffleHost + ":" + win.shufflePort) : "运行中";
-        return win.shuffleErr !== "" ? "失败" : "";
+        if (win.shuffleRunning) return "运行中";
+        return win.shuffleErr !== "" ? "失败" : "未启动";
     }
     function shuffleColor() {
         if (win.shuffleWaiting || win.shuffleBusy) return "#fbbf24";
         if (win.shuffleRunning) return "#35e07a";
         if (win.shuffleErr !== "") return "#ff8888";
         return "#8fa3b5";
+    }
+
+    // Home-page drum row.  Same wording rules as the tools rows.
+    function drumStatus() {
+        if (win.busy && win.launchMode === "drum")
+            return win.launchAction === "stop" ? "停止中…" : "启动中…";
+        if (win.drumErr !== "") return "失败";
+        return win.mode === "drum" ? "运行中" : "未启动";
+    }
+    function drumStatusColor() {
+        if (win.busy && win.launchMode === "drum") return "#fbbf24";
+        if (win.drumErr !== "") return "#ff8888";
+        if (win.mode === "drum") return "#35e07a";
+        return "#8fa3b5";
+    }
+    function drumToggle() {
+        win.resetIdle();
+        if (win.busy || win.netWaiting) return;
+        if (win.mode === "drum") win.post("stop", "drum");
+        else win.post("start", "drum");
     }
 
     // Per-tool presentation, keyed by toolKey.  Unknown keys fall back to
@@ -192,7 +220,9 @@ Window {
             return "未启动";
         }
         if (k === "picoloop") {
-            if (win.busy) return "启动中…";
+            if (win.busy && win.launchMode === "synth")
+                return win.launchAction === "stop" ? "停止中…" : "启动中…";
+            if (win.synthErr !== "") return "失败";
             return win.mode === "synth" ? "运行中" : "未启动";
         }
         return "";
@@ -201,13 +231,20 @@ Window {
         if (k === "ftp" && win.ftpWaiting) return "#fbbf24";
         if (k === "ftp" && win.ftpBusy) return "#fbbf24";
         if (k === "ftp" && win.ftpRunning) return "#35e07a";
-        if (k === "picoloop" && win.busy) return "#fbbf24";
+        if (k === "picoloop" && win.busy && win.launchMode === "synth") return "#fbbf24";
+        if (k === "picoloop" && win.synthErr !== "") return "#ff8888";
         if (k === "picoloop" && win.mode === "synth") return "#35e07a";
         return "#8fa3b5";
     }
     function toolDo(k) {
         if (k === "ftp") win.ftpToggle();
-        else if (k === "picoloop") { win.resetIdle(); win.post("start", "synth"); }
+        else if (k === "picoloop") win.picoloopToggle();
+    }
+    function picoloopToggle() {
+        win.resetIdle();
+        if (win.busy || win.netWaiting) return;
+        if (win.mode === "synth") win.post("stop", "synth");
+        else win.post("start", "synth");
     }
     function toolActive(k) {
         if (k === "ftp") return win.ftpRunning;
@@ -216,7 +253,7 @@ Window {
     }
     function toolDim(k) {
         if (k === "ftp") return win.ftpBusy;
-        if (k === "picoloop") return win.busy;
+        if (k === "picoloop") return win.busy && win.launchMode === "synth";
         return false;
     }
 
@@ -279,10 +316,26 @@ Window {
         return { code: st, text: cn[st] || cn.error, kind: kd };
     }
 
+    // Record a start/stop failure on its row as well as in the (QR-only)
+    // status text, so the row shows 失败 even with the old status line gone.
+    function launchError(action, m, text, kind) {
+        if (action === "start" || action === "stop") {
+            if (m === "drum") win.drumErr = text;
+            else if (m === "synth") win.synthErr = text;
+        }
+        setStatus("状态：" + text, kind || "err");
+    }
+
     function post(action, m, tries) {
         if (busy || netWaiting) return;
         busy = true;
-        if (action === "refresh")
+        win.launchAction = action;
+        win.launchMode = m || "";
+        if (m === "drum") win.drumErr = "";
+        else if (m === "synth") win.synthErr = "";
+        if (action === "stop")
+            setStatus(m === "drum" ? "状态：鼓机停止中…" : "状态：PicoLoop 停止中…", "busy");
+        else if (action === "refresh")
             setStatus("状态：正在重新生成链接…", "busy");
         else
             setStatus(m === "drum" ? "状态：鼓机启动中…（3–5 秒）"
@@ -295,22 +348,26 @@ Window {
         x.ontimeout = function () {
             timedOut = true;
             busy = false;
-            setStatus("控制口 75 秒未响应（超时），请稍后重试", "err");
+            win.launchAction = "";
+            win.launchMode = "";
+            launchError(action, m, "控制口 75 秒未响应（超时），请稍后重试");
         };
         x.onreadystatechange = function () {
             if (timedOut) return;
             if (x.readyState !== XMLHttpRequest.DONE) return;
             busy = false;
+            win.launchAction = "";
+            win.launchMode = "";
             if (x.status === 503) {
                 var tn = tries || 0;
                 var je = null;
                 try { je = JSON.parse(x.responseText); } catch (et) {}
                 if (je && je.error && je.error !== "no_lan_ip") {
-                    setStatus(errText(je.error), "err");
+                    launchError(action, m, errText(je.error));
                     return;
                 }
                 var dt = (je && je.detail) || "";
-                if (tn < 10) {
+                if (tn < 10 && action !== "stop") {
                     win.netTries = tn + 1;
                     win.netWaiting = true;
                     setStatus("网络未就绪（" + win.whyText(dt) + "），正在等待 WiFi…（" + win.netTries + "/10）", "busy");
@@ -320,20 +377,25 @@ Window {
                     launchRetry.restart();
                     return;
                 }
-                setStatus("WiFi 未启动（" + win.whyText(dt) + "）：请先进入「E1 原生系统」联网后再回启动器", "err");
+                launchError(action, m, "WiFi 未启动（" + win.whyText(dt) + "）：请先进入「E1 原生系统」联网后再回启动器");
                 return;
             }
             var rs = rpcStatus(x);
             if (x.status !== 200 || rs.code !== "ok") {
-                setStatus("控制口 " + rs.text + "（HTTP " + x.status + "/" + rs.code + "）", rs.kind);
+                launchError(action, m, "控制口 " + rs.text + "（HTTP " + x.status + "/" + rs.code + "）", rs.kind);
                 return;
             }
             var j;
-            try { j = JSON.parse(x.responseText); } catch (e) { setStatus("响应格式错误", "err"); return; }
-            if (!j.ok) { setStatus(errText(j.error), "err"); return; }
+            try { j = JSON.parse(x.responseText); } catch (e) { launchError(action, m, "响应格式错误"); return; }
+            if (!j.ok) { launchError(action, m, errText(j.error)); return; }
             win.netWaiting = false;
             win.netTries = 0;
-            win.mode = j.mode;
+            win.mode = (j.mode === "drum" || j.mode === "synth") ? j.mode : "";
+            if (action === "stop") {
+                win.tokenExp = 0;
+                setStatus("状态：已停止", "idle");
+                return;
+            }
             splitUrl(j.url || "");
             win.tokenExp = j.exp || 0;
             setStatus(j.mode === "drum" ? "状态：鼓机运行中" : "状态：PicoLoop 运行中", "ok");
@@ -805,13 +867,13 @@ Window {
 
         HomePage {
             x: 320; y: 0
-            statusText: win.status
-            statusKind: win.statusKind
             idleOn: win.idleOn
             idleText: win.idleText()
-            shuffleText: win.shuffleLabel()
+            drumStatus: win.drumStatus()
+            drumColor: win.drumStatusColor()
+            shuffleStatus: win.shuffleLabel()
             shuffleColor: win.shuffleColor()
-            onDrumClicked: { win.resetIdle(); win.post("start", "drum") }
+            onDrumClicked: win.drumToggle()
             onShuffleClicked: { win.resetIdle(); win.shuffleToggle() }
             onActivity: win.resetIdle()
         }

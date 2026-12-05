@@ -19,6 +19,10 @@ MAP_FILE=${E1_MAP_FILE:-/tmp/e1-map.conf}
 STATE_FILE=${E1_STATE_FILE:-/tmp/e1-state.json}
 CMD_FIFO=${E1_CMD_FIFO:-/tmp/e1-cmd.fifo}
 PRESET_DIR=${E1_PRESET_DIR:-$BASE/presets}
+# User pad-layout presets: one .conf file per preset on the SD card so they
+# survive drumd/launcher restarts; active.conf points at the last loaded one.
+LAYOUT_DIR=${E1_LAYOUT_DIR:-$BASE/layout-presets}
+LAYOUT_ACTIVE=${E1_LAYOUT_ACTIVE:-$LAYOUT_DIR/active.conf}
 BT_MAC=${E1_BT_MAC:-57:05:F9:DA:62:17}
 BT_DEVICE_FILE=${E1_BT_DEVICE_FILE:-$BASE/bt-device.conf}
 BT_SCAN_PID=${E1_BT_SCAN_PID:-$BASE/bt-scan.pid}
@@ -224,6 +228,113 @@ is_mac() {
         [0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]) return 0 ;;
     esac
     return 1
+}
+
+# ---- pad-layout presets ----------------------------------------------------
+# File layout ($LAYOUT_DIR/<id>.conf, one key per line):
+#   name=<urlencoded name>  layout=0,1,...,15  m0..m15=<urlencoded MIDI spec>
+#   kit=<kit>  ts=<epoch>
+# Names/MIDI specs are stored urlencoded exactly as the page sends them; the
+# page decodes for display, so the shell never has to guess an encoding.
+layout_id_ok() {
+    case "$1" in p[0-9]*) lid_v=${1#p} ;; *) return 1 ;; esac
+    case "$lid_v" in ''|*[!0-9]*) return 1 ;; esac
+    return 0
+}
+
+layout_valid() {
+    case "$1" in ''|*[!0-9,]*) return 1 ;; esac
+    [ ${#1} -le 59 ] || return 1
+    lv_seen=" "; lv_n=0; lv_rest=$1
+    while [ -n "$lv_rest" ]; do
+        lv_cur=${lv_rest%%,*}
+        case "$lv_rest" in *,*) lv_rest=${lv_rest#*,} ;; *) lv_rest= ;; esac
+        case "$lv_cur" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$lv_cur" -le 15 ] || return 1
+        case "$lv_seen" in *" $lv_cur "*) return 1 ;; esac
+        lv_seen="$lv_seen$lv_cur "
+        lv_n=$((lv_n + 1))
+    done
+    [ "$lv_n" = 16 ]
+}
+
+# Only accept text the page produced with encodeURIComponent (percent triplets
+# plus unreserved ASCII).  This keeps names out of the line-oriented file
+# format's control characters.
+layout_enc_ok() {
+    case "$1" in ''|*[!A-Za-z0-9%._~+-]*) return 1 ;; esac
+    [ ${#1} -le 240 ] || return 1
+    lq_s=$1
+    while [ -n "$lq_s" ]; do
+        case "$lq_s" in
+            %*)
+                lq_h=${lq_s#%}
+                case "$lq_h" in
+                    [0-9A-Fa-f][0-9A-Fa-f]*) lq_s=${lq_h#??} ;;
+                    *) return 1 ;;
+                esac
+                ;;
+            *) lq_s=${lq_s#?} ;;
+        esac
+    done
+    return 0
+}
+
+layout_field() {
+    sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1 | tr -d '\r'
+}
+
+# The page joins its 16 per-pad MIDI specs (each encodeURIComponent'd) with
+# '|'.  An empty part is a pad without a manual mapping, which is legal.
+layout_map_ok() {
+    case "$1" in *[!A-Za-z0-9%._~+|]*) return 1 ;; esac
+    [ ${#1} -le 4000 ] || return 1
+    lm_bars=$(printf '%s' "$1" | tr -cd '|' | wc -c)
+    [ "$lm_bars" -eq 15 ] || return 1
+    printf '%s' "$1" | tr '|' '\n' | while IFS= read -r lm_p || [ -n "$lm_p" ]; do
+        [ -z "$lm_p" ] || layout_enc_ok "$lm_p" || exit 1
+    done
+}
+
+# Write one preset file.  Arguments: file, id, name(enc), layout csv,
+# kit(enc), ts, map(enc parts joined by '|').  tmp+mv keeps a crash from
+# leaving half a preset behind.
+layout_write_conf() {
+    lw_f=$1; lw_tmp=$1.$$
+    {
+        printf 'id=%s\nname=%s\nlayout=%s\nkit=%s\nts=%s\n' "$2" "$3" "$4" "$5" "$6"
+        lw_i=0
+        printf '%s\n' "$7" | tr '|' '\n' | while IFS= read -r lw_v; do
+            [ "$lw_i" -lt 16 ] || break
+            printf 'm%s=%s\n' "$lw_i" "$lw_v"
+            lw_i=$((lw_i + 1))
+        done
+    } > "$lw_tmp" 2>/dev/null && mv "$lw_tmp" "$lw_f"
+}
+
+layout_preset_json() {
+    lp_f=$1
+    lp_id=$(layout_field "$lp_f" id)
+    case "$lp_id" in p[0-9]*) ;; *) lp_id=$(basename "$lp_f" .conf) ;; esac
+    lp_name=$(layout_field "$lp_f" name)
+    lp_layout=$(layout_field "$lp_f" layout)
+    lp_kit=$(layout_field "$lp_f" kit)
+    lp_ts=$(layout_field "$lp_f" ts)
+    case "$lp_ts" in ''|*[!0-9]*) lp_ts=0 ;; esac
+    lp_arr=$(printf '%s\n' "$lp_layout" | tr ',' '\n' \
+             | while read -r lp_v; do printf '"%s",' "$lp_v"; done)
+    lp_arr=${lp_arr%,}
+    lp_map=
+    lp_i=0
+    while [ "$lp_i" -lt 16 ]; do
+        lp_v=$(layout_field "$lp_f" "m$lp_i")
+        lp_map="$lp_map$(printf '"%s",' "$(json_escape "$lp_v")")"
+        lp_i=$((lp_i + 1))
+    done
+    lp_map=${lp_map%,}
+    printf '{"id":"%s","name":"%s","layout":[%s],"map":[%s],"kit":"%s","ts":%s}' \
+        "$lp_id" "$(json_escape "$lp_name")" "$lp_arr" "$lp_map" \
+        "$(json_escape "$lp_kit")" "$lp_ts"
 }
 
 # Selected device is persisted by /api/bt connect, so the BLE MIDI bridge and
@@ -793,6 +904,15 @@ case "$path" in
             is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
         elif [ "$method" = POST ]; then
             has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
+        else
+            reply '405' 'text/plain' 'method not allowed'; exit 0
+        fi
+        ;;
+    /api/layout)
+        if [ "$method" = GET ]; then
+            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
+        elif [ "$method" = POST ]; then
+            has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
         else
             reply '405' 'text/plain' 'method not allowed'; exit 0
         fi
@@ -1544,6 +1664,38 @@ EOF
                 launch_gen_token || { reply '500' 'application/json; charset=utf-8' '{"ok":false,"error":"token_failed"}'; exit 0; }
                 changed=true
                 ;;
+            stop)
+                case "$lmode" in
+                    drum)
+                        if launch_drum_pid >/dev/null; then
+                            launch_save_kit
+                            sh "$BASE/stop-drum.sh" >/dev/null 2>&1 || :
+                            changed=true
+                        fi
+                        ;;
+                    synth)
+                        if launch_pid_valid "$BASE/picoloop.pid" 'picoloop_e1_headless'; then
+                            sh "$BASE/control.sh" stop >/dev/null 2>&1 || :
+                            changed=true
+                        fi
+                        ;;
+                    *)
+                        reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"bad_mode"}'
+                        exit 0
+                        ;;
+                esac
+                li=0
+                while [ "$(launch_mode)" != idle ] && [ "$li" -lt 5 ]; do
+                    sleep 1
+                    li=$((li+1))
+                done
+                lrmode=$(launch_mode)
+                lnow=$(date +%s)
+                reply '200' 'application/json; charset=utf-8' \
+                    "$(printf '{"ok":true,"action":"stop","mode":"%s","changed":%s,"now":%s}' \
+                        "$lrmode" "$changed" "$lnow")"
+                exit 0
+                ;;
             *)
                 reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"bad_action"}'
                 exit 0
@@ -1746,7 +1898,11 @@ EOF
             *action=trust*) bt_action=trust ;;
             *action=untrust*) bt_action=untrust ;;
         esac
-        bt_mac_req=$(printf '%s' "$body_in" | tr '&' '\n' | sed -n 's/^mac=//p' | head -1 | tr -d '\r')
+        # drum.html sends encodeURIComponent(mac); without decoding the
+        # colons stay %3A and every connect failed with {"error":"bad_mac"}
+        # (the page showed it as "连接失败（HTTP 400）").
+        bt_mac_req=$(printf '%s' "$body_in" | tr '&' '\n' | sed -n 's/^mac=//p' | head -1 \
+                     | tr -d '\r' | sed 's/%3[aA]/:/g; s/%2[dD]/-/g')
         # Native SogouE1 owns the BT stack in normal boots; in launcher mode
         # hci0 and bluetoothd are missing, which made every scan a silent
         # no-op.  Bring the same stack up on demand (idempotent, no config
@@ -1912,6 +2068,114 @@ EOF
         done
         reply '200' 'application/json; charset=utf-8' \
             "{\"path\":\"$(json_escape "$upath")\",\"parent\":\"$(json_escape "$parent")\",\"dirs\":[$dirs],\"files\":[$files]}"
+        ;;
+    /api/layout)
+        # User pad-layout presets (drum page "Pad Layout" area).  Stored on
+        # the SD card so a drumd/launcher restart does not lose them; the
+        # page re-applies active.conf on load.  All errors are explicit.
+        mkdir -p "$LAYOUT_DIR" 2>/dev/null || :
+        if [ "$method" = GET ]; then
+            lget_id=$(printf '%s' "$query" | tr '&' '\n' | sed -n 's/^id=//p' | head -1 | tr -d '\r')
+            if [ -n "$lget_id" ]; then
+                layout_id_ok "$lget_id" || { reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"bad_id"}'; exit 0; }
+                lf="$LAYOUT_DIR/$lget_id.conf"
+                [ -f "$lf" ] || { reply '404' 'application/json; charset=utf-8' '{"ok":false,"error":"no_preset"}'; exit 0; }
+                reply '200' 'application/json; charset=utf-8' "$(layout_preset_json "$lf")"
+                exit 0
+            fi
+            llist=
+            for lf in "$LAYOUT_DIR"/p*.conf; do
+                [ -f "$lf" ] || continue
+                lb=$(basename "$lf" .conf)
+                layout_id_ok "$lb" || continue
+                llist="$llist${llist:+,}$(layout_preset_json "$lf")"
+            done
+            lact=null
+            [ -f "$LAYOUT_ACTIVE" ] && lact=$(layout_preset_json "$LAYOUT_ACTIVE")
+            reply '200' 'application/json; charset=utf-8' \
+                "{\"ok\":true,\"active\":$lact,\"presets\":[$llist]}"
+            exit 0
+        fi
+
+        lfld() { printf '%s' "$body_in" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1 | tr -d '\r'; }
+        lact=$(lfld action)
+        lid=$(lfld id)
+        case "$lact" in
+            save)
+                lname=$(lfld name)
+                llayout=$(lfld layout)
+                lkit=$(lfld kit)
+                lmap=$(lfld map)
+                [ -n "$lname" ] && layout_enc_ok "$lname" \
+                    || { reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"bad_name"}'; exit 0; }
+                layout_valid "$llayout" \
+                    || { reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"bad_layout"}'; exit 0; }
+                [ -z "$lmap" ] && lmap='|||||||||||||||'
+                layout_map_ok "$lmap" \
+                    || { reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"bad_map"}'; exit 0; }
+                [ -z "$lkit" ] || layout_enc_ok "$lkit" \
+                    || { reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"bad_kit"}'; exit 0; }
+                # Overwrite in place when an id or the same name already
+                # exists, so presets keep a stable id across saves.
+                lsid=
+                if [ -n "$lid" ]; then
+                    layout_id_ok "$lid" || { reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"bad_id"}'; exit 0; }
+                    lsid=$lid
+                else
+                    for lf in "$LAYOUT_DIR"/p*.conf; do
+                        [ -f "$lf" ] || continue
+                        [ "$(layout_field "$lf" name)" = "$lname" ] || continue
+                        lsid=$(basename "$lf" .conf)
+                        break
+                    done
+                fi
+                if [ -z "$lsid" ]; then
+                    lts=$(date +%s 2>/dev/null || echo 0)
+                    lsid="p$lts"
+                    ln=1
+                    while [ -f "$LAYOUT_DIR/$lsid.conf" ]; do
+                        lsid="p$((lts + ln))"
+                        ln=$((ln + 1))
+                    done
+                fi
+                layout_id_ok "$lsid" || lsid="p$(date +%s 2>/dev/null || echo 0)"
+                [ -n "${lts:-}" ] || lts=$(date +%s 2>/dev/null || echo 0)
+                layout_write_conf "$LAYOUT_DIR/$lsid.conf" "$lsid" "$lname" "$llayout" "$lkit" "$lts" "$lmap" \
+                    || { reply '500' 'application/json; charset=utf-8' '{"ok":false,"error":"write_failed"}'; exit 0; }
+                # Keep the active copy in sync when the active preset is edited.
+                if [ -f "$LAYOUT_ACTIVE" ] && [ "$(layout_field "$LAYOUT_ACTIVE" id)" = "$lsid" ]; then
+                    cp "$LAYOUT_DIR/$lsid.conf" "$LAYOUT_ACTIVE.$$" 2>/dev/null \
+                        && mv "$LAYOUT_ACTIVE.$$" "$LAYOUT_ACTIVE" 2>/dev/null || :
+                fi
+                reply '200' 'application/json; charset=utf-8' \
+                    "$(printf '{"ok":true,"action":"save",%s' "$(layout_preset_json "$LAYOUT_DIR/$lsid.conf" | sed 's/^{//')")"
+                ;;
+            load)
+                layout_id_ok "$lid" || { reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"bad_id"}'; exit 0; }
+                lf="$LAYOUT_DIR/$lid.conf"
+                [ -f "$lf" ] || { reply '404' 'application/json; charset=utf-8' '{"ok":false,"error":"no_preset"}'; exit 0; }
+                cp "$lf" "$LAYOUT_ACTIVE.$$" 2>/dev/null \
+                    && mv "$LAYOUT_ACTIVE.$$" "$LAYOUT_ACTIVE" 2>/dev/null \
+                    || { reply '500' 'application/json; charset=utf-8' '{"ok":false,"error":"write_failed"}'; exit 0; }
+                reply '200' 'application/json; charset=utf-8' \
+                    "$(printf '{"ok":true,"action":"load",%s' "$(layout_preset_json "$LAYOUT_ACTIVE" | sed 's/^{//')")"
+                ;;
+            delete)
+                layout_id_ok "$lid" || { reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"bad_id"}'; exit 0; }
+                lf="$LAYOUT_DIR/$lid.conf"
+                [ -f "$lf" ] || { reply '404' 'application/json; charset=utf-8' '{"ok":false,"error":"no_preset"}'; exit 0; }
+                rm -f "$lf"
+                lwas=0
+                if [ -f "$LAYOUT_ACTIVE" ] && [ "$(layout_field "$LAYOUT_ACTIVE" id)" = "$lid" ]; then
+                    rm -f "$LAYOUT_ACTIVE"; lwas=1
+                fi
+                reply '200' 'application/json; charset=utf-8' \
+                    "$(printf '{"ok":true,"action":"delete","id":"%s","was_active":%s}' "$lid" "$lwas")"
+                ;;
+            *)
+                reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"bad_action"}'
+                ;;
+        esac
         ;;
     /api/drum)
         dq=$(printf '%s' "$query" | tr '&' '\n')

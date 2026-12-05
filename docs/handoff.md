@@ -343,3 +343,87 @@ adb shell 'sh /mnt/sdcard/e1-linux/e1web/shufflectl.sh stop && sh /mnt/sdcard/e1
 - 备份/回滚：设备上 `run.sh.bak-20261205-124152`（md5 `9d40ca975ef22ddbce7d1be5e074d93f`）、`bt-up.sh.bak-20261205-124152`（md5 `5c243dd78f7125dbdd6b318b774e2001`）。部署后 md5：`run.sh=24dfdbae19a41dc19cea4ed9a24aecec`、`bt-up.sh=4663e9694c6cb2eaf435ec019f38d10c`。
 - 未验证：真实手指点击图标（现场无人值守，只验证了与 QML 完全相同的 HTTP 请求）；启动器里常驻的 `run.sh` 是热替换前的旧实例（循环体已在内存中，继续用已加载的模块工作），新代码的冷启动行为以抽取复验为准，下次启动生效。
 - 施工痕迹清理：注入的 bridge 已还原为原版（md5 `08c14aa1332c03016ae8b21db7a1fe07`），`/mnt/sdcard/e1-stage/cmd.sh` 已删除，synth/engine 已 stop（launch 页 idle）；BT 保持在线，未重启设备。
+
+---
+
+## 9. 2026-12-05 追加批次（图标并排 / drum 400 / 学习映射 / 深色右对齐 / 布局预设 / 按钮 toggle）
+
+设备上的新文件（旧文件均留有 `.bak-20261205-*`）：
+
+| 文件 | 新 md5 | 备份 / 旧 md5 |
+| --- | --- | --- |
+| `e1web/api.sh` | `fa90f5e5c5fd98ffafc05015eeb6fd8f` | `api.sh.bak-20261205-1355` = `bd2f43d4…`；更早原件 `api.sh.bak-20261205-133656` = `9d8a7467…` |
+| `e1web/drum.html` | `6f199d53f56363f081a1953013233642` | `drum.html.bak-20261205-134311` = `62b3d939…`；原件 `…133656` = `b4023613…` |
+| `launcher/qml/main.qml` | `474a526d09d75a1af60a514e3bcd30b5` | `main.qml.bak-20261205-1355` = `d180e05c…` |
+| `launcher/qml/pages/HomePage.qml` | `02836241c0b2a1d46db562dcd0241900` | `HomePage.qml.bak-20261205-1355` = `3718c27c…` |
+| `launcher/qml/components/RadioIcons.qml` | `8928f4f487f1908c1bf8c75e1273841d` | 仓库旧版 `364e5c88…` |
+
+### 9.1 启动器 WiFi/BT 图标同一行
+
+`RadioIcons.qml` 从上下两行改为 42×20 的一行（蓝牙左、WiFi 右，各 20×20）。
+offscreen 运行主 QML 无 QML 报错；`radio-row.png` 为组件抓图。
+**未验证**：真实屏幕像素（DRM 直出，`/dev/fb0` 全零，抓不到屏）。
+
+### 9.2 drum 页“连接失败 http 400”根因
+
+页面对 `/api/bt` 提交的是 URL 编码 MAC（`AA%3ABB…`），后端未解码，MAC 校验失败，
+返回 400 `bad_mac`。`api.sh` 中 `bt_mac_req` 增加反转义（`%3A`→`:`，`%2D`→`-`）后，
+页面式 POST 返回 200，连接状态正常显示。同一套错误处理也覆盖下面的布局接口。
+
+### 9.3 drum 页按钮与主题行
+
+【结束学习】改名【学习映射】，移到【手动映射】上一行；说明文字放进默认收起的
+`<details id="learnhelp">`，点开才展开。【深色】主题按钮 `margin-left:auto` 靠右。
+
+### 9.4 Pad Layout 用户预设
+
+- 后端 `/api/layout`（GET 列表/单条；POST `action=save|load|delete`，沿用 `csrf=`）。
+- 存储：`e1web/layout-presets/p<epoch>.conf` + `active.conf`，tmp+mv 原子写。
+- 保存字段：16 个 pad 的**顺序**（`layout`，0–15 唯一）、**每个 pad 的 MIDI 映射**
+  （`m0..m15`）、**kit 名**（`kit`）、名字与时间戳。不含音频文件本身。
+- 错误码：`bad_id` / `bad_layout` / `bad_name` / `bad_map` / `bad_kit` / `bad_action` /
+  404 `no_preset`；不再用笼统 400。
+- 实测（设备）：存 PresetA（正序/kit r808）、PresetB（倒序/kit r909）→ 列表两项；
+  载入互切后 pad0 顺序分别为 0 / 15，kit 跟随；清 localStorage 并重启 drumd 后重开
+  `/drum`，active 仍为 PresetB；删除临时预设返回 `deleted:true`。
+  `active.conf` md5 `251e5fe2de890276e9f0b2e1324af520`（PresetB 时）。
+
+### 9.5 启动器主页/工具页统一 + 再点停止
+
+- 两页统一：名称左对齐 22 px 粗体，状态右对齐 16–20 px 粗体；运行绿色
+  `#35e07a`、进行中琥珀 `#fbbf24`、失败红、未启动灰 `#8fa3b5`；活动行边框
+  `#2e5d43`。主页删除了原来的汇总状态行，状态只在按钮右侧。
+- `/api/launch` 新增 `action=stop`：`drum` → `launch_save_kit` + `stop-drum.sh`；
+  `synth` → `control.sh stop`；等待最多 5 s 后按真实 pid 回报
+  `{"ok":true,"action":"stop","mode":"idle|drum|synth","changed":…}`；坏 mode 仍 400。
+- QML：`drumToggle()` / `picoloopToggle()` 按当前 `win.mode` 决定 start/stop；
+  停止成功清空 `win.mode`，行状态回到“未启动”；ShuffleDrummer 维持原有 start/stop。
+- 实测（设备，主机 curl）：
+  `start drum` → `{"ok":true,"mode":"drum","changed":true,…}`，`ps` 见 `drumd`、
+  `picoloop` 已退；`stop drum` → `{"ok":true,"action":"stop","mode":"idle","changed":true,…}`，
+  `ps` 无 `drumd`；`stop synth` → 同样 `mode":"idle","changed":true`，旧 picoloop pid
+  消失（重启后出现新 pid）；再次 stop 返回 `changed":false`；`mode=bogus` 返回
+  HTTP 400 `bad_mode`。
+- offscreen：主 QML 运行 8 s stderr 为空；主页停/运行两态与工具页抓图见
+  `work/home-stopped-v.png`、`home-running-v.png`、`tools-running-v.png`
+  （grabToImage 在设备上垂直翻转，已用 `ffmpeg -vf vflip` 校正后查看）。
+- **未验证**：真实手指点击（无输入注入通道）、真实屏幕像素；QML toggle 逻辑为
+  代码审查 + 同一 API 实测，不是手指点击闭环。
+
+### 9.6 回滚
+
+```sh
+# 设备侧（shell/adb 均可用时）
+D=/mnt/sdcard/e1-linux/e1web
+cp -p $D/api.sh.bak-20261205-1355 $D/api.sh
+cp -p $D/drum.html.bak-20261205-134311 $D/drum.html
+P=/userdata/system/launcher/qml
+cp -p $P/main.qml.bak-20261205-1355 $P/main.qml
+cp -p $P/pages/HomePage.qml.bak-20261205-1355 $P/pages/HomePage.qml
+# 启动器重启（不重启设备）：杀 qmlscene 后
+setsid /bin/sh /userdata/system/launcher/run.sh >>/tmp/e1launcher.log 2>&1 </dev/null &
+```
+
+桥接脚本已还原：`picoloop/tools/e1-ble-midi-bridge.sh` 回到原件
+`08c14aa1332c03016ae8b21db7a1fe07`；注入版留档 `.bak-injected-20261205`（`f93b5d85…`）。
+本次未重启设备；结束时 drum / picoloop 均未运行，启动器保持运行。
