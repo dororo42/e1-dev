@@ -758,8 +758,26 @@ function srcRender(b,status){
   var chosen=list.filter(function(d){return d.mac===sel.value})[0];
   var connected=chosen&&(status.mac===chosen.mac?btYes(status.connected):btYes(chosen.connected));
   var scanning=btYes(b.scanning)||btYes(status.scanning);
-  el('btinfo').textContent=(chosen?(chosen.name||chosen.mac)+' · '+(connected?'connected':'未连接'):'未选择设备')+(scanning?' · 扫描中':'');
-  el('btinfo').className='st'+(connected?' on':'');
+  /* Status must describe the whole MIDI chain, not just the radio link.
+     "Connected: yes" with a dead bridge, no engine holding the FIFO, or an
+     unsubscribed characteristic is NOT usable, so it must not read 可用 and
+     must not get the green .on state.  basis: /api/bt bridge=pidfile+cmdline,
+     engine=drumd/picoloop, midi=D-Bus GattCharacteristic1.Notifying. */
+  var sameDev=!!chosen&&status.mac===chosen.mac;
+  var bridge=sameDev&&btYes(status.bridge);
+  var midi=sameDev&&btYes(status.midi);
+  var engine=sameDev&&typeof status.engine==='string'?status.engine:'idle';
+  var ready=!!connected&&bridge&&midi&&engine!=='idle';
+  var label=chosen?(chosen.name||chosen.mac):'';
+  var chain;
+  if(!chosen)chain='未选择设备';
+  else if(!connected)chain=label+' · 未连接';
+  else if(engine==='idle')chain=label+' · 已连接 · 引擎未启动';
+  else if(!bridge)chain=label+' · 已连接 · 桥接未运行';
+  else if(!midi)chain=label+' · 已连接 · MIDI未订阅';
+  else chain=label+' · 已连接 · 可用('+(engine==='drum'?'鼓机':'合成器')+')';
+  el('btinfo').textContent=chain+(scanning?' · 扫描中':'');
+  el('btinfo').className='st'+(ready?' on':'');
   el('btpollmsg').textContent=status.last_error?'蓝牙错误：'+status.last_error:'';
   if(!scanPending)scanBusy=scanning;
   btControls();

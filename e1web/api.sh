@@ -376,6 +376,44 @@ bt_unlock() {
     rm -f "$BASE/.bt-operation.lock/pid"
     rmdir "$BASE/.bt-operation.lock" 2>/dev/null || :
 }
+bt_services_resolved() {
+    # This BlueZ build's `bluetoothctl info` prints Connected/Paired/Trusted
+    # but no ServicesResolved line, so grepping the text for it can never
+    # succeed: every connect ended in 503 bt_action_failed even with the link
+    # up.  Ask D-Bus for the real property instead.  Without gdbus, fall back
+    # to the Connected-only check the working baseline used.
+    command -v gdbus >/dev/null 2>&1 || return 0
+    bsr_dev=$(printf '%s' "$1" | tr 'a-f' 'A-F' | tr ':' '_')
+    bsr_hci=$(ls /sys/class/bluetooth 2>/dev/null | head -1)
+    [ -n "$bsr_hci" ] || bsr_hci=hci0
+    bsr_v=$(gdbus call --system --dest org.bluez \
+        --object-path "/org/bluez/$bsr_hci/dev_$bsr_dev" \
+        --method org.freedesktop.DBus.Properties.Get --timeout 3 \
+        org.bluez.Device1 ServicesResolved 2>/dev/null) || return 1
+    [ "$bsr_v" = '(<true>,)' ]
+}
+
+bt_midi_notifying() {
+    # True only when a bridge published the characteristic for THIS mac and
+    # D-Bus reports notifications on.  "Connected: yes" alone never meant the
+    # pad could play: the bridge must also have reached `notify on`.
+    command -v gdbus >/dev/null 2>&1 || return 1
+    bmn_dev=$(printf '%s' "$1" | tr 'a-f' 'A-F' | tr ':' '_')
+    bmn_char=
+    for bmn_f in /tmp/e1-drum-bridge/ble-midi-char /tmp/e1-bridge/ble-midi-char; do
+        [ -f "$bmn_f" ] || continue
+        bmn_cand=$(head -1 "$bmn_f" 2>/dev/null | tr -d '\r')
+        case "$bmn_cand" in
+            */dev_"$bmn_dev"/*) bmn_char=$bmn_cand; break ;;
+        esac
+    done
+    [ -n "$bmn_char" ] || return 1
+    bmn_v=$(gdbus call --system --dest org.bluez --object-path "$bmn_char" \
+        --method org.freedesktop.DBus.Properties.Get --timeout 3 \
+        org.bluez.GattCharacteristic1 Notifying 2>/dev/null) || return 1
+    [ "$bmn_v" = '(<true>,)' ]
+}
+
 bt_ctl() {
     bc_action=$1; bc_mac=$2
     bc_deadline=$(( $(date +%s) + 20 ))
@@ -388,7 +426,7 @@ bt_ctl() {
         bc_info=$(bt_get "$bc_mac")
         case "$bc_action" in
             connect) printf '%s\n' "$bc_info" | grep -q 'Connected: yes' &&
-                     printf '%s\n' "$bc_info" | grep -q 'ServicesResolved: yes' && return 0 ;;
+                     bt_services_resolved "$bc_mac" && return 0 ;;
             disconnect) printf '%s\n' "$bc_info" | grep -q 'Connected: no' && return 0 ;;
             trust) printf '%s\n' "$bc_info" | grep -q 'Trusted: yes' && return 0 ;;
             untrust) printf '%s\n' "$bc_info" | grep -q 'Trusted: no' && return 0 ;;
@@ -505,12 +543,29 @@ bt_status_json() {
     [ -n "$bt_name" ] || bt_name=unknown
     [ -n "$bt_rssi" ] || bt_rssi=unknown
     if bt_scanning; then bt_scanning_json=true; else bt_scanning_json=false; fi
+    # Report the whole MIDI chain, not just the radio link.  A pad can be
+    # Connected while the bridge is dead, no engine holds the FIFO, or the
+    # characteristic was never subscribed; none of those is "usable".
+    if launch_pid_valid "$BASE/drum-bridge.pid" 'e1-ble-midi-bridge.sh' ||
+       launch_pid_valid "$BASE/bridge.pid" 'e1-ble-midi-bridge.sh'; then
+        bt_bridge_json=yes
+    else
+        bt_bridge_json=no
+    fi
+    bt_engine_json=$(launch_mode)
+    if [ "$bt_connected" = yes ] && [ "$bt_bridge_json" = yes ] &&
+       bt_midi_notifying "$bt_mac_now"; then
+        bt_midi_json=yes
+    else
+        bt_midi_json=no
+    fi
     # Historical bt.log failures must not masquerade as the current result.
     bt_last_error=$(cat "$BASE/bt-last-error" 2>/dev/null || :)
     [ "$bt_connected" != yes ] || bt_last_error=
-    printf '{"mac":"%s","connected":"%s","paired":"%s","trusted":"%s","name":"%s","rssi":"%s","scanning":%s,"last_error":"%s"}' \
+    printf '{"mac":"%s","connected":"%s","paired":"%s","trusted":"%s","name":"%s","rssi":"%s","scanning":%s,"bridge":"%s","engine":"%s","midi":"%s","last_error":"%s"}' \
         "$bt_mac_now" "$(json_escape "$bt_connected")" "$(json_escape "$bt_paired")" \
         "$(json_escape "$bt_trusted")" "$(json_escape "$bt_name")" "$(json_escape "$bt_rssi")" "$bt_scanning_json" \
+        "$bt_bridge_json" "$bt_engine_json" "$bt_midi_json" \
         "$(json_escape "$bt_last_error")"
 }
 
@@ -1901,6 +1956,14 @@ EOF
                         "$(printf '{"ok":true,"action":"%s","mac":"%s","verified":true}' "$bt_action" "$bt_mac_req")"
                 else
                     printf '%s failed for %s\n' "$bt_action" "$bt_mac_req" > "$BASE/bt-last-error"
+                    # A failed connect must not leave the bridge paused forever.
+                    # bt-paused only exists to keep the bridge quiet while the
+                    # operation runs; leaving it set after a 503 disabled MIDI
+                    # input until some later successful connect removed it.
+                    # disconnect keeps the marker: the user asked to stay off.
+                    if [ "$bt_action" = connect ]; then
+                        rm -f "$BASE/bt-paused"
+                    fi
                     reply '503' 'application/json; charset=utf-8' \
                         "$(printf '{"ok":false,"error":"bt_action_failed","action":"%s","mac":"%s"}' "$bt_action" "$bt_mac_req")"
                 fi

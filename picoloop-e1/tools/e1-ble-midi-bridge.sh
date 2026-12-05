@@ -1,82 +1,263 @@
 #!/bin/sh
 set -eu
 
-MAC=57:05:F9:DA:62:17
-CHAR=/org/bluez/hci0/dev_57_05_F9_DA_62_17/service0070/char0071
-CHAR_SHORT=/service0070/char0071
+# The Web UI persists the picked device in bt-device.conf; fall back to the
+# SMC-PAD default only when nothing was selected yet.
+MAC_DEFAULT=${E1_BT_MAC:-57:05:F9:DA:62:17}
+BT_CONF=${E1_BT_CONF:-/mnt/sdcard/e1-linux/e1web/bt-device.conf}
+# Standard BLE MIDI service / characteristic UUID (MIDI over BLE spec).
+MIDI_UUID=7772e5db-3868-4112-a1a9-f2669d106bf3
 FIFO=${E1_MIDI_FIFO:-/tmp/e1-picoloop-midi.fifo}
+# BLE framing demux; copied to RAM by control.sh together with this script.
+FILTER=${E1_MIDI_FILTER:-/tmp/e1-ble-midi-filter.awk}
 # Runtime files live in RAM: /mnt/sdcard (ext2 on eMMC) has logged read
 # errors, and a failed mkfifo/append must not kill the supervisor.
 BASE=${E1_BRIDGE_BASE:-/tmp/e1-bridge}
 LOG=$BASE/ble-midi-bridge.log
 HEXLOG=$BASE/ble-midi-hex.log
 CTRL=$BASE/ble-midi-btctl.in
+RAW=$BASE/ble-midi-btctl.out
+FILTER_IN=$BASE/ble-midi-filter.in
+HEX=$BASE/ble-midi-reader.in
+DISCOVERY=$BASE/ble-midi-discovery.log
+# Shared with API disconnect/connect; only the API clears this marker.
+PAUSED=${E1_BT_PAUSED:-/mnt/sdcard/e1-linux/e1web/bt-paused}
+# Web SCAN cooperation: BlueZ cancels an ongoing inquiry whenever a client
+# connects.  The bridge retries "connect" every few seconds, so a scan
+# started right after PicoLoop came up was canceled before it found anything.
+# api.sh maintains this marker for exactly the lifetime of a scan; while it
+# is set the bridge delays its connect attempts instead of killing the scan.
+SCAN_ACTIVE=${E1_BT_SCAN_ACTIVE:-/mnt/sdcard/e1-linux/e1web/bt-scan.active}
+SCAN_PID=${E1_BT_SCAN_PID:-/mnt/sdcard/e1-linux/e1web/bt-scan.pid}
+
+scan_running() {
+    [ -f "$SCAN_ACTIVE" ] || return 1
+    sp=$(cat "$SCAN_PID" 2>/dev/null || :)
+    [ -n "$sp" ] || return 1
+    kill -0 "$sp" 2>/dev/null || return 1
+    sc=$(tr '\0' ' ' < "/proc/$sp/cmdline" 2>/dev/null || :)
+    case "$sc" in *bluetoothctl*) ;; *) return 1 ;; esac
+    case "$sc" in *"scan on"*) return 0 ;; esac
+    return 1
+}
+
+ensure_fifo() {
+    [ -p "$1" ] && return 0
+    # Do not unlink even a conflicting file: never replace an existing inode.
+    if [ -e "$1" ] || [ -L "$1" ]; then
+        printf 'not a FIFO: %s\n' "$1" >>"$LOG"
+        return 1
+    fi
+    mkfifo "$1" || [ -p "$1" ]
+}
 
 mkdir -p "$BASE"
-# Never recreate an existing FIFO: a running picoloop holds the old inode.
-if [ ! -p "$FIFO" ]; then
-    rm -f "$FIFO"
-    mkfifo "$FIFO"
-fi
+for f in "$FIFO" "$CTRL" "$RAW" "$FILTER_IN" "$HEX"; do
+    ensure_fifo "$f" || exit 1
+done
 
-CMD=
-PIPE=
+BT_PID=
+TEE_PID=
+AWK_PID=
+READER_PID=
+CTRL_OPEN=0
+SESSION=0
+CONNECTING=0
+stop_children() {
+    for p in "$@"; do
+        [ -n "$p" ] && kill "$p" 2>/dev/null || :
+    done
+    # Bound shutdown even if a stage is stuck writing to a FIFO.
+    sleep 1
+    for p in "$@"; do
+        [ -n "$p" ] || continue
+        kill -KILL "$p" 2>/dev/null || :
+        wait "$p" 2>/dev/null || :
+    done
+}
+
 cleanup() {
-    [ -n "$CMD" ] && kill "$CMD" 2>/dev/null || :
-    [ -n "$PIPE" ] && kill "$PIPE" 2>/dev/null || :
-    CMD=
-    PIPE=
+    [ "$SESSION" -eq 1 ] || return 0
+    stop_children "$BT_PID" "$TEE_PID" "$AWK_PID" "$READER_PID"
+    BT_PID= TEE_PID= AWK_PID= READER_PID=
+    if [ "$CTRL_OPEN" -eq 1 ]; then
+        exec 3>&-
+        CTRL_OPEN=0
+    fi
+    if [ "$CONNECTING" -eq 1 ]; then
+        cat "$DISCOVERY" >>"$LOG" 2>/dev/null || :
+        CONNECTING=0
+    fi
+    # Stop all writers before best-effort all-notes-off. Read-write avoids
+    # blocking on FIFO open when the engine is gone; keep its inode intact.
+    if [ -p "$FIFO" ]; then
+        ( exec 3<>"$FIFO" 2>/dev/null && printf '\200\200\263\000' >&3 ) 2>/dev/null || :
+    fi
+    SESSION=0
 }
 trap cleanup EXIT
-trap 'cleanup; exit 0' INT TERM
+trap 'exit 0' INT TERM
 
-run_once() {
-    rm -f "$CTRL"
-    mkfifo "$CTRL" || return 1
+current_mac() {
+    m=
+    if [ -f "$BT_CONF" ]; then
+        m=$(sed -n 's/^mac=//p' "$BT_CONF" 2>/dev/null | head -1 | tr -d '\r')
+    fi
+    case "$m" in
+        [0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]) printf '%s' "$m" | tr 'a-f' 'A-F' ;;
+        *) printf '%s' "$MAC_DEFAULT" | tr 'a-f' 'A-F' ;;
+    esac
+}
 
-    {
-        printf 'connect %s\n' "$MAC"
-        sleep 3
-        printf 'menu gatt\n'
-        printf 'select-attribute %s\n' "$CHAR"
-        printf 'notify on\n'
-        sleep 1000000
-    } >"$CTRL" &
-    CMD=$!
-
-    bluetoothctl <"$CTRL" 2>&1 | tee -a "$LOG" | awk -v want="$CHAR_SHORT" '
+# Read this session's live list-attributes output. Reset the candidate on
+# every object/record, so another device/service/descriptor cannot supply UUID.
+discover_char() {
+    awk -v uuid="$MIDI_UUID" -v mac="$MAC" '
+        function stripANSI(s) {
+            gsub(/\033\[[0-?]*[ -\/]*[@-~]/, "", s)
+            gsub(/\r/, "", s)
+            return s
+        }
+        BEGIN { gsub(/:/, "_", mac); device = "/dev_" tolower(mac) "/" }
         {
-            line = $0
-            if (index(line, "Value:") && index(line, want)) {
-                seen = 1
-                next
+            line = stripANSI($0)
+            if (line ~ /(^|[[:space:]])(Primary Service|Secondary Service|Characteristic|Descriptor)([[:space:]]|$)/) p = ""
+            if (match(line, /\/org\/bluez\/[^[:space:]]+/)) {
+                p = substr(line, RSTART, RLENGTH)
+                # BusyBox awk ends an ERE literal at the first unescaped '/',
+                # even inside a bracket expression: [^/] made the whole regex
+                # '^\/org\/bluez\/[^' and every discovery died with
+                # "bad regex ... Invalid regular expression", so notify on was
+                # never reached.  Escape it as [^\/].
+                if (p !~ /^\/org\/bluez\/[^\/]+\/dev_[^\/]+\/service[0-9A-Fa-f]+\/char[0-9A-Fa-f]+$/ || index(tolower(p), device) == 0) p = ""
             }
-            if (seen) {
-                sub(/^.*#/, "", line)
-                n = split(line, a, /[[:space:]]+/)
-                hex = ""
-                for (i = 1; i <= n; i++) {
-                    if (a[i] ~ /^[0-9a-fA-F][0-9a-fA-F]$/) hex = hex a[i]
-                    else if (hex != "") break
-                }
-                if (hex != "") print hex
-                seen = 0
+            n = split(line, a, /[[:space:]]+/)
+            for (i = 1; i <= n; i++) {
+                if (tolower(a[i]) == uuid && p != "") { print p; exit }
             }
         }
-    ' | while IFS= read -r hex; do
-        printf '%s\n' "$hex" >>"$HEXLOG"
-        rest=$hex
-        while [ -n "$rest" ]; do
-            byte=${rest%${rest#??}}
-            rest=${rest#??}
-            dec=$((0x$byte))
-            oct=$(printf '%03o' "$dec")
-            printf "\\$oct" >>"$FIFO"
-        done
-    done &
-    PIPE=$!
+    ' "$DISCOVERY"
+}
 
-    wait "$PIPE"
+session_allowed() {
+    [ ! -e "$PAUSED" ] && [ "$(current_mac)" = "$MAC" ]
+}
+
+property_true() {
+    value=$(gdbus call --system --dest org.bluez --object-path "$1" \
+        --method org.freedesktop.DBus.Properties.Get --timeout 2 "$2" "$3" 2>/dev/null) || return 1
+    [ "$value" = '(<true>,)' ]
+}
+
+device_ready() {
+    property_true "$DEVICE" org.bluez.Device1 Connected &&
+        property_true "$DEVICE" org.bluez.Device1 ServicesResolved
+}
+
+children_alive() {
+    for p in "$BT_PID" "$TEE_PID" "$AWK_PID" "$READER_PID"; do
+        [ -n "$p" ] && kill -0 "$p" 2>/dev/null || return 1
+    done
+}
+
+run_once() {
+    MAC=$(current_mac)
+    session_allowed || return 1
+    # Never fall through after a timed scan wait; the supervisor retries later.
+    scan_running && return 1
+    if [ ! -f "$FILTER" ]; then
+        printf 'midi filter missing: %s\n' "$FILTER" >>"$LOG"
+        return 1
+    fi
+    command -v gdbus >/dev/null 2>&1 || return 1
+
+    SESSION=1
+    exec 3<>"$CTRL"
+    CTRL_OPEN=1
+    CONNECTING=1
+    bluetoothctl 3>&- <"$CTRL" >"$DISCOVERY" 2>&1 &
+    BT_PID=$!
+    session_allowed || return 1
+    scan_running && return 1
+    # Keep stdin open until asynchronous connection AND service resolution.
+    # One connect only: subscription below must not cancel a newly started scan.
+    printf 'connect %s\nmenu gatt\n' "$MAC" >&3
+    deadline=$(( $(date +%s) + 20 ))
+    ready=0
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        session_allowed || return 1
+        scan_running && return 1
+        kill -0 "$BT_PID" 2>/dev/null || return 1
+        printf 'list-attributes %s\n' "$MAC" >&3
+        CHAR=$(discover_char) || CHAR=
+        if [ -n "$CHAR" ]; then
+            # Use the actual discovered object, not an invented property path.
+            DEVICE=${CHAR%/service*}
+            if device_ready; then ready=1; break; fi
+        fi
+        sleep 1
+    done
+    if [ "$ready" -ne 1 ]; then
+        printf 'connect/services/MIDI discovery not ready on %s\n' "$MAC" >>"$LOG"
+        return 1
+    fi
+    stop_children "$BT_PID"
+    BT_PID=
+    cat "$DISCOVERY" >>"$LOG" 2>/dev/null || :
+    CONNECTING=0
+    # Closing the last control fd also discards unread discovery commands.
+    exec 3>&-
+    exec 3<>"$CTRL"
+    session_allowed || return 1
+    CHAR_SHORT=${CHAR#"$DEVICE"}
+    printf 'bridging %s %s\n' "$MAC" "$CHAR" >>"$LOG"
+    # Publish the characteristic this session actually selected so api.sh can
+    # ask D-Bus whether notifications are on (real MIDI readiness, not just
+    # "Connected: yes").  RAM only; a stale path reports Notifying=false.
+    printf '%s\n' "$CHAR" >"$BASE/ble-midi-char" 2>/dev/null || :
+
+    # Separate FIFO stages make $! the real process for each stage, not just
+    # the last shell in a pipeline. Children must not inherit the stdin keeper.
+    (
+        trap - EXIT INT TERM
+        exec 3>&-
+        while IFS= read -r hex; do
+            printf '%s\n' "$hex" >>"$HEXLOG"
+            rest=$hex
+            while [ -n "$rest" ]; do
+                byte=${rest%${rest#??}}
+                rest=${rest#??}
+                dec=$((0x$byte))
+                oct=$(printf '%03o' "$dec")
+                printf "\\$oct" >>"$FIFO"
+            done
+        done <"$HEX"
+    ) &
+    READER_PID=$!
+    awk -v want="$CHAR_SHORT" -f "$FILTER" 3>&- <"$FILTER_IN" >"$HEX" &
+    AWK_PID=$!
+    tee -a "$LOG" 3>&- <"$RAW" >"$FILTER_IN" &
+    TEE_PID=$!
+    bluetoothctl 3>&- <"$CTRL" >"$RAW" 2>&1 &
+    BT_PID=$!
+    session_allowed || return 1
+    printf 'menu gatt\nselect-attribute %s\nnotify on\n' "$CHAR" >&3
+    notify_deadline=$(( $(date +%s) + 10 ))
+    while session_allowed; do
+        children_alive || return 1
+        if ! device_ready; then
+            printf 'device properties unavailable/not ready: %s\n' "$MAC" >>"$LOG"
+            return 1
+        fi
+        # StartNotify is asynchronous; allow it a grace period, then watch it
+        # even when the selected MAC and bluetoothctl process have not changed.
+        if [ "$(date +%s)" -ge "$notify_deadline" ] &&
+            ! property_true "$CHAR" org.bluez.GattCharacteristic1 Notifying; then
+            printf 'notification property unavailable/not true: %s\n' "$CHAR" >>"$LOG"
+            return 1
+        fi
+        sleep 2
+    done
 }
 
 # Supervisor loop: if bluetoothctl exits (BLE disconnect, BlueZ restart),

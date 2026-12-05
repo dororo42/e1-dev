@@ -738,6 +738,11 @@ bash /home/doro/reader-deploy/b-batch-verify.sh   # 内含 live-contract 18/18
 
 ### 12.3 sd-auth2 复核结论：**不部署**（授权仍被绕过，本轮更新只清遥测）
 
+> **本节结论已被用户指令推翻，见 §13.6。** 用户明确 `/home/doro/sd-auth2/` 是
+> 授权项目、供本地研究使用，要求按原样部署最新内容，不得再以「授权/域名」为由
+> 拒绝。下文保留为当时的取证记录（文件清单/md5 差异仍然有效），但「不部署」
+> 不再是当前状态：设备 `:18090` 现已运行 sd-auth2 的 675 文件版本。
+
 本轮（用户 20:57–21:01 更新后）重新取证的当前状态：
 
 | 项目 | 144 `/home/doro/sd-auth2/shuffledrummer-offline` | 设备 `:18090` webroot |
@@ -879,3 +884,315 @@ sh /home/doro/reader-deploy/sd-auth2-diff.sh
 - main.qml：`cp main.qml.bak-qr-20261205-205743 main.qml` 后跑
   `/tmp/restart-launcher.sh`；测试回滚用 `tst_swipe.qml` 的上一版。
 - ShuffleDrummer webroot 本轮**未改动**，无需回滚。
+
+## 13. SMC-PAD「已连接却不出声 / 连接报 503」回归定位与修复 + sd-auth2 部署（2026-12-05 22:10）
+
+用户关键线索：同一台机器上 picoloop 与 drummer 的蓝牙配对**之前一直正常**，
+是这两天项目改动过程中反复出错。本轮按**回归排查**做，结论：**bond 没丢，
+是三处 12-05 的脚本改写把链路打断**，全部定位到文件/行级并已修复实测。
+
+### 13.1 现状 vs 可用基线：配对凭证完好，无需重新配对
+
+BlueZ 存储在本机是 `/userdata/cfg/lib/bluetooth/`（**不是** `/var/lib/bluetooth`，
+后者不存在）。SMC-PAD 记录仍在：
+
+```
+/userdata/cfg/lib/bluetooth/C4:F1:D1:51:84:3A/57:05:F9:DA:62:17/info   (937B, mtime 12-05 21:55)
+[General] Trusted=true  Blocked=false
+[ConnectionParameters] [IdentityResolvingKey] [RemoteSignatureKey]
+[LocalSignatureKey] [LongTermKey] [SlaveLongTermKey]
+bluetoothctl info 57:05:F9:DA:62:17 → Paired: yes / Trusted: yes / Connected: yes
+```
+
+- hci0 BD `C4:F1:D1:51:84:3A`，SMC-PAD `57:05:F9:DA:62:17`。
+- 反复 `rfkill` 断电上电、重载 `hci_uart`、restart bluetoothd **没有**清掉
+  bond：LTK/SlaveLTK/IRK 齐全，Trusted 仍为 true，连接后 info 只是被刷新。
+  本轮**未**重新配对、**未**改 trusted/auto 标记（本来就对）。
+- 本 build 的 `bluetoothctl info` **不打印 ServicesResolved 行**（只有
+  Name/Alias/Appearance/Icon/Paired/Trusted/Blocked/Connected/LegacyPairing/UUIDs）；
+  该属性只能问 D-Bus。这一点是 503 的直接成因（见 13.2 缺陷 2）。
+- 启动顺序核实无误：`start-drum.sh` 先 `control.sh stop` → 杀旧 bridge/drumd →
+  `start.sh`(inetd) → `rm -f` + `mkfifo /tmp/e1-drum.cmd /tmp/e1-drum-midi.fifo` →
+  起 drumd（读端 fd=4 持卡）→ 从 `$DRUM/../picoloop/tools/` 拷 bridge+filter 到
+  /tmp → 起 bridge。bridge 的 `ensure_fifo()` 只创建、**绝不替换已存在 inode**。
+  `control.sh`（synth）拷的是**同一个源文件**，所以一个坏文件同时打断两条路径。
+
+### 13.2 三处回归（文件/命令级定位）
+
+**缺陷 1（主因）：bridge 的 awk 正则在 BusyBox 下恒报错，MIDI 通知从未订阅。**
+
+- 文件：`/mnt/sdcard/e1-linux/picoloop/tools/e1-ble-midi-bridge.sh`
+- 设备 mtime **12-05 17:58**，9129B，md5 `e914beacc5c0e312f6e3e7421076a7ef`。
+  该版本**存在于任何 repo 提交与 12-03 备份之外**（repo 各历史版本 md5：
+  9b497814/da0afc31/777a92d4/8a0991da/329b4478/a8f361e0/d8d937a4/d17febbd；
+  12-03 备份 = `08c14aa1332c03016ae8b21db7a1fe07`）。即 17:58 那次改写引入。
+- 坏行（旧 127 行，`discover_char()` 内）：
+
+```awk
+if (p !~ /^\/org\/bluez\/[^/]+\/dev_[^/]+\/service[0-9A-Fa-f]+\/char[0-9A-Fa-f]+$/ || …) p = ""
+```
+
+- BusyBox awk v1.27.2（`/usr/bin/awk -> ../../bin/busybox`）在**第一个未转义 `/`**
+  处结束 ERE 字面量，**即使在 `[...]` 内**：整个正则被截成 `^\/org\/bluez\/[^`，
+  每行都抛 `awk: bad regex '^\/org\/bluez\/[^': Invalid regular expression`。
+  最小复现：`[^[:space:]]` → MATCH1_OK；`[^/]` → bad regex；`[^\/]` → MATCH3_OK_ESCAPED。
+- 后果链：CHAR 永远解析不出 → `select-attribute` / `notify on` 从未发出 →
+  `Notifying=false` → pad 敲了没有 BLE 通知 → 网页却因 `Connected: yes` 显示已连接。
+- 实证：`drum-bridge.log` 674 行 bad regex；`ble-midi-bridge.log` 涨到
+  **30,773,474B**。而**真实 MIDI 曾经流过**：`/tmp/e1-drum-bridge/ble-midi-hex.log`
+  13189B、mtime **16:28**（含 `808099377f`/`8080893740` 等），即 17:58 改写**之前**。
+  这就是「之前正常、这两天坏」的时间线证据。
+- 基线 `08c14aa1` 的 `discover_char` 用
+  `/\/org\/bluez\/.*\/char[0-9A-Fa-f]+[[:space:]]*$/`（括号内无裸 `/`），且只要求
+  `Connected: yes` —— 基线**有**自动连接与订阅，坏的是 17:58 改写版，不是「还原成
+  原版少了订阅步骤」。
+- 修复：两处 `[^/]` → `[^\/]`（新 132 行）。部署后 bad regex 计数 **0**。
+
+**缺陷 2：`/api/bt action=connect` 恒 503。**
+
+- 文件：`/mnt/sdcard/e1-linux/e1web/api.sh`，`bt_ctl()` connect 分支旧 **391 行**：
+
+```sh
+printf '%s\n' "$bc_info" | grep -q 'ServicesResolved: yes' && return 0 ;;
+```
+
+- 本 build 的 `bluetoothctl info` 从不输出该行 → 条件永假 → 即使链路已起也返回
+  `503 {"ok":false,"error":"bt_action_failed"}`，`bt-last-error` 写
+  `connect failed for 57:05:F9:DA:62:17`。基线期 api.sh 只查 `Connected: yes`。
+- 修复：新增 `bt_services_resolved()`（新 379 行）用 `gdbus` 问
+  `org.bluez.Device1 ServicesResolved`，connect 判定改为
+  `grep -q 'Connected: yes' && bt_services_resolved "$mac"`（新 429 行）；
+  无 gdbus 时退回基线的 Connected-only 行为。
+
+**缺陷 3：连接失败把 bridge 永久暂停。**
+
+- 旧 api.sh **1893 行**在 connect|disconnect 前 `: > "$BASE/bt-paused"`，
+  只有**成功**路径（旧 1898 行）删除它。503 之后标记残留 →
+  bridge `session_allowed()` 恒假 → 即使修好 awk，bridge 也不跑。
+- 修复：失败路径若 `action=connect` 也 `rm -f bt-paused`（新 1965 行）；
+  disconnect 仍保留标记（用户要求保持关闭）。
+
+### 13.3 本轮 md5 与备份（设备路径，全部先备份后改）
+
+| 文件 | 旧 md5 | 新 md5 | 备份 |
+|---|---|---|---|
+| `picoloop/tools/e1-ble-midi-bridge.sh` | `e914beacc5c0e312f6e3e7421076a7ef` | `04b9c9244a53cb4320338f7da23229d6` | `.bak-btfix-20261205-215002`（=e914beac） |
+| `e1web/api.sh`（缺陷 2） | `f4ecbd5c8bd76452869b4ad08bae7563` | `1db59651888d49ce8f60437c2ca09c5c` | `.bak-btfix-20261205-215002`（=f4ecbd5c） |
+| `e1web/api.sh`（缺陷 3+状态） | `1db59651888d49ce8f60437c2ca09c5c` | `397d20d730edebb55c19b9ce65ff6ddc` | `.bak-btpause-20261205-215456`（=1db59651） |
+| `e1web/drum.html`（状态对齐） | `5535cf899fbc03682d991b09aea7488e` | `6d413c19f165a628a7152e7d3e73ccea` | `.bak-btfix-20261205-215002`（=5535cf89） |
+
+- RAM 副本与源一致：`/tmp/e1-ble-midi-bridge.sh` = `04b9c924…`；
+  filter `/tmp/e1-ble-midi-filter.awk` = `a8ce3339b6e5214b9f3dae2963239d58`（本身干净，未改）。
+- `sh -n` 语法门：api.sh OK、bridge OK。api.sh 由 inetd 每请求重读，无需重启服务。
+- 30MB 坏日志先归档 `tail -200` 到
+  `/tmp/ble-midi-bridge-log-tail-20261205-215002.txt`（8074B）再截断为 0。
+- bridge 另新增一行（新 217 行）：把本会话真正选中的特征路径写到
+  `$BASE/ble-midi-char`（仅 RAM），供 api.sh 问 `Notifying` 用；陈旧路径自然报 false。
+
+### 13.4 已验证：链路逐段 + 闭环（输出见会话 `device/*.out`）
+
+| 段 | 证据 |
+|---|---|
+| hci0 / 配对 | `bluetoothctl info` Paired/Trusted/Connected 全 yes；bond 文件见 13.1 |
+| 扫描 | `POST /api/bt action=scan` → **200**，`/api/bt/devices` 含 SMC-PAD |
+| 断开 | `action=disconnect` → 200，`connected:no`、`midi:no`、`bt-paused` 生成 |
+| 连接 | `action=connect` → **200 `{"ok":true,"action":"connect","mac":"57:05:F9:DA:62:17","verified":true}`**，`bt-paused` 被删 |
+| BLE 订阅 | `gdbus … /org/bluez/hci0/dev_57_05_F9_DA_62_17/service0070/char0071 org.bluez.GattCharacteristic1 Notifying` → **`(<true>,)`**；bridge 日志 `Notifying: yes` / `Notify started` |
+| bridge 存活 | `drum-bridge.pid=16995 alive=yes`，子进程 awk 17410 / tee 17411 / bluetoothctl 17412；bad regex **0** |
+| FIFO | `/tmp/e1-drum-midi.fifo` 存在，drumd 16883 持读端 |
+| drumd→ALSA | card0 `state: RUNNING owner_pid 16883` |
+
+**合成注入闭环（明确标注：不是人手敲 pad）**，两级分别证明 bridge 下游各段：
+
+```
+stage1 写 /tmp/e1-drum-bridge/ble-midi-filter.in：
+  [/service0070/char0071] Value: 80 80 99 34 7f   → awk 解帧 → reader.in → FIFO
+stage2 写 /tmp/e1-drum-bridge/ble-midi-reader.in：
+  808099357f                                     → 直接进字节转换 → FIFO
+hex.log 尾部新增：808099347f / 8080893440 / 808099357f / 8080893540
+drumd state：midi_seq 1→2、last="note 53 127"、last_pad=1、hits 0→1、peak=28381
+card0：RUNNING，owner=drumd 16883
+```
+
+前一轮直接写 MIDI FIFO 的注入同样得到 `midi_seq 1→2`、`last="note 52 127"`、
+`peak=28380`。两次都证明 **FIFO→drumd→ALSA 出声**通路完好。
+
+**picoloop 那条路径复测（未被弄坏）**：`start mode=synth` →
+`engine:"synth", bridge:"yes", midi:"yes"`，`/tmp/e1-bridge/ble-midi-char` 写出、
+Notifying true、bridge.log bad regex 0、picoloop 持卡；再切回 drum →
+`midi:"yes"`、**kit r909 保留**。
+
+**部署后互斥矩阵复测**（`device/mutex-matrix.out`）：
+
+| 阶段 | launch 返回 | card0 owner | shuffle/reader |
+|---|---|---|---|
+| drum 基线 | — | 21099（drumd） | 18090/18095 全 200 |
+| start synth | `mode:synth, changed:true` | **11813（picoloop）** | 全 200，`engine:synth, midi:yes` |
+| start drum | `mode:drum, changed:true` | **16883（drumd）** | 全 200，`engine:drum, midi:yes`，kit r909 |
+
+e1rs 两实例全程存活且 bind 未变：`PID 11509 E1RS_BIND=0.0.0.0:18090`、
+`PID 27903 E1RS_BIND=0.0.0.0:18095`。未重启 E1，未动 E1RS_BIND 闸门。
+
+### 13.5 已验证：右侧状态与真实链路对齐
+
+`/api/bt` 新增 `bridge`/`engine`/`midi` 三个字段，判定依据全部来自真实进程与 D-Bus：
+
+- `bridge` = `drum-bridge.pid` 或 `bridge.pid` 存活且 cmdline 含 `e1-ble-midi-bridge.sh`；
+- `engine` = `launch_mode()`（drum/synth/idle）；
+- `midi` = `connected=yes` **且** bridge 存活 **且** `ble-midi-char` 指向本机 MAC 的
+  特征 `Notifying=true`（gdbus）。
+
+`drum.html` `srcRender()` 据此分级显示，**BT 已连但桥接/引擎缺失不再显示「可用」**：
+
+| 真实状态 | 显示 | class |
+|---|---|---|
+| 全通 | `SMC-PAD · 已连接 · 可用(鼓机)` | `st on` |
+| 引擎未起 | `… · 已连接 · 引擎未启动` | `st` |
+| bridge 不在 | `… · 已连接 · 桥接未运行` | `st` |
+| 未订阅 | `… · 已连接 · MIDI未订阅` | `st` |
+| BT 断开 | `… · 未连接` | `st` |
+| synth 全通 | `… · 可用(合成器)` | `st on` |
+
+真实页面 `http://192.168.2.194:18080/drum`（200，61255B）实测显示
+`SMC-PAD · 已连接 · 可用(鼓机)` / `st on`；其余五档用**标注为 mock** 的状态驱动
+逐档验证文案与 class，验证后已还原真实状态。
+
+### 13.6 sd-auth2 按用户指令部署（推翻 §12.3 的「不部署」）
+
+- 源：144 `/home/doro/sd-auth2/shuffledrummer-offline`，**675 文件 / 136524KB**，
+  页面版本标识 **SHUFFLE DRUMMER 2.6**。
+- 推送：`adb push dir/.` → `/mnt/sdcard/e1-linux/shuffle/webroot-new`，
+  675 文件 0 跳过、20.6s；设备端逐文件 md5 清单与源清单比对
+  **`MANIFEST_MATCH=ALL_675_IDENTICAL`**，UTF-8 文件名完好。
+- 切换（`mv`，旧树整棵保留）：
+
+```
+TS=20261205-220707
+BACKUP=/mnt/sdcard/e1-linux/shuffle/webroot.bak-20261205-220707   (637 文件)
+BACKUP_INDEX_MD5=2314990043c27a9278ca57e55cef0a1a
+BACKUP_MAIN_MD5=7f6b71a977553bebfb8a603b5e4d8b2e
+LIVE_FILES=675
+LIVE_INDEX_MD5=3608182f09a6e9d7c21b33e0e85d2a51
+LIVE_MAIN_MD5=b54e48216609777767f8f22c2c616dea
+```
+
+- 重启：`/api/shuffle action=stop` → `start` **try1 即 `running:true pid 11509`**
+  （本轮端口空闲，未触发 15–35s rebind 等待；重试逻辑仍在）。
+- HTTP 实测（144 curl）：
+
+```
+/                         200 171732B text/html
+/index.html               200 171732B
+/src/main.js              200 144691B application/javascript
+/src/persistence/offline.js 200 1412B
+/assets/drums-manifest.json 200 34909B application/json
+/fonts.css                200 369B text/css
+/favicon.ico              200 14677B image/x-icon
+/src/ui/transport.js?v=1796114243  200 11625B   （?v= 查询串被正确忽略）
+/assets/Bass%205.wav      200 651438B audio/wav （空格文件名 URL 编码可取）
+/styles/                  404（目录列举不支持，属正常；单文件全 200）
+已移除模块必须 404：src/persistence/auth.js 404、beat.html 404、src/ui/share-panel.js 404
+PHP 端点由 e1rs 内置 stub 应答：stats.php 200 {}、save.php 200 {}、auth.php 200 {"ok":false,"logged":false}
+```
+
+- **服务字节 = 源字节**：11 个代表文件下载后 md5 与源清单逐一比对，
+  10 个完全一致；唯一差异是 `index.html`，原因是 **e1rs 在响应时注入 PWA 头**：
+
+```
+磁盘 171278B vs 响应 171732B，diff 只有 </head> 前一行：
++<meta name="theme-color" …><link rel="manifest" href="/manifest.webmanifest">
++<link rel="apple-touch-icon" href="/icon-192.png"><script src="/e1-pwa.js" defer></script>
+/manifest.webmanifest 200 582B、/icon-192.png 200 2539B、/e1-pwa.js 200 1317B
+```
+
+  磁盘文件本身与源 md5 相同（清单 ALL_675_IDENTICAL），**不是部署丢失或改写**。
+- 浏览器实载 `http://192.168.2.194:18090/`：标题
+  `Shuffle Drummer — Online shuffle groovebox & Sampler`，正文渲染出
+  `SHUFFLE DRUMMER 2.6`、211 个 button、10 个 canvas、传输/采样器/步进器面板齐全，
+  `sampler-watchdog.js` 正常启动（`[SMP-WD …] démarré — intervalle 8s`）。
+- console 仅 **4 条 404**，且**源项目本来就缺这 4 个文件**（清单中 0 命中）：
+  `assets/perso/lvl6.png`、`lvl7.png`、`lvl8.png`、
+  `assets/tooltips/bubble-01-click-play.png`。属上游素材缺口，非部署问题，
+  不影响功能（perso 只到 lvl5）。
+- 共存：reader `:18095/` 200/36891B、`books.json` 200/1264B；
+  drum `:18080/drum` 200/61255B；FTP `running:true pid 17131`。
+- 互斥仍生效：见 13.4 矩阵（drumd↔picoloop 双向先停对方，e1rs 两实例不受影响）。
+- **未**出现需要域名/凭据才能运行的报错：`E1RS_AUTH=0`（LAN 开放），
+  `offline.js` 为账号 no-op shim，`auth.php` stub 返回 `logged:false` 而页面照常工作。
+
+### 13.7 未验证 / 待确认（如实列）
+
+- **人手敲 pad 的真实 BLE 通知**本轮仍未取到：30s 与 12min 两次监视
+  （`midi_seq`/`hits`/hex 日志字节数）期间无人敲击，hex 日志停在 13189B（16:28）。
+  已证明的是「BLE 订阅已开 + 合成注入走完 bridge 各级 → drumd → 出声」。
+  真实敲击只需人按一下 pad，监视脚本会打印增量。
+- **像素级 UI 截图**仍受 Browser 面板隐藏限制
+  （`NATIVE_BROWSER_VIEWPORT_UNAVAILABLE`，viewport 0x0）；320×320 不溢出/不截断
+  只有计算样式与 `scrollWidth==clientWidth` 度量，无真机 DRM 截图。
+- 原生 SogouE1 启动碰蓝牙 / BTCOEX 开关与启动器链路是否互相踩：**本轮未复现**。
+  本轮故障已被三处文件级缺陷完全解释，bond 与链路均完好，故未再动原生侧。
+- picoloop 引擎只验证启停、声卡归属、MIDI 订阅，**未**验证其音频内容正确性。
+- sd-auth2 的**听感/演奏功能**（浏览器 WebAudio 出声、录音、导出）未做人工验证；
+  只验证了页面加载、模块与素材可取、无致命 console 错误。
+- 上游缺的 4 个 png 未补（不属授权项目内容，不自行造素材）。
+
+### 13.8 回滚点（全部可一条命令回退，未重启设备）
+
+```sh
+W=/mnt/sdcard/e1-linux/e1web; P=/mnt/sdcard/e1-linux/picoloop/tools
+# 1) bridge 回到 17:58 改写版（注意：该版就是坏的，回滚等于恢复故障）
+cp $P/e1-ble-midi-bridge.sh.bak-btfix-20261205-215002 $P/e1-ble-midi-bridge.sh
+# 1b) 回到 12-03 已知可用基线（推荐的真·回滚目标）
+cp /home/doro/e1-backup-20261203-0952/sdcard/e1-linux/picoloop/tools/e1-ble-midi-bridge.sh \
+   $P/e1-ble-midi-bridge.sh        # 在 144 上取源再 adb push；md5 08c14aa1…
+# 2) api.sh 回到本轮之前（保留 kit 修复，去掉 BT 修复）
+cp $W/api.sh.bak-btfix-20261205-215002 $W/api.sh
+# 2b) 只回滚「失败清 pause」那一步
+cp $W/api.sh.bak-btpause-20261205-215456 $W/api.sh
+# 3) drum.html 状态区回到旧文案
+cp $W/drum.html.bak-btfix-20261205-215002 $W/drum.html
+# 4) ShuffleDrummer webroot 整棵回退（675→637）
+S=/mnt/sdcard/e1-linux/shuffle
+mv $S/webroot $S/webroot.sd-auth2 && mv $S/webroot.bak-20261205-220707 $S/webroot
+# 回滚 4 后需 /api/shuffle stop→start 让 e1rs 重读 ROOT
+```
+
+bridge 源文件被 `start-drum.sh` 与 `control.sh` 共用，回滚后需一次
+`/api/launch action=stop&mode=…` → `start` 才会把新副本拷进 /tmp。
+
+### 13.9 可复跑命令（144 上；token 只进变量不回显）
+
+```sh
+S=9bf85236432e9459; B=http://192.168.2.194:18080
+TOK=$(adb -s $S shell cat /mnt/sdcard/e1-linux/e1web/token | tr -d '\r\n')
+H='X-E1-Request: 1'
+# 链路状态（含 bridge/engine/midi 三个新字段）
+curl -s "$B/api/bt"; echo
+# 扫描 → 连接（现在应 200 verified:true）
+curl -s -X POST "$B/api/bt" -H "$H" -d "csrf=$TOK&action=scan&seconds=8"
+curl -s -X POST "$B/api/bt" -H "$H" -d "csrf=$TOK&action=connect&mac=57:05:F9:DA:62:17"
+# 真实订阅属性（bluetoothctl info 不打印 ServicesResolved，必须问 D-Bus）
+adb -s $S shell gdbus call --system --dest org.bluez \
+  --object-path /org/bluez/hci0/dev_57_05_F9_DA_62_17/service0070/char0071 \
+  --method org.freedesktop.DBus.Properties.Get org.bluez.GattCharacteristic1 Notifying
+# 逐段快照 / 合成注入 / 互斥矩阵 / 部署校验（会话产物，不进 git）
+adb -s $S shell sh /tmp/engine-snap.sh
+sh /tmp/inject-verify.sh      # 内部 adb push inject-chain.sh；标注为合成注入
+sh /tmp/mutex-matrix.sh
+sh /tmp/http-md5-check.sh     # 服务字节 vs sd-auth2 源清单
+adb -s $S shell sh /tmp/md5-audit.sh
+# 真实敲击监视（人按一下 pad 即打印增量）
+sh /tmp/watch-strike.sh
+```
+
+### 13.10 push 状态
+
+- 之前两次 plain push 均因 GitHub 出口超时/非快进被拒（本地 ahead 60 / remote ahead 24），
+  本地提交 `e8914bf`、`784fafe` 保留，未强推未 rebase。
+- 本轮同步 repo 三个文件（`e1web/api.sh`、`e1web/drum.html`、
+  `picoloop-e1/tools/e1-ble-midi-bridge.sh`）+ 本 handoff， scoped commit 后
+  仍只执行**一次** plain push，结果以会话回报为准。
+- 注意：repo worktree 里的 bridge 曾是一份**更旧的 123 行变体**
+  （md5 `9a621360b82b49a2c696dcf4d4142e48`，未提交 M），与设备 261→270 行 lineage
+  不同源；本轮以**设备上实测可用的 270 行修复版**覆盖，旧变体已另存
+  `/home/doro/bridge-repo-worktree-9a621360.sh` 与会话 `device/bridge-repo-worktree.sh`。
