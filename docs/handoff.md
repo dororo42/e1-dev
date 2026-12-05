@@ -1017,6 +1017,32 @@ card0：RUNNING，owner=drumd 16883
 前一轮直接写 MIDI FIFO 的注入同样得到 `midi_seq 1→2`、`last="note 52 127"`、
 `peak=28380`。两次都证明 **FIFO→drumd→ALSA 出声**通路完好。
 
+**真实人手敲击闭环（已验证，22:13–22:17，监视器 `device/watch-strike.sh` 自动记录）：**
+
+```
+T+0s    midi=2   hits=1   hex=13211  last=note 53 127   ← 合成注入后的基线
+T+240s  midi=4   hits=2   hex=13255  last=note 55 127   ← 第一次真实敲击
+T+255s  midi=70  hits=60  hex=14718  peak=32767
+T+273s  midi=140 hits=130 hex=16247  peak=28375
+T+306s  midi=217 hits=201 hex=17941  peak=29836
+T+324s  midi=268 hits=252 hex=19063  peak=32768         ← 敲击结束
+T+348s  midi=270 hits=254 hex=19063  last=hit 1 110     ← hex 未涨：这是网页 pad 点击，不是 BLE
+```
+
+- 增量：**midi_seq 2→268（+266 个真实 note-on）、hits 1→252、hex 日志
+  13211→19063B（+5852B 真实 BLE 通知）**，峰值多次到 28xxx–32768。
+- 设备侧冻结证据（`device/real-strike-evidence.out`）：hex 日志 mtime **22:17**；
+  真实包按音符统计 `808099347f`(note52)×258、`808099357f`(note53)×241、
+  `808099377f`(note55)×163、`8080993f7f`(note63)×121、`8080993b7f`(note59)×26、
+  `808099367f`(note54)×20、`8080993c7f`(note60)×9（含 16:28 历史份）；
+  card0 `RUNNING owner_pid 16883`；bridge 日志 `Notifying: yes`×4、
+  `Notify started`×4、`bad regex` **0**；`/api/bt` 仍
+  `connected/paired/trusted/bridge/midi` 全 yes、`engine:drum`。
+- 至此「扫描 → 连接 → **敲 pad** → 出声」全链路用真实事件计数 + 音频峰值证明完毕。
+- **顺带发现（非链路故障）**：`map[3]` 为空 → **note 55 未映射**，敲该 pad 有
+  MIDI（midi_seq 涨）但无 pad 命中（hits 不涨）、不出声。r909 预设里这一格是空的，
+  属映射配置问题，本轮**未**擅自改用户鼓组映射。
+
 **picoloop 那条路径复测（未被弄坏）**：`start mode=synth` →
 `engine:"synth", bridge:"yes", midi:"yes"`，`/tmp/e1-bridge/ble-midi-char` 写出、
 Notifying true、bridge.log bad regex 0、picoloop 持卡；再切回 drum →
@@ -1122,10 +1148,11 @@ PHP 端点由 e1rs 内置 stub 应答：stats.php 200 {}、save.php 200 {}、aut
 
 ### 13.7 未验证 / 待确认（如实列）
 
-- **人手敲 pad 的真实 BLE 通知**本轮仍未取到：30s 与 12min 两次监视
-  （`midi_seq`/`hits`/hex 日志字节数）期间无人敲击，hex 日志停在 13189B（16:28）。
-  已证明的是「BLE 订阅已开 + 合成注入走完 bridge 各级 → drumd → 出声」。
-  真实敲击只需人按一下 pad，监视脚本会打印增量。
+- ~~人手敲 pad 的真实 BLE 通知~~ **已于 22:13–22:17 取到并验证**（见 13.4 真实敲击段）：
+  midi_seq +266、hits +251、hex 日志 +5852B、peak 多次 28xxx–32768。
+  早期两次监视（30s / 12min 前半段）无人敲击，故当时列为未验证；现已销项。
+- **note 55（map[3]）未映射**：敲该 pad 有 MIDI 无声音。属预设映射空格，
+  不是链路回归；是否补映射由用户决定，本轮未改。
 - **像素级 UI 截图**仍受 Browser 面板隐藏限制
   （`NATIVE_BROWSER_VIEWPORT_UNAVAILABLE`，viewport 0x0）；320×320 不溢出/不截断
   只有计算样式与 `scrollWidth==clientWidth` 度量，无真机 DRM 截图。
