@@ -2,13 +2,17 @@
  * drumd - minimal sample drum machine for the E1 (RK3308, ALSA).
  *
  * Part of the E1 web drum machine experiment (Stage C).
- *  - loads 8 mono/stereo 16-bit 44.1 kHz WAV one-shots from <base>/samples/<kit>/{0..7}.wav
- *  - mixes up to 32 overlapping voices and writes S16 stereo to ALSA
+ *  - loads 16 mono/stereo 16-bit 44.1 kHz WAV one-shots per pad.  Each pad
+ *    has its own source: a sample from the current kit, a sample from a
+ *    named kit/preset, or an arbitrary absolute .wav path.  Sources persist
+ *    in <base>/drum.pads.conf.
+ *  - mixes up to 64 overlapping voices and writes S16 stereo to ALSA
  *  - reads commands from /tmp/e1-drum.cmd (one line each):
- *        hit <pad 0-7> [velocity]
+ *        hit <pad 0-15> [velocity]
  *        kit <name>
  *        vol <0-127>
- *        learn <pad 0-7> | learn off
+ *        learn <pad 0-15> | learn off
+ *        snd <pad 0-15> <kit:N|preset:KIT/N|file:/abs/path.wav>
  *        state | quit
  *  - reads canonical BLE-MIDI bytes from /tmp/e1-drum-midi.fifo
  *        (the awk filter re-emits "80 80 <status> <data> [data]" per message)
@@ -20,6 +24,8 @@
  */
 #define _GNU_SOURCE
 #include <alsa/asoundlib.h>
+#include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -29,18 +35,21 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
-#define MAX_PADS     8
-#define MAX_VOICES   32
+#define MAX_PADS     16
+#define MAX_VOICES   64
 #define MAX_EVENTS   32
 #define FRAMES       256
 #define DRUM_CMD_FIFO  "/tmp/e1-drum.cmd"
 #define DRUM_MIDI_FIFO "/tmp/e1-drum-midi.fifo"
 #define DRUM_STATE     "/tmp/e1-drum-state.json"
 #define MAX_SAMPLE_FRAMES (44100 * 8)
+#define MAX_PRESETS  256
+#define PRESET_JSON_MAX 24576
 
 struct sample {
     int16_t *st;          /* interleaved stereo */
@@ -64,7 +73,19 @@ static char   device[64]     = "default";
 static int    vol            = 110;
 static int    learning       = -1;
 static char   mapping[MAX_PADS][40];
+static char   snd_spec[MAX_PADS][512];   /* kit:N / preset:KIT/N / file:/abs */
+static char   snd_label[MAX_PADS][160];  /* shown under each pad */
+static char   snd_err[MAX_PADS][160];    /* last load error, "" if ok */
 static volatile int running  = 1;
+
+struct preset {
+    char kit[64];
+    int  index;
+    char path[512];
+};
+static struct preset presets[MAX_PRESETS];
+static int  preset_n;
+static char presets_json[PRESET_JSON_MAX] = "[]";
 
 static pthread_mutex_t vlock = PTHREAD_MUTEX_INITIALIZER; /* voices + samples */
 static pthread_mutex_t slock = PTHREAD_MUTEX_INITIALIZER; /* state strings   */
@@ -99,6 +120,39 @@ static int safe_name(const char *s)
     return 1;
 }
 
+/* Query strings arrive URL-encoded.  Decode %XX and '+' so a pad can point
+ * at a path with spaces without splitting the FIFO command line. */
+static int hexval(int c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void pct_decode(const char *in, char *out, size_t cap)
+{
+    size_t o = 0;
+    while (in && *in && o + 1 < cap) {
+        if (in[0] == '%' && in[1] && in[2]) {
+            int a = hexval((unsigned char)in[1]);
+            int b = hexval((unsigned char)in[2]);
+            if (a >= 0 && b >= 0) {
+                out[o++] = (char)((a << 4) | b);
+                in += 3;
+                continue;
+            }
+        }
+        if (*in == '+') {
+            out[o++] = ' ';
+            in++;
+            continue;
+        }
+        out[o++] = *in++;
+    }
+    out[o] = 0;
+}
+
 /* caller must hold slock */
 static void push_event_locked(const char *src, const char *msg)
 {
@@ -122,24 +176,67 @@ static void push_event(const char *src, const char *msg)
     pthread_mutex_unlock(&slock);
 }
 
+static void json_escape(char *dst, size_t cap, const char *src)
+{
+    size_t o = 0;
+    for (; src && *src && o + 7 < cap; src++) {
+        unsigned char c = (unsigned char)*src;
+        if (c == '"' || c == 0x5c) {
+            dst[o++] = (char)0x5c; dst[o++] = (char)c;
+        } else if (c == 0x0a) {
+            dst[o++] = (char)0x5c; dst[o++] = 'n';
+        } else if (c == 0x0d) {
+            dst[o++] = (char)0x5c; dst[o++] = 'r';
+        } else if (c < 0x20) {
+            o += (size_t)snprintf(dst + o, cap - o, "%c%c%04x", 0x5c, 'u', c);
+        } else {
+            dst[o++] = (char)c;
+        }
+    }
+    dst[o] = 0;
+}
+
 /* caller holds slock */
 static void write_state_locked(void)
 {
     FILE *f;
     int i, first;
+    char ek[160], el[160];
     f = fopen(DRUM_STATE ".tmp", "w");
     if (!f) return;
+    json_escape(ek, sizeof(ek), kit_name);
+    json_escape(el, sizeof(el), last_ev);
     fprintf(f, "{\"running\":%d,\"seq\":%lu,\"midi_seq\":%lu,\"kit\":\"%s\","
                "\"vol\":%d,\"learning\":%d,\"last\":\"%s\",\"last_pad\":%d,"
                "\"hits\":%lu,\"peak\":%d,\"map\":[",
-            running, seq_no, midi_seq, kit_name, vol, learning, last_ev,
+            running, seq_no, midi_seq, ek, vol, learning, el,
             last_pad, hit_count, peak_now);
     for (i = 0; i < MAX_PADS; i++)
         fprintf(f, "%s\"%s\"", i ? "," : "", mapping[i]);
-    fprintf(f, "],\"events\":[");
+    fprintf(f, "],\"sounds\":[");
+    for (i = 0; i < MAX_PADS; i++) {
+        char e[320];
+        json_escape(e, sizeof(e), snd_label[i]);
+        fprintf(f, "%s\"%s\"", i ? "," : "", e);
+    }
+    fprintf(f, "],\"specs\":[");
+    for (i = 0; i < MAX_PADS; i++) {
+        char e[640];
+        json_escape(e, sizeof(e), snd_spec[i]);
+        fprintf(f, "%s\"%s\"", i ? "," : "", e);
+    }
+    fprintf(f, "],\"sound_err\":[");
+    for (i = 0; i < MAX_PADS; i++) {
+        char e[320];
+        json_escape(e, sizeof(e), snd_err[i]);
+        fprintf(f, "%s\"%s\"", i ? "," : "", e);
+    }
+    fprintf(f, "],\"presets\":%s,\"events\":[", presets_json);
     first = 1;
     for (i = 0; i < ev_n; i++) {
-        fprintf(f, "%s\"%s\"", first ? "" : ",", events[i]);
+        char e[160];
+        json_escape(e, sizeof(e), events[i]);
+        fprintf(f, "%s\"%s\"", first ? "" : ",", e);
         first = 0;
     }
     fprintf(f, "]}");
@@ -249,31 +346,242 @@ static void free_samples(struct sample *s)
     }
 }
 
+static const char *base_name(const char *p)
+{
+    const char *s = strrchr(p, '/');
+    return s ? s + 1 : p;
+}
+
+static int digits_only(const char *s)
+{
+    if (!s || !*s) return 0;
+    for (; *s; s++)
+        if (*s < '0' || *s > '9') return 0;
+    return 1;
+}
+
+/* Turn one persisted source spec into a real path.
+ *   kit:N            -> current kit's N.wav (follows a kit switch)
+ *   preset:KIT/N     -> a fixed sample from any kit on disk
+ *   file:/abs/x.wav  -> an arbitrary absolute path
+ * Returns 0 on success, -1 for a malformed spec. */
+static int resolve_spec(const char *spec, char *path, size_t pcap,
+                        char *label, size_t lcap)
+{
+    if (!strncmp(spec, "kit:", 4)) {
+        int n = atoi(spec + 4);
+        if (!digits_only(spec + 4) || n < 0 || n > 999) return -1;
+        snprintf(path, pcap, "%s/samples/%s/%d.wav", base_dir, kit_name, n);
+        snprintf(label, lcap, "%s/%d.wav", kit_name, n);
+        return 0;
+    }
+    if (!strncmp(spec, "preset:", 7)) {
+        const char *q = spec + 7;
+        const char *slash = strchr(q, '/');
+        char kname[64];
+        size_t kl;
+        int n;
+        if (!slash || slash == q) return -1;
+        kl = (size_t)(slash - q);
+        if (kl >= sizeof(kname)) return -1;
+        memcpy(kname, q, kl);
+        kname[kl] = 0;
+        if (!safe_name(kname)) return -1;
+        if (!digits_only(slash + 1)) return -1;
+        n = atoi(slash + 1);
+        if (n < 0 || n > 999) return -1;
+        snprintf(path, pcap, "%s/samples/%s/%d.wav", base_dir, kname, n);
+        snprintf(label, lcap, "%s/%d.wav", kname, n);
+        return 0;
+    }
+    if (!strncmp(spec, "file:", 5)) {
+        const char *p = spec + 5;
+        if (*p != '/') return -1;
+        snprintf(path, pcap, "%s", p);
+        snprintf(label, lcap, "%s", base_name(p));
+        return 0;
+    }
+    return -1;
+}
+
+static void save_pads(void)
+{
+    char path[512], tmp[520];
+    FILE *f;
+    int i;
+    snprintf(path, sizeof(path), "%s/drum.pads.conf", base_dir);
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    f = fopen(tmp, "w");
+    if (!f) return;
+    for (i = 0; i < MAX_PADS; i++)
+        fprintf(f, "pad%d=%s\n", i, snd_spec[i]);
+    fclose(f);
+    rename(tmp, path);
+}
+
+static void load_sound_cfg(void)
+{
+    char path[512], line[640];
+    FILE *f;
+    int i;
+    for (i = 0; i < MAX_PADS; i++) snd_spec[i][0] = 0;
+    snprintf(path, sizeof(path), "%s/drum.pads.conf", base_dir);
+    f = fopen(path, "r");
+    if (!f) return;
+    while (fgets(line, sizeof(line), f)) {
+        char *eq = strchr(line, '=');
+        int pad;
+        if (!eq || sscanf(line, "pad%d=", &pad) != 1) continue;
+        if (pad < 0 || pad >= MAX_PADS) continue;
+        eq++;
+        eq[strcspn(eq, "\r\n")] = 0;
+        if (*eq) snprintf(snd_spec[pad], sizeof(snd_spec[pad]), "%s", eq);
+    }
+    fclose(f);
+}
+
+/* Load one pad.  Failure frees the previous voice and records an explicit
+ * error; it never aborts the other pads and never crashes the daemon. */
+static int load_pad_spec(int pad, const char *spec, int persist)
+{
+    char path[512], label[160], err[160];
+    struct sample tmp;
+    int rc;
+    if (pad < 0 || pad >= MAX_PADS || !spec || !*spec) return -1;
+    memset(&tmp, 0, sizeof(tmp));
+    if (resolve_spec(spec, path, sizeof(path), label, sizeof(label)) != 0) {
+        snprintf(label, sizeof(label), "%s", spec);
+        snprintf(err, sizeof(err), "bad source");
+        rc = -1;
+    } else if (load_wav(path, &tmp) != 0) {
+        snprintf(err, sizeof(err), "cannot load %s", base_name(path));
+        rc = -1;
+    } else {
+        rc = 0;
+    }
+
+    if (rc == 0) {
+        pthread_mutex_lock(&vlock);
+        free(snd[pad].st);
+        snd[pad] = tmp;
+        pthread_mutex_unlock(&vlock);
+    } else {
+        pthread_mutex_lock(&vlock);
+        free(snd[pad].st);
+        memset(&snd[pad], 0, sizeof(snd[pad]));
+        pthread_mutex_unlock(&vlock);
+    }
+
+    pthread_mutex_lock(&slock);
+    snprintf(snd_spec[pad], sizeof(snd_spec[pad]), "%s", spec);
+    snprintf(snd_label[pad], sizeof(snd_label[pad]), "%s", label);
+    snprintf(snd_err[pad], sizeof(snd_err[pad]), "%s", rc ? err : "");
+    pthread_mutex_unlock(&slock);
+
+    if (persist) save_pads();
+    return rc;
+}
+
+static int preset_cmp(const void *a, const void *b)
+{
+    const struct preset *x = a, *y = b;
+    int c = strcmp(x->kit, y->kit);
+    if (c) return c;
+    return x->index - y->index;
+}
+
+/* Cache the actual preset list on disk for the web UI.  Rebuilt only at
+ * startup and on kit switches, never on every hit. */
+static void scan_presets(void)
+{
+    char dirpath[512], out[PRESET_JSON_MAX];
+    DIR *d, *kd;
+    struct dirent *de, *ke;
+    size_t used = 0, o;
+    int i;
+
+    preset_n = 0;
+    snprintf(dirpath, sizeof(dirpath), "%s/samples", base_dir);
+    d = opendir(dirpath);
+    if (!d) { snprintf(presets_json, sizeof(presets_json), "[]"); return; }
+    while ((de = readdir(d)) != NULL && preset_n < MAX_PRESETS) {
+        char kdir[640];
+        size_t kn = strlen(de->d_name);
+        if (de->d_name[0] == '.' || !safe_name(de->d_name)) continue;
+        if (kn >= sizeof(presets[0].kit)) continue;
+        snprintf(kdir, sizeof(kdir), "%s/%s", dirpath, de->d_name);
+        kd = opendir(kdir);
+        if (!kd) continue;
+        while ((ke = readdir(kd)) != NULL && preset_n < MAX_PRESETS) {
+            const char *nm = ke->d_name;
+            size_t nl = strlen(nm);
+            char stem[32];
+            size_t sl;
+            int n;
+            if (nl < 5 || nl > 40) continue;
+            if (strcasecmp(nm + nl - 4, ".wav")) continue;
+            sl = nl - 4;
+            if (sl >= sizeof(stem)) continue;
+            memcpy(stem, nm, sl);
+            stem[sl] = 0;
+            if (!digits_only(stem)) continue;
+            n = atoi(stem);
+            if (n < 0 || n > 999) continue;
+            snprintf(presets[preset_n].kit, sizeof(presets[preset_n].kit), "%s", de->d_name);
+            presets[preset_n].index = n;
+            snprintf(presets[preset_n].path, sizeof(presets[preset_n].path), "%s/%s", kdir, nm);
+            preset_n++;
+        }
+        closedir(kd);
+    }
+    closedir(d);
+    qsort(presets, (size_t)preset_n, sizeof(presets[0]), preset_cmp);
+
+    o = (size_t)snprintf(out, sizeof(out), "[");
+    used = o;
+    for (i = 0; i < preset_n; i++) {
+        char ek[160], ekey[160];
+        size_t left = sizeof(out) - used;
+        int n;
+        if (left < 64) break;
+        json_escape(ek, sizeof(ek), presets[i].kit);
+        snprintf(ekey, sizeof(ekey), "%s/%d.wav", ek, presets[i].index);
+        n = snprintf(out + used, left,
+            "%s{\"kit\":\"%s\",\"index\":%d,\"label\":\"%s\","
+            "\"spec\":\"preset:%s/%d\"}",
+            i ? "," : "", ek, presets[i].index, ekey,
+            ek, presets[i].index);
+        if (n < 0 || (size_t)n >= left) break;
+        used += (size_t)n;
+    }
+    snprintf(out + used, sizeof(out) - used, "]");
+    snprintf(presets_json, sizeof(presets_json), "%s", out);
+}
+
+/* Switch kit: every pad is reloaded from its own source spec.  kit:N specs
+ * follow the new kit; preset:/file: specs stay fixed.  Pads that cannot be
+ * loaded go silent with an error instead of failing the whole switch. */
 static int load_kit(const char *name)
 {
-    struct sample tmp[MAX_PADS];
-    char path[512];
     char kname[64];
-    int i;
+    int i, loaded = 0;
     if (!safe_name(name)) return -1;
-    /* name may point at kit_name itself; copy before overwriting it */
     snprintf(kname, sizeof(kname), "%s", name);
-    memset(tmp, 0, sizeof(tmp));
+    snprintf(kit_name, sizeof(kit_name), "%s", kname);
     for (i = 0; i < MAX_PADS; i++) {
-        snprintf(path, sizeof(path), "%s/samples/%s/%d.wav", base_dir, kname, i);
-        if (load_wav(path, &tmp[i]) != 0) {
-            fprintf(stderr, "drumd: cannot load %s\n", path);
-            free_samples(tmp);
-            return -1;
+        char def[32];
+        if (!snd_spec[i][0]) {
+            snprintf(def, sizeof(def), "kit:%d", i % 8);
+            snprintf(snd_spec[i], sizeof(snd_spec[i]), "%s", def);
         }
+        if (load_pad_spec(i, snd_spec[i], 0) == 0) loaded++;
     }
     pthread_mutex_lock(&vlock);
-    free_samples(snd);
-    for (i = 0; i < MAX_PADS; i++) snd[i] = tmp[i];
     memset(voices, 0, sizeof(voices));
-    snprintf(kit_name, sizeof(kit_name), "%s", kname);
     pthread_mutex_unlock(&vlock);
-    return 0;
+    scan_presets();
+    fprintf(stderr, "drumd: kit=%s loaded %d/%d pads\n", kname, loaded, MAX_PADS);
+    return loaded ? 0 : -1;
 }
 
 /* ---------- map persistence ---------- */
@@ -342,21 +650,34 @@ static void load_map(void)
     fclose(f);
 }
 
-/* SMC-PAD's 16 pads report notes 52..67.  drumd has 8 voices, so pair the
- * two note blocks onto the same 8 pads (52+i and 60+i) to make every
- * physical pad audible out of the box.  Only applies when nothing at all
- * is mapped; a learned mapping (or any hand edit) is never overwritten. */
+/* SMC-PAD's 16 pads report notes 52..67.  The new default maps them 1:1
+ * (note 52+i -> pad i), so all 16 physical pads are independent.  Older
+ * builds paired 52+i and 60+i onto the same 8 pads; that exact seeded map is
+ * migrated once.  A learned or hand-edited map is never overwritten. */
+static int old_eight_pad_default(void)
+{
+    int i;
+    char want[40];
+    for (i = 0; i < 8; i++) {
+        snprintf(want, sizeof(want), "note:%d,note:%d", 52 + i, 60 + i);
+        if (strcmp(mapping[i], want)) return 0;
+    }
+    for (i = 8; i < MAX_PADS; i++)
+        if (mapping[i][0]) return 0;
+    return 1;
+}
+
 static void seed_default_map(void)
 {
     int i, any = 0;
     for (i = 0; i < MAX_PADS; i++)
         if (mapping[i][0]) { any = 1; break; }
-    if (any) return;
+    if (any && !old_eight_pad_default()) return;
     for (i = 0; i < MAX_PADS; i++)
-        snprintf(mapping[i], sizeof(mapping[i]), "note:%d,note:%d", 52 + i, 60 + i);
+        snprintf(mapping[i], sizeof(mapping[i]), "note:%d", 52 + i);
     save_map();
-    fprintf(stderr, "drumd: seeded default SMC-PAD map (note 52-%d / 60-%d)\n",
-            52 + MAX_PADS - 1, 60 + MAX_PADS - 1);
+    fprintf(stderr, "drumd: seeded 16-pad SMC map (note 52-%d)\n",
+            52 + MAX_PADS - 1);
 }
 
 /* ---------- voices ---------- */
@@ -587,6 +908,20 @@ static void cmd_line(char *line)
         /* "learn off" only leaves learn mode: it saves the map as-is and
          * never discards keys that were already learned or hand-edited. */
         if (pad < 0) save_map();
+    } else if (!strcmp(av[0], "snd") && ac > 2) {
+        /* Per-pad source: kit:N | preset:KIT/N | file:/abs/x.wav.  The value
+         * is URL-encoded because FIFO fields are space separated. */
+        int pad = atoi(av[1]);
+        char spec[512], msg[96];
+        if (pad < 0 || pad >= MAX_PADS) return;
+        pct_decode(av[2], spec, sizeof(spec));
+        if (load_pad_spec(pad, spec, 1) == 0)
+            snprintf(msg, sizeof(msg), "%d ok %s", pad, snd_label[pad]);
+        else
+            snprintf(msg, sizeof(msg), "%d failed %s", pad, snd_err[pad]);
+        push_event("snd", msg);
+        write_state();
+        return;
     } else if (!strcmp(av[0], "map") && ac > 2) {
         /* Manual binding: "map <pad> <keys>" with "-" meaning clear.
          * keys is a comma separated note:/cc: list, validated first. */
@@ -650,6 +985,7 @@ int main(int argc, char **argv)
 
     load_map();
     seed_default_map();
+    load_sound_cfg();
     if (load_kit(kit_name) != 0)
         fprintf(stderr, "drumd: starting without samples (kit %s)\n", kit_name);
 

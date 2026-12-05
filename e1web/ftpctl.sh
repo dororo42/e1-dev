@@ -9,9 +9,11 @@
 # LAN address only.  The launcher reaches this through /api/ftp, never
 # directly.
 #
-# Root is the drum sample library: anonymous users can drop kits/samples in
-# and the drum UI picks them up.  It deliberately does NOT contain e1web (the
-# web token lives there) and e1ftpd chroots into it when running as root.
+# Root is the top of the user card, so a phone lands on / and can reach every
+# project directory.  It is not "/": anonymous read-write access to the whole
+# root filesystem could overwrite the system.  e1ftpd refuses its
+# e1-linux/e1web subtree (it holds the launcher web token).  e1ftpd chroots
+# into this directory when running as root.
 #
 # Prints key=value lines and never prints credentials:
 #   running=0|1 pid= host= port= url= root= readwrite=1 released=0|1
@@ -25,7 +27,7 @@ PATH=/usr/sbin:/sbin:/usr/bin:/bin:${PATH:-}
 export PATH
 
 STATE=${E1_FTP_STATE:-/tmp/e1-ftp}
-ROOT=${E1_FTP_ROOT:-/mnt/sdcard/e1-linux/drum/samples}
+ROOT=${E1_FTP_ROOT:-/mnt/sdcard}
 DEFPORT=${E1_FTP_PORT:-2121}
 PIDF="$STATE/pid"
 ENVF="$STATE/env"

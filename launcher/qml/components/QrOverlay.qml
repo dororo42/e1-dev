@@ -32,7 +32,7 @@ Item {
         z: -1
         onClicked: activity()
         property real startX: 0
-        onPressed: { startX = mouse.x; dragging = true }
+        onPressed: { activity(); startX = mouse.x; dragging = true }
         onPositionChanged: {
             if (!dragging) return
             var d = mouse.x - startX
@@ -66,7 +66,7 @@ Item {
             MouseArea {
                 id: maB
                 anchors.fill: parent
-                onClicked: backClicked()
+                onClicked: { activity(); backClicked() }
             }
         }
 
@@ -94,7 +94,7 @@ Item {
             MouseArea {
                 id: maR
                 anchors.fill: parent
-                onClicked: refreshClicked()
+                onClicked: { activity(); refreshClicked() }
             }
         }
 

@@ -18,6 +18,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
@@ -38,6 +39,7 @@
 
 static int g_readonly;
 static int g_verbose;
+static char g_deny_root[PATH_MAX];   /* <root>/e1-linux/e1web, resolved */
 
 static void logmsg(const char *fmt, ...)
 {
@@ -243,6 +245,42 @@ static const char *mode_str(mode_t m, char *buf)
     return buf;
 }
 
+/* e1web holds the launcher control token.  When the FTP root is /mnt/sdcard
+ * that subtree becomes reachable to anonymous users, so it is refused in
+ * every command.  Paths are resolved first (symlinks included) so a link or
+ * ".." cannot slip past the name check. */
+static int is_denied(const char *path)
+{
+    static const char deny[] = "/e1-linux/e1web";
+    const size_t dl = sizeof(deny) - 1;
+    char full[PATH_MAX], real[PATH_MAX];
+
+    if (!path || !*path) return 0;
+    if (path[0] == '/') {
+        snprintf(full, sizeof(full), "%s", path);
+    } else {
+        char cw[PATH_MAX];
+        if (!getcwd(cw, sizeof(cw))) return 0;
+        snprintf(full, sizeof(full), "%s/%s", cw, path);
+    }
+    if (!realpath(full, real)) {
+        /* STOR/MKD target does not exist yet: resolve its parent instead. */
+        char parent[PATH_MAX], pr[PATH_MAX];
+        char *slash = strrchr(full, '/');
+        const char *base;
+        if (!slash) return 0;
+        base = slash + 1;
+        *slash = 0;
+        snprintf(parent, sizeof(parent), "%s", full[0] ? full : "/");
+        if (!realpath(parent, pr)) return 0;
+        snprintf(real, sizeof(real), "%s/%s", pr, base);
+    }
+    return (!strncmp(real, deny, dl) && (real[dl] == 0 || real[dl] == '/')) ||
+           (g_deny_root[0] &&
+            !strncmp(real, g_deny_root, strlen(g_deny_root)) &&
+            (real[strlen(g_deny_root)] == 0 || real[strlen(g_deny_root)] == '/'));
+}
+
 static void send_list(struct sess *s, const char *arg, int names_only)
 {
     char path[1024];
@@ -267,6 +305,10 @@ static void send_list(struct sess *s, const char *arg, int names_only)
         snprintf(path, sizeof(path), "%s", *p ? p : ".");
     } else {
         snprintf(path, sizeof(path), ".");
+    }
+    if (is_denied(path)) {
+        reply(s->ctrl, "550 Access denied");
+        return;
     }
     d = opendir(path);
     if (!d) {
@@ -490,6 +532,10 @@ static void handle_client(int ctrl, const char *root, const char *peer)
             const char *p = arg;
             if (!strcmp(line, "CDUP") || !strcmp(line, "XCWD"))
                 p = "..";
+            if (is_denied(p)) {
+                reply(ctrl, "550 Access denied");
+                continue;
+            }
             if (chdir(*p ? p : "/") < 0)
                 reply(ctrl, "550 Failed to change directory");
             else
@@ -553,19 +599,25 @@ static void handle_client(int ctrl, const char *root, const char *peer)
                 send_list(&s, arg, !strcmp(line, "NLST"));
             }
         } else if (!strcmp(line, "RETR")) {
-            if (ensure_data(&s) < 0) {
+            if (is_denied(arg)) {
+                reply(ctrl, "550 Access denied");
+            } else if (ensure_data(&s) < 0) {
                 reply(ctrl, "425 Use PASV/EPSV or PORT first");
             } else {
                 send_file(&s, arg);
             }
         } else if (!strcmp(line, "STOR") || !strcmp(line, "APPE")) {
-            if (ensure_data(&s) < 0) {
+            if (is_denied(arg)) {
+                reply(ctrl, "550 Access denied");
+            } else if (ensure_data(&s) < 0) {
                 reply(ctrl, "425 Use PASV/EPSV or PORT first");
             } else {
                 recv_file(&s, arg, !strcmp(line, "APPE"));
             }
         } else if (!strcmp(line, "DELE")) {
-            if (g_readonly)
+            if (is_denied(arg))
+                reply(ctrl, "550 Access denied");
+            else if (g_readonly)
                 reply(ctrl, "550 Read-only server");
             else if (unlink(arg) < 0)
                 reply(ctrl, "550 Delete failed");
@@ -573,7 +625,9 @@ static void handle_client(int ctrl, const char *root, const char *peer)
                 reply(ctrl, "250 File deleted");
         } else if (!strcmp(line, "SIZE")) {
             long long sz;
-            if (size_of(arg, &sz) < 0)
+            if (is_denied(arg))
+                reply(ctrl, "550 Access denied");
+            else if (size_of(arg, &sz) < 0)
                 reply(ctrl, "550 No such file");
             else
                 reply(ctrl, "213 %lld", sz);
@@ -581,7 +635,9 @@ static void handle_client(int ctrl, const char *root, const char *peer)
             struct stat st;
             struct tm tm;
             char tb[24];
-            if (stat(arg, &st) < 0) {
+            if (is_denied(arg)) {
+                reply(ctrl, "550 Access denied");
+            } else if (stat(arg, &st) < 0) {
                 reply(ctrl, "550 No such file");
             } else {
                 gmtime_r(&st.st_mtime, &tm);
@@ -594,28 +650,36 @@ static void handle_client(int ctrl, const char *root, const char *peer)
             s.rest = atoi(arg);
             reply(ctrl, "350 Restarting at %d", s.rest);
         } else if (!strcmp(line, "MKD") || !strcmp(line, "XMKD")) {
-            if (g_readonly)
+            if (is_denied(arg))
+                reply(ctrl, "550 Access denied");
+            else if (g_readonly)
                 reply(ctrl, "550 Read-only server");
             else if (mkdir(arg, 0777) < 0)
                 reply(ctrl, "550 Cannot create directory");
             else
                 reply(ctrl, "257 \"%s\" created", arg);
         } else if (!strcmp(line, "RMD") || !strcmp(line, "XRMD")) {
-            if (g_readonly)
+            if (is_denied(arg))
+                reply(ctrl, "550 Access denied");
+            else if (g_readonly)
                 reply(ctrl, "550 Read-only server");
             else if (rmdir(arg) < 0)
                 reply(ctrl, "550 Cannot remove directory");
             else
                 reply(ctrl, "250 Directory removed");
         } else if (!strcmp(line, "RNFR")) {
-            if (stat(arg, &(struct stat){0}) < 0)
+            if (is_denied(arg))
+                reply(ctrl, "550 Access denied");
+            else if (stat(arg, &(struct stat){0}) < 0)
                 reply(ctrl, "550 No such file");
             else {
                 snprintf(s.rn_from, sizeof(s.rn_from), "%s", arg);
                 reply(ctrl, "350 Ready for destination name");
             }
         } else if (!strcmp(line, "RNTO")) {
-            if (g_readonly)
+            if (is_denied(arg) || (s.rn_from[0] && is_denied(s.rn_from)))
+                reply(ctrl, "550 Access denied");
+            else if (g_readonly)
                 reply(ctrl, "550 Read-only server");
             else if (!s.rn_from[0])
                 reply(ctrl, "503 RNFR required first");
@@ -664,6 +728,15 @@ int main(int argc, char **argv)
     }
     if (!root || port <= 0 || port > 65535 || !ip)
         usage();
+
+    {
+        char rr[PATH_MAX];
+        const char *base = realpath(root, rr) ? rr : root;
+        size_t n = strlen(base);
+        while (n > 1 && base[n - 1] == '/') n--;
+        snprintf(g_deny_root, sizeof(g_deny_root),
+                 "%.*s/e1-linux/e1web", (int)n, base);
+    }
 
     signal(SIGPIPE, SIG_IGN);
     signal(SIGCHLD, SIG_IGN);

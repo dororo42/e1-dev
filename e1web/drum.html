@@ -68,14 +68,16 @@
  html[data-theme=pix] ::-webkit-scrollbar-track{border-radius:0}
 
  body{max-width:820px}
- .pads{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0}
- @media(max-width:560px){.pads{grid-template-columns:repeat(2,1fr)}}
+ /* 16 pads are always 4x4.  At 320 px the page scrolls vertically but the
+    grid never collapses to 2 columns and no cell is clipped. */
+ .pads{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:10px 0}
  .pad{position:relative;border:2px solid var(--padline);background:var(--padbg);border-radius:var(--radius);
-      min-height:96px;display:flex;flex-direction:column;justify-content:center;align-items:center;
-      gap:4px;cursor:pointer;user-select:none;padding:6px;transition:background .08s;
+      min-width:0;min-height:88px;display:flex;flex-direction:column;justify-content:center;align-items:center;
+      gap:2px;cursor:pointer;user-select:none;padding:16px 3px 4px;transition:background .08s;
       box-shadow:var(--shadow);touch-action:manipulation}
- .pad b{font-size:16px;letter-spacing:2px;color:var(--acc)}
- .pad span{font-size:11px;color:var(--padsub);word-break:break-all;text-align:center}
+ .pad b{font-size:13px;letter-spacing:1px;color:var(--acc);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .pad span{font-size:9px;line-height:1.15;color:var(--padsub);word-break:break-all;text-align:center;max-width:100%}
+ .pad .snd{color:var(--acc2);font-size:9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;word-break:normal}
  .pad.on{background:var(--padon);border-color:var(--padon)}
  .pad.on b,.pad.on span{color:var(--padonfg)}
  .pad.learn{border-color:var(--acc2);box-shadow:var(--learnglow,0 0 10px rgba(251,191,36,.45))}
@@ -83,9 +85,18 @@
  html[data-theme=pix] .pad.on{box-shadow:2px 2px 0 #000;border-width:3px}
  html[data-theme=matrix] body{text-shadow:0 0 3px rgba(0,255,65,.25)}
  html[data-theme=pix] body{font-family:ui-monospace,'Courier New',monospace;letter-spacing:.5px}
- .learnbtn{position:absolute;top:4px;right:4px;font-size:11px;padding:2px 6px;border-radius:calc(var(--radius) - 4px);
-           border:1px solid var(--btnline);background:var(--btnbg);color:var(--btntxt);cursor:pointer}
+ .learnbtn,.sndbtn{position:absolute;top:2px;font-size:10px;line-height:1;padding:2px 4px;
+           border-radius:calc(var(--radius) - 4px);border:1px solid var(--btnline);
+           background:var(--btnbg);color:var(--btntxt);cursor:pointer}
+ .learnbtn{right:2px}
+ .sndbtn{left:2px}
  .learnbtn.on{color:var(--acc2);border-color:var(--acc2)}
+ .sndbox{border:1px solid var(--line2);background:var(--deep);border-radius:var(--radius);padding:8px;margin:6px 0}
+ .sndbox .sndrow{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:4px 0}
+ .sndbox select,.sndbox input{min-width:0;max-width:100%;font:inherit;font-size:11px;padding:4px 6px;
+      background:var(--panel);color:var(--txt);border:1px solid var(--line2);border-radius:5px;box-sizing:border-box}
+ .sndbox input{flex:1}
+ .sndbox .btn{font-size:11px;padding:4px 8px}
  .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:6px 0}
  .big{font-size:20px;color:var(--acc)}
  #events{max-height:150px;overflow:auto;font-size:11px;line-height:1.5}
@@ -135,7 +146,8 @@
   select{min-height:40px;max-width:100%}
   input[type=range]{width:100%;height:40px}
   .learnbtn{min-width:40px;min-height:40px;font-size:13px;top:2px;right:2px}
-  .pad{min-height:100px}
+  .pad{min-height:92px;padding:16px 2px 3px}
+  .pad b{font-size:12px;letter-spacing:0}
   .pad.edit .mv{display:grid;grid-template-columns:1fr 1fr;gap:6px;width:100%;margin-top:6px}
   .mv button{min-height:40px;padding:4px 0}
   #themebtn{min-height:40px;min-width:96px}
@@ -197,6 +209,25 @@
 
 <div id="pads" class="pads"></div>
 
+<div class="sec">音色（每个 pad 单独设置）</div>
+<div id="sndedit" class="sndbox" style="display:none">
+  <div class="sndrow"><b id="sndtitle">PAD</b><span class="tip">当前：<span id="sndcur">—</span></span></div>
+  <div class="sndrow">
+    <select id="sndpreset"><option value="">— 选择设备内 preset —</option></select>
+  </div>
+  <div class="sndrow">
+    <input id="sndpath" placeholder="/mnt/sdcard/.../x.wav" spellcheck="false" autocomplete="off">
+    <button id="sndbrowse" type="button" class="btn">浏览</button>
+  </div>
+  <div class="sndrow"><select id="sndlist" style="display:none"></select></div>
+  <div class="sndrow">
+    <button id="sndapply" type="button" class="btn">应用音色</button>
+    <button id="sndclose" type="button" class="btn">关闭</button>
+  </div>
+  <div id="snderr" class="warn"></div>
+</div>
+<div id="sndmsg" class="warn"></div>
+
 <div class="sec">
   <details id="mapedit">
     <summary>手动映射（note / CC）</summary>
@@ -226,11 +257,12 @@
 
 <script>
 var TOK="__TOKEN__";
-var PADN=["KICK","SNARE","CLAP","CH","OH","CRASH","RIM","TOM"];
+var PADN=["KICK","SNARE","CLAP","CH","OH","CRASH","RIM","TOM",
+          "PERC1","PERC2","PERC3","PERC4","PERC5","PERC6","PERC7","PERC8"];
 var THEMES=[["dark","深色"],["light","浅色"],["cyber","赛博"],["matrix","矩阵"],["neon","霓虹"],["pix","8bit"]];
 var pads=[], lastSeq=-1, lastPad=-1, learning=-1, mapNow=[], flashUntil=[];
 var LAYOUT_KEY='e1drum-layout';
-var layout=[0,1,2,3,4,5,6,7], draft=[], editing=false;
+var layout=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15], draft=[], editing=false;
 
 function el(id){return document.getElementById(id)}
 function showErr(t){var e=el('err');if(e)e.textContent=t||''}
@@ -263,15 +295,15 @@ function post(q){
 }
 
 /* ---- pad layout: visual slot order, persisted locally --------------- */
-function identityLayout(){return [0,1,2,3,4,5,6,7]}
+function identityLayout(){return [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]}
 function loadLayout(){
   var a=null;
   try{a=JSON.parse(localStorage.getItem(LAYOUT_KEY)||'null')}catch(e){}
-  if(a&&a.length===8){
+  if(a&&a.length===16){
     var seen={},ok=true;
-    for(var i=0;i<8;i++){
+    for(var i=0;i<16;i++){
       var n=a[i];
-      if(typeof n!=='number'||n<0||n>7||n%1!==0||seen[n]){ok=false;break}
+      if(typeof n!=='number'||n<0||n>15||n%1!==0||seen[n]){ok=false;break}
       seen[n]=1;
     }
     if(ok)return a;
@@ -282,13 +314,11 @@ function saveLayout(){
   try{localStorage.setItem(LAYOUT_KEY,JSON.stringify(layout))}catch(e){}
 }
 function shownLayout(){return editing?draft:layout}
-function colsNow(){
-  return (window.matchMedia&&window.matchMedia('(max-width:560px)').matches)?2:4;
-}
+function colsNow(){return 4}
 function setLayoutMsg(t){var e=el('layoutmsg');if(e)e.textContent=t||''}
 function applyOrder(){
   var L=shownLayout();
-  for(var i=0;i<8;i++){
+  for(var i=0;i<16;i++){
     var d=el('pad'+i);
     if(!d)continue;
     d.style.order=String(L.indexOf(i));
@@ -306,7 +336,7 @@ function movePad(pad,dir){
   else if(dir==='d')t=s+c;
   else if(dir==='l'){if(s%c>0)t=s-1}
   else if(dir==='r'){if(s%c<c-1)t=s+1}
-  if(t<0||t>7)return;
+  if(t<0||t>15)return;
   var tmp=L[s];L[s]=L[t];L[t]=tmp;
   applyOrder();
   setLayoutMsg('已移动 '+PADN[pad]+'，点“保存布局”生效');
@@ -314,17 +344,22 @@ function movePad(pad,dir){
 
 function renderPads(){
   var box=el('pads');
-  if(pads.length===8)return;
-  for(var i=0;i<8;i++){
+  if(pads.length===16)return;
+  for(var i=0;i<16;i++){
     (function(i){
       var d=document.createElement('div');
       d.className='pad'; d.id='pad'+i; d.tabIndex=0;
       var b=document.createElement('b'); b.textContent=PADN[i];
+      var snd=document.createElement('span'); snd.id='snd'+i; snd.className='snd'; snd.textContent='—';
       var s=document.createElement('span'); s.id='map'+i; s.textContent='—';
-      var l=document.createElement('button'); l.className='learnbtn'; l.textContent='L';
+      var l=document.createElement('button'); l.type='button'; l.className='learnbtn'; l.textContent='L';
       l.onclick=function(ev){ev.stopPropagation();setLearn(i)};
       l.onpointerdown=function(ev){ev.stopPropagation()};
-      d.appendChild(l); d.appendChild(b); d.appendChild(s);
+      var sb=document.createElement('button'); sb.type='button'; sb.className='sndbtn'; sb.textContent='♪';
+      sb.title='设置这个 pad 的音色';
+      sb.onclick=function(ev){ev.stopPropagation();openSnd(i)};
+      sb.onpointerdown=function(ev){ev.stopPropagation()};
+      d.appendChild(sb); d.appendChild(l); d.appendChild(b); d.appendChild(snd); d.appendChild(s);
       var mv=document.createElement('div'); mv.className='mv';
       var dirs=[['u','↑','上移'],['l','←','左移'],['r','→','右移'],['d','↓','下移']];
       for(var k=0;k<dirs.length;k++){
@@ -370,8 +405,15 @@ function applyState(s){
   if(s.vol!=null){el('vol').value=s.vol;el('volv').textContent=s.vol}
   learning=(s.learning==null)?-1:s.learning;
   mapNow=s.map||[];
-  for(var i=0;i<8;i++){
+  lastState=s;
+  sndPresets=(s.presets||[]).slice();
+  sndErrAll=[]; var sndErrN=0;
+  for(var i=0;i<16;i++){
     var m=el('map'+i); if(m)m.textContent=mapNow[i]||'—';
+    var sn=el('snd'+i);
+    if(sn){sn.textContent=(s.sounds&&s.sounds[i])?s.sounds[i]:'—';
+           sn.title=(s.sound_err&&s.sound_err[i])?s.sound_err[i]:sn.textContent}
+    if(s.sound_err&&s.sound_err[i]){sndErrAll[i]=s.sound_err[i];sndErrN++;}
     var inp=el('mi'+i);
     if(inp&&document.activeElement!==inp)inp.value=mapNow[i]||'';
     var d=el('pad'+i);
@@ -385,6 +427,7 @@ function applyState(s){
   el('last').textContent=s.last||'–';
   el('hits').textContent=(s.hits!=null?s.hits:0);
   el('events').textContent=(s.events||[]).join('\n')||'–';
+  sndMsg(sndErrN?('音色错误：'+sndErrN+' 个 pad 读取失败，点该 pad 的 ♪ 查看'):'');
   if(s.seq!==lastSeq){
     lastSeq=s.seq;
     if(s.last_pad!=null&&s.last_pad>=0&&s.last_pad!==lastPad)flash(s.last_pad);
@@ -392,6 +435,60 @@ function applyState(s){
   }
 }
 
+var sndErrAll=[], sndPad=-1, sndPresets=[], lastState=null;
+function sndMsg(t){var e=el('sndmsg');if(e)e.textContent=t||''}
+function openSnd(i){
+  sndPad=i;
+  var sp=(lastState&&lastState.specs&&lastState.specs[i])||'';
+  var lab=(lastState&&lastState.sounds&&lastState.sounds[i])||'';
+  el('sndtitle').textContent='PAD '+(i+1)+' · '+PADN[i];
+  el('sndcur').textContent=lab||'—';
+  el('snderr').textContent='';
+  el('sndpath').value='';
+  el('sndlist').style.display='none'; el('sndlist').innerHTML='';
+  var sel=el('sndpreset'); sel.innerHTML='<option value="">— 选择设备内 preset —</option>';
+  for(var k=0;k<sndPresets.length;k++){
+    var o=document.createElement('option'); o.value=sndPresets[k].spec;
+    o.textContent=sndPresets[k].label; sel.appendChild(o);
+  }
+  if(sp.indexOf('file:')===0)el('sndpath').value=sp.substring(5);
+  else sel.value=sp;
+  el('sndedit').style.display='block';
+}
+function closeSnd(){el('sndedit').style.display='none';sndPad=-1}
+function browseSnd(){
+  var path=(el('sndpath').value||'').replace(/\s+$/,'');
+  if(!path){path='/mnt/sdcard'}
+  req('/api/drum/files?token='+TOK+'&path='+encodeURIComponent(path)).then(function(r){
+    if(!r.ok)throw new Error('http '+r.status); return r.json();
+  }).then(function(j){
+    var sel=el('sndlist'); sel.innerHTML='';
+    var put=function(kind,p,label){
+      var o=document.createElement('option'); o.value=kind+'|'+p; o.textContent=label; sel.appendChild(o);
+    };
+    put('dir',j.path||path,'▸ 当前目录');
+    if(j.parent)put('dir',j.parent,'▸ 上一级');
+    for(var a=0;a<(j.dirs||[]).length;a++)put('dir',j.dirs[a],'▸ '+j.dirs[a].split('/').pop());
+    for(var b=0;b<(j.files||[]).length;b++)put('file',j.files[b],'♪ '+j.files[b].split('/').pop());
+    sel.style.display='block'; sel.onchange=function(){
+      var v=this.value.split('|'), kind=v[0], p=v.slice(1).join('|');
+      if(kind==='dir'){el('sndpath').value=p;browseSnd()}
+      else {el('sndpath').value=p;el('sndpreset').value=''}
+    };
+  }).catch(function(e){el('snderr').textContent='目录读取失败：'+(e&&e.message?e.message:'网络错误')});
+}
+function applySnd(){
+  if(sndPad<0)return;
+  var p=(el('sndpath').value||'').replace(/^\s+|\s+$/g,'');
+  var spec='';
+  if(p)spec='file:'+p;
+  else spec=el('sndpreset').value||'';
+  if(!spec){el('snderr').textContent='请选择 preset 或输入绝对路径';return}
+  if(spec.indexOf('file:')===0 && spec.charAt(5)!=='/'){el('snderr').textContent='路径必须是 / 开头的绝对路径';return}
+  post('snd='+sndPad+'&src='+encodeURIComponent(spec)).then(function(ok){
+    if(ok){el('snderr').textContent='已应用，等待 drumd 读取…';setTimeout(function(){if(sndPad>=0)el('sndcur').textContent=(lastState&&lastState.sounds&&lastState.sounds[sndPad])||spec},700)}
+  });
+}
 function poll(){
   req('/api/drum/state?token='+TOK).then(function(r){
     if(!r.ok)throw new Error('http '+r.status);
@@ -436,7 +533,7 @@ function buildMapRows(){
   for(var q=0;q<old.length;q++)mapVals[old[q].id]=old[q].value;
   box.innerHTML='';
   var L=shownLayout();
-  for(var slot=0;slot<8;slot++){
+  for(var slot=0;slot<16;slot++){
     (function(pad){
       var cell=document.createElement('div'); cell.className='mapcell';
       var b=document.createElement('b'); b.textContent=PADN[pad]+' · P'+(pad+1);
@@ -539,6 +636,11 @@ el('vol').oninput=function(){
   post('vol='+this.value);
 };
 el('learnoff').onclick=function(){post('learn=off')};
+el('sndbrowse').onclick=browseSnd;
+el('sndapply').onclick=applySnd;
+el('sndclose').onclick=closeSnd;
+el('sndpreset').onchange=function(){if(this.value)el('sndpath').value=''};
+el('sndpath').oninput=function(){if(this.value)el('sndpreset').value=''};
 el('layoutbtn').onclick=layoutEnter;
 el('layoutsave').onclick=layoutSave;
 el('layoutdef').onclick=layoutDefault;

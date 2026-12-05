@@ -1,7 +1,8 @@
 import QtQuick 2.9
 
-// Right-swipe tools page: FTP + PicoLoop.  The model and status functions are
-// provided by main.qml, so adding a tool does not reflow this layout.
+// Right-swipe tools page: native system + FTP + PicoLoop.  The native-system
+// row is fixed at the top (same Qt.exit(42) action as before); the model and
+// status functions for the remaining rows are provided by main.qml.
 Item {
     width: 320
     height: 320
@@ -13,8 +14,10 @@ Item {
     property var activeFor: null
     property var dimFor: null
     property string errorText: ""
+    property string idleText: ""
 
     signal toolActivated(string key)
+    signal nativeClicked()
     signal activity()
 
     MouseArea {
@@ -42,12 +45,43 @@ Item {
         font.pixelSize: 9
     }
 
-    ListView {
+    Rectangle {
         x: 12; y: 52
-        width: 296; height: 222
+        width: 296; height: 58; radius: 8
+        color: nativeMa.pressed ? "#1d2a36" : "#0d1319"
+        border.width: 1
+        border.color: "#2a3b4c"
+
+        MouseArea {
+            id: nativeMa
+            anchors.fill: parent
+            onClicked: { activity(); nativeClicked() }
+        }
+        Text {
+            anchors.left: parent.left
+            anchors.leftMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            text: "E1 原生系统"
+            color: "#c9d6e2"
+            font.pixelSize: 20
+        }
+        Text {
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            text: "退出"
+            color: "#5c7484"
+            font.pixelSize: 11
+        }
+    }
+
+    ListView {
+        x: 12; y: 118
+        width: 296; height: 124
         clip: true
         spacing: 8
         model: toolsModel
+        onMovementStarted: activity()
         delegate: Rectangle {
             width: 296; height: 58; radius: 8
             color: rowMa.pressed ? "#1d2a36" : "#12181f"
@@ -85,7 +119,7 @@ Item {
 
     Text {
         anchors.top: parent.top
-        anchors.topMargin: 280
+        anchors.topMargin: 248
         anchors.horizontalCenter: parent.horizontalCenter
         width: 296
         horizontalAlignment: Text.AlignHCenter
@@ -97,8 +131,20 @@ Item {
     }
 
     Text {
+        anchors.top: parent.top
+        anchors.topMargin: 276
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: 296
+        horizontalAlignment: Text.AlignHCenter
+        visible: idleText !== ""
+        text: idleText
+        color: "#46606f"
+        font.pixelSize: 9
+    }
+
+    Text {
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 10
+        anchors.bottomMargin: 8
         anchors.horizontalCenter: parent.horizontalCenter
         text: "左滑返回主页"
         color: "#5c7484"

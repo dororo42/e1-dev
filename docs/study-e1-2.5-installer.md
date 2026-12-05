@@ -682,6 +682,131 @@ grep -n 'E1RS_AUTH\|token' e1web/shufflectl.sh | head -20
 - `system-resources.sha256` 覆盖了哪些原厂文件未逐条展开；只看校验机制。
 - 它的“不改原厂”声明本身未在真机 diff；从脚本看只写 `/userdata/system`，但 `post-install-check.sh` 会读/挂载 `/etc/sogou/front-config`（bind 到 `/userdata/system/front-config`），属于运行时视图，不是分区写入。
 
-## 9. 一句话总结
+## 9. 手机 ↔ E1 控制功能评估（对照包内实际代码）
+
+本节只做评估，不改任何代码。证据均来自 2.5 包 `payload/` 下的脚本与 QML；行号以包内文件为准。
+
+### 9.1 机制总览：两条独立通道，不是“把原生页面注入手机”
+
+这套控制分成两段，中间用文件队列解耦：
+
+```
+手机浏览器 ──HTTP/8081──> remote-http.sh（inetd, nobody）
+                              │  写 $runtime/remote/ctrl/command
+                              ▼
+                        remote-control.sh（常驻轮询 + 状态快照）
+                              │  调用 record-operation.sh / radio-control.sh / e1-media-files ...
+                              ▼
+                        原厂 QML / 原生子系统（录音、媒体、屏幕、蓝牙…）
+```
+
+```
+启动器 QML（LocalControl.qml）──HTTP/127.0.0.1:18081──> api.sh
+                              │  直接 exec 各控制脚本
+                              ▼
+                        同一批原生子系统（蓝牙耳机、GB、电台、ASR、远程会话…）
+```
+
+- **本机控制通道**：`serve-local.sh` 只有一行，inetd 在 `127.0.0.1:18081` 上以 root 跑 `api.sh`；`LocalControl.qml` 向 `http://127.0.0.1:18081/e1/<route>` 发 POST，带 `X-E1-Token` 与 `X-E1-Envelope: 1`，QML 侧 70 s 超时并用响应头 `X-E1-Status` 覆盖 HTTP 状态码。它只服务本机，不对外。
+- **远程控制通道**：`management-ap.sh` 用 hostapd 在 `p2p0` 起 WPA2 热点（SSID/密码取自 `profile/hotspot.profile`），DHCP 池 `172.31.240.20–29`、租约 5 分钟；`remote-control.sh` 把本机在热点网段的 IP 写成 `endpoint`，并生成 `endpoint:8081` 的 inetd 条目，以 `nobody` 跑 `remote-http.sh`。手机连热点后访问 `http://<ip>:8081/`。
+- **“页面注入”的真实含义**：它不往原厂页面里注 JS，而是自带一套独立 PWA 页面（`remote.html` 73 行、`web-management.html`、`qr-login.html`、`recordings.html`），安装时由 `remote-control.sh` 第 219 行用 `sed` 把 `__CSRF__` 替换成当前令牌、`__MODE__` 替换成 `index`/`manage`，生成 `$ctrl/index.html`、`$ctrl/manage.html`；`remote-http.sh` 的 `GET:/`、`GET:/manage` 只是 `cat` 这两个文件。所以“注入”= 服务端模板替换 + 自有页面，与原厂 WebView 无关。
+- **命令执行是异步队列**：页面 POST `/api/start` 等只把 `<ticket> <action> <deadline>` 写进 `$ctrl/command` 并立刻 202；`remote-control.sh` 轮询消费，执行结果写 `$ctrl/result`；页面再轮询 `/api/status` 拿 `phase/seconds/ticket/result`。远程 HTTP 进程从不直接碰 QML。
+
+### 9.2 鉴权链（五层，逐层收紧）
+
+1. **网络层**：WPA2-PSK 热点，密码来自 `hotspot.profile`；DHCP 只发 10 个地址，租约 5 分钟。
+2. **一次性扫码票据**：`GET /pair` 只在 `enabled` + 会话存活时返回 `qr-login.html`；二维码内容是 `http://<ip>/pair#<48-hex>`，票据来自 `/dev/urandom` 24 字节（`remote-control.sh` 第 199 行），且写入 `seen-tickets` 防重放。`POST /pair/session` 要求 `Origin` 精确等于 `http://$host`、`Content-Length=48`、正文是 48 位小写十六进制且与 `$ctrl/qr-ticket` 相等；成功后下发 `E1Session` Cookie（HttpOnly、SameSite=Strict、Max-Age 7776000，即 90 天）。另有 Basic 认证回退（`access.profile`），供不支持扫码的客户端。
+3. **CSRF 令牌**：`GET /api/session` 返回 `request_token`（来自 `$ctrl/csrf`）；所有写操作必须带匹配的 `X-E1-Request`，且 `Origin` 必须等于 `http://$host`。少数控制台命令允许空 Origin。
+4. **控制权锁**：新客户端拿 `E1Client` Cookie；`$ctrl/controller` 记录当前 owner，心跳 15 s 过期自动释放；非 owner 的 POST 直接 423；`/api/control/takeover` 在无 pending 命令时可抢占，避免两人同时按“开始录音”。
+5. **命令票据与幂等**：每个写请求携带 16-hex `X-E1-Command`；入队 deadline 为 `now+6` 秒；重复票据返回 202 不重复执行；`$ctrl/result` 只保留“最近一次 ack/result”，`/api/status` 对未知值统一降级为 `failed`。
+
+此外还有资源白名单：录音只允许 `^[0-9]{4}\.[0-9]{2}/[0-9]{14}_[A-Za-z0-9_-]+\.(wav|mp3)$` 且必须 `readlink -f` 后仍在 `recording_root` 内；下载只开放固定的 `files/latest` 符号链接；媒体 id 限定十六进制；ASR key 限定 `^sk-[A-Za-z0-9_.-]{1,500}$`。
+
+### 9.3 它能做什么（按路由清单）
+
+`api.sh`（本机 18081）覆盖：
+
+| 域 | 路由 | 能力 |
+| --- | --- | --- |
+| 蓝牙耳机 | `bt-headphones/snapshot` | 已配对设备列表 |
+| 实验音频 | `experimental/*` | read/prepare/restored/commit，参数级调音 |
+| 录音准入 | `operation/record-admit|release` | 与操作互斥 |
+| 组织器代理 | `organizer/*` | 转发 `e1-bailian` |
+| GB 模拟器 | `gb/*`、`gb/start/<hex>` | 启动/存档/诊断 |
+| 电台 | `radio/start|stop|status|favorite|preferences|catalog` | 网络电台 |
+| 蓝牙麦 | `btmic/status|stop|pairing|start/<power>` | BLE 麦克风 |
+| 电子书 | `book/*` | 阅读器 |
+| 媒体库 | `media/*` | 音乐/书/有声书 |
+| 录音信息 | `record-info/*` | 时长/格式/场景 |
+| 转写 | `transcription/*`、`web-transcribe/*` | 百炼 ASR、结果保存 |
+| 日程 | `schedule/*` | 待机/定时录音 |
+| 远程会话 | `remote-open|remote-manage|remote-manage-ap|remote-close`、`remote-sync/*` | 开关热点/同步 |
+| ASR 配置 | `asr-setup/*` | 模型与 key |
+| 删除 | `delete-next|check|done` | 两阶段删除 |
+| 恢复 | `recover-ui`、`recover` | UI/会话恢复 |
+| 状态 | `status`、`profile`、`access-profile`、`access-save`、`save`、`stop` | 会话、热点账号 |
+
+`remote-http.sh`（远程 8081）在录音笔场景下另加：`/api/session`、`/api/control/release|takeover`、`/api/status`、`/api/start|stop|settings/*|schedule/*|delete/*|transcribe/*|display/*`、`/api/device`、`/api/catalog/*`、`/api/transcript`、`/api/files`、`/recordings/*`、`/download/latest`、`/api/display`（亮度 25/50/75/100、熄屏 30–300 s 或常亮、音量 0–100、关机/待机、电池百分比、降噪 natural/voice）、`/api/media*`（上传/删除/列出音乐与书）、`/api/network-settings`（热点/接入点改名改密）、`/api/asr-config`。
+
+一句话：**它能远程完成“录音—改设置—看状态—下载/删除—转写—改屏幕/网络/媒体”的整条链路**，但所有业务能力都建立在原厂 QML/DBus/数据库（`/userdata/databases/E1-DATA.db`、`/mnt/sdcard/tempUser`、百炼 SDK）之上，脚本只是调度。
+
+### 9.4 移植到 e1rs 的可行性
+
+我们现有 e1rs 是 std-only Rust 单二进制（18090），已经有：
+
+- `ticket.rs`：48-hex 一次性票据、300 s TTL、消费即删、原子写文件；
+- `auth.rs`：共享口令，支持 `?k=`、`e1rs` Cookie、`X-E1RS-Token`、`/t/<ticket>/` 前缀，常量时间比较；
+- `ws.rs` + `cmd fifo`（`/tmp/e1-cmd.fifo`）：命令通道雏形；
+- `http.rs`：静态文件、Range、缓存头；页面用 `include_str!` 编进二进制。
+
+缺的是 2.5 那套“**多客户端会话语义**”：CSRF 令牌、控制权锁/接管、命令票据 + deadline + 状态契约、固定白名单下载、以及热点 AP 生命周期。这些与业务无关，可独立移植。
+
+**可移植（建议做）**
+
+1. `GET /api/session` 返回 `can_control/has_controller/request_token`，写请求校验 `X-E1-Request` + `Origin`（同源检查在 AP 场景就是 `http://<ap-ip>:18090`）。
+2. 控制权锁：用 `Mutex<(client_id, heartbeat)>` 替代文件；15 s 心跳、takeover 前检查无 pending 命令、非 owner 423。
+3. 命令票据 + 状态：`/api/status` 固定字段（`phase/ticket/result/pending`），重复票据幂等；deadline 用 `Instant` 而非文件时间戳。
+4. 下载/上传白名单：只开放 `/mnt/sdcard/e1-linux/drum/samples` 之类固定根，`realpath` 校验；拒绝符号链接逃逸。
+5. 扫码页模板：沿用现有一次性票据，`/pair` 页把票据放 URL fragment，`POST /pair/session` 换 Cookie（e1rs 已有 cookie，只需把 48-hex 票据与 cookie 绑定）。
+
+**不建议移植（业务重、绑定原厂）**
+
+- 录音开始/停止、日程、转写、媒体库、GB、电台、蓝牙麦、电子书、实验音频：这些不是“控制通道”问题，而是要在 Rust 里重写 `record-operation.sh` 所依赖的原厂 QML/DBus/SQLite/阿里 SDK 交互；工作量以周计，且原厂升级即失效。
+- 录音笔的热点自动开关与 180 s 空闲回收：用户已明确不做这条；且 `p2p0` 与原生 Wi-Fi 互斥，误配会把设备踢下线。
+- 90 天长期 Cookie：对固定热点可以接受，但不如 e1rs 现在的短期票据 + 会话 Cookie 干净。
+
+### 9.5 需要改哪些地方（若做“部分移植”）
+
+| 位置 | 改动 | 规模 |
+| --- | --- | --- |
+| `experiments/e1rs/src/main.rs` | 增加 `/api/session`、`/api/control/*`、`/api/status`、`/pair`、`/pair/session` 路由 | 中 |
+| `experiments/e1rs/src/auth.rs` | 增加 CSRF 令牌生成/校验、Origin 同源判断；Cookie 增加 HttpOnly/SameSite 属性 | 小 |
+| 新增 `session.rs` | `Mutex<Controller>` + heartbeat + pending 计数 | 小 |
+| `experiments/e1rs/src/http.rs` | 支持自定义响应头（`Set-Cookie`、`X-E1-Status`）与 423/409 语义 | 小 |
+| `e1web/api.sh` 或新脚本 | 可选的 AP 启停包装（若要做手机直连） | 中 |
+| 前端 `web/index.html` | 加“接管控制/只读”提示、状态轮询 | 小 |
+
+**工作量**：只做“单客户端控制 + 一次性票据 + 状态契约 + 固定下载”，约 3–5 人日（含真机联调）；若加 AP 自启停与多客户端接管，约 1–1.5 周。做到 2.5 那种“录音全链路远程”，至少 3–4 周且需原厂接口逆向，不建议。
+
+### 9.6 风险
+
+- **网络互斥**：AP 模式会占用无线接口，和现有 LAN 部署冲突；误操作可能让 18080/18090 从局域网不可达。
+- **明文 HTTP**：8081 是明文，安全性完全依赖 WPA2 与一次性票据；不要把长期口令放进 URL。
+- **权限**：2.5 的远程 HTTP 以 `nobody` 运行，靠文件属主和 `flock` 隔离；我们若用 root 单进程，需要自己保证路径校验，不能信任客户端传来的绝对路径。
+- **升级耦合**：2.5 的所有业务脚本都假设原厂 1.2.6 的目录与数据库结构；移植业务等于绑定该版本。
+- **长期 Cookie**：90 天 `E1Session` 一旦泄露，在热点内可长期控制；e1rs 现有 300 s 票据模型更稳。
+- **状态机复杂度**：`phase` 有 `idle/recording/paused/saving/memo/busy/error`，`result` 有二十余种取值；客户端必须容忍未知值（2.5 自己就把未知降级为 `failed`），否则一次原厂改动就会让页面卡死。
+
+### 9.7 明确建议：**部分移植**
+
+**值得移植的是“控制通道的骨架”，不是它的业务。**
+
+- 已经具备：一次性扫码票据、Cookie 鉴权、WebSocket/命令 FIFO —— e1rs 已有雏形，继续补齐即可。
+- 下一步最划算：CSRF + 控制权锁 + `/api/status` 契约 + 固定白名单下载。这四样能把 e1rs 从“只读页面”变成“可安全地被手机操作”，且不碰原厂任何代码。
+- 不建议做：录音/转写/媒体/GB/电台全套业务迁移，以及热点 180 s 自动回收（用户已明确不做）。这些投入大、与原厂版本强耦合，收益远低于维护成本。
+
+**结论**：2.5 的手机控制是一套设计成熟的“远程控制网关”，其价值在协议与边界（票据、Origin、CSRF、控制权、deadline、白名单），不在功能列表。把这些协议移植到 e1rs，用 3–5 天换一个可审计、可撤销的远程控制面；业务功能保持“原生页面 + launcher 回原生”的现有路线。
+
+## 10. 一句话总结
 
 **它是一个“原厂应用的深度改造 fork + 可逆安装器”，我们是一个“轻量入口 + 回原生”的 launcher。** 功能上它更全，但绑定原厂 1.2.6 和 8.5 MB 二进制；工程上最值得学的是它的**扫码票据、控制口 deadline/语义状态、热点空闲回收、安装后运行态自检、备份保留策略**——这些都能以很小的改动落到我们现有的 `e1web/`、`launcher/` 里。

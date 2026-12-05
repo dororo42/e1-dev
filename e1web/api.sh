@@ -652,7 +652,7 @@ case "$path" in
             exit 0
         }
         ;;
-    /api/drum/state)
+    /api/drum/state|/api/drum/files)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
         is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
         ;;
@@ -1687,6 +1687,46 @@ EOF
             reply '200' 'application/json; charset=utf-8' '{"running":0,"events":[]}'
         fi
         ;;
+    /api/drum/files)
+        # Directory browser for the per-pad sound editor.  Read-only; the
+        # e1web directory (it holds the control token) is never listed.
+        upath=$(printf '%s' "$query" | tr '&' '\n' | sed -n 's/^path=//p' | head -1 || :)
+        upath=$(printf '%b' "$(printf '%s' "$upath" | sed 's/+/ /g; s/%/\\x/g')")
+        case "$upath" in
+            '') upath=/mnt/sdcard ;;
+            /*) ;;
+            *) reply '400' 'application/json; charset=utf-8' '{"error":"bad_path"}'; exit 0 ;;
+        esac
+        case "$upath" in
+            *..*)
+                reply '400' 'application/json; charset=utf-8' '{"error":"bad_path"}'; exit 0 ;;
+            /mnt/sdcard/e1-linux/e1web|/mnt/sdcard/e1-linux/e1web/*)
+                reply '403' 'application/json; charset=utf-8' '{"error":"forbidden"}'; exit 0 ;;
+        esac
+        [ -d "$upath" ] || { reply '404' 'application/json; charset=utf-8' '{"error":"no_dir"}'; exit 0; }
+        parent=
+        [ "$upath" = / ] || parent=$(dirname "$upath")
+        dirs=
+        files=
+        n=0
+        for f in "$upath"/* "$upath"/.[!.]*; do
+            [ -e "$f" ] || continue
+            n=$((n + 1))
+            [ "$n" -le 240 ] || break
+            bn=${f##*/}
+            je=$(json_escape "$f")
+            if [ -d "$f" ]; then
+                dirs="$dirs${dirs:+,}\"$je\""
+            else
+                case "$bn" in
+                    *.wav|*.WAV|*.mp3|*.MP3|*.ogg|*.OGG|*.flac|*.FLAC|*.aif|*.AIF|*.aiff|*.AIFF)
+                        files="$files${files:+,}\"$je\"" ;;
+                esac
+            fi
+        done
+        reply '200' 'application/json; charset=utf-8' \
+            "{\"path\":\"$(json_escape "$upath")\",\"parent\":\"$(json_escape "$parent")\",\"dirs\":[$dirs],\"files\":[$files]}"
+        ;;
     /api/drum)
         dq=$(printf '%s' "$query" | tr '&' '\n')
         d_hit=$(printf '%s\n' "$dq" | sed -n 's/^hit=//p' | head -1)
@@ -1695,12 +1735,21 @@ EOF
         d_vol=$(printf '%s\n' "$dq" | sed -n 's/^vol=//p' | head -1)
         d_learn=$(printf '%s\n' "$dq" | sed -n 's/^learn=//p' | head -1)
         d_map=$(printf '%s\n' "$dq" | sed -n 's/^map=//p' | head -1)
-        d_keys=$(printf '%s\n' "$dq" | sed -n 's/^keys=//p' | head -1)
+        d_keys=$(printf '%s' "$dq" | sed -n 's/^keys=//p' | head -1)
+        d_snd=$(printf '%s' "$dq" | sed -n 's/^snd=//p' | head -1)
+        d_src_enc=$(printf '%s' "$dq" | sed -n 's/^src=//p' | head -1)
+        d_src=$d_src_enc
         # keys arrives URL-encoded (set/clear buttons use encodeURIComponent).
         d_keys=$(printf '%s' "$d_keys" | sed 's/%3[aA]/:/g; s/%2[cC]/,/g')
+        # src is a whole spec (file:/path, kit:N, preset:KIT/N); decode it
+        # here so the case below and drumd both see a plain string.
+        if [ -n "$d_src" ]; then
+            d_src=$(printf '%b' "$(printf '%s' "$d_src" | sed 's/+/ /g; s/%/\\x/g')")
+        fi
         d_line=
         if [ -n "$d_hit" ]; then
-            case "$d_hit" in [0-7]) ;; *) reply '400' 'application/json; charset=utf-8' '{"error":"bad_hit"}'; exit 0 ;; esac
+            case "$d_hit" in ''|*[!0-9]*) reply '400' 'application/json; charset=utf-8' '{"error":"bad_hit"}'; exit 0 ;; esac
+            [ "$d_hit" -le 15 ] || { reply '400' 'application/json; charset=utf-8' '{"error":"bad_hit"}'; exit 0; }
             case "$d_vel" in ''|*[!0-9]*) d_vel=110 ;; esac
             if [ "$d_vel" -lt 1 ]; then d_vel=110; fi
             if [ "$d_vel" -gt 127 ]; then d_vel=127; fi
@@ -1714,12 +1763,26 @@ EOF
             d_line="vol $d_vol"
         elif [ -n "$d_learn" ]; then
             case "$d_learn" in
-                0|1|2|3|4|5|6|7|off) ;;
+                0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|off) ;;
                 *) reply '400' 'application/json; charset=utf-8' '{"error":"bad_learn"}'; exit 0 ;;
             esac
             d_line="learn $d_learn"
+        elif [ -n "$d_src" ]; then
+            case "$d_snd" in ''|*[!0-9]*) reply '400' 'application/json; charset=utf-8' '{"error":"bad_snd_pad"}'; exit 0 ;; esac
+            [ "$d_snd" -le 15 ] || { reply '400' 'application/json; charset=utf-8' '{"error":"bad_snd_pad"}'; exit 0; }
+            case "$d_src" in
+                kit:*|preset:*|file:*) ;;
+                *) reply '400' 'application/json; charset=utf-8' '{"error":"bad_src"}'; exit 0 ;;
+            esac
+            [ ${#d_src} -le 500 ] || { reply '400' 'application/json; charset=utf-8' '{"error":"src_too_long"}'; exit 0; }
+            case "$d_src" in
+                *'
+'*) reply '400' 'application/json; charset=utf-8' '{"error":"bad_src"}'; exit 0 ;;
+            esac
+            d_line="snd $d_snd $d_src_enc"
         elif [ -n "$d_map" ]; then
-            case "$d_map" in [0-7]) ;; *) reply '400' 'application/json; charset=utf-8' '{"error":"bad_map_pad"}'; exit 0 ;; esac
+            case "$d_map" in ''|*[!0-9]*) reply '400' 'application/json; charset=utf-8' '{"error":"bad_map_pad"}'; exit 0 ;; esac
+            [ "$d_map" -le 15 ] || { reply '400' 'application/json; charset=utf-8' '{"error":"bad_map_pad"}'; exit 0; }
             [ -n "$d_keys" ] || { reply '400' 'application/json; charset=utf-8' '{"error":"bad_keys"}'; exit 0; }
             if [ "$d_keys" != "-" ]; then
                 printf '%s' "$d_keys" | grep -Eq '^(note|cc):[0-9]+(,(note|cc):[0-9]+)*$' \

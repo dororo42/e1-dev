@@ -1,7 +1,8 @@
 import QtQuick 2.9
 
 // Launcher home page.  All state and networking live in main.qml; this file
-// only draws the three full-width rows and the status lines.
+// only draws the two project rows and the status lines.  The native-system
+// button lives at the top of ToolsPage, so the home page has no blank row.
 Item {
     width: 320
     height: 320
@@ -15,7 +16,6 @@ Item {
 
     signal drumClicked()
     signal shuffleClicked()
-    signal nativeClicked()
     signal activity()
 
     MouseArea {
@@ -79,6 +79,7 @@ Item {
                 }
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
+                    visible: shuffleText !== ""
                     text: shuffleText
                     color: shuffleColor
                     font.pixelSize: 9
@@ -91,22 +92,6 @@ Item {
             }
         }
 
-        Rectangle {
-            width: 296; height: 56; radius: 8
-            color: maN.pressed ? "#1d2a36" : "#0d1319"
-            border.width: 1; border.color: "#2a3b4c"
-            Text {
-                anchors.centerIn: parent
-                text: "E1 原生系统"
-                color: "#c9d6e2"
-                font.pixelSize: 17
-            }
-            MouseArea {
-                id: maN
-                anchors.fill: parent
-                onClicked: nativeClicked()
-            }
-        }
     }
 
     Column {

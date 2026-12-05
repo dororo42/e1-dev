@@ -5,8 +5,8 @@ import "pages"
 import "components"
 
 // E1 320x320 launcher.
-//   page 1 - 启动器: [Drummer] / [ShuffleDrummer] / [E1 原生系统] (three full rows) / hint + status
-//   page 2 - 工具:   FTP + PicoLoop start/stop (same row layout)
+//   page 1 - 启动器: [Drummer] / [ShuffleDrummer] (two full rows) / hint + status
+//   page 2 - 工具:   [E1 原生系统] + FTP + PicoLoop (same row layout)
 //   qr     - full-width QR for the current LAN URL (drum / synth / shuffle)
 // Swipe right on 启动器 to enter 工具; swipe left on 工具 to return.  The page
 // order in the Flickable is therefore 工具 (x=0) then home (x=320), and the
@@ -33,17 +33,15 @@ Window {
     property bool busy: false
 
     // ---- idle auto-return to native ----
-    // 300 s with no touch/key on the home page returns to the native UI via
-    // Qt.exit(42) (same one-shot semantics as the button).  The limit can be
-    // shortened for tests through token.js (IDLE, written by run.sh from
-    // E1_LAUNCHER_IDLE).  Counting is suppressed while anything is in use:
-    // engine starting/running, FTP or ShuffleDrummer running, QR page open,
-    // or a launch busy.
+    // 300 s without any touch/key anywhere in the launcher returns to the
+    // native UI via Qt.exit(42) (same one-shot semantics as the button).
+    // Every page and every overlay calls resetIdle() on touch, so the timer is
+    // unconditional: a running engine or a busy launch never pauses it.  The
+    // limit can be shortened for tests through token.js (IDLE, written by
+    // run.sh from E1_LAUNCHER_IDLE).
     property int idleLimit: (typeof T.IDLE === "number" && T.IDLE > 0) ? T.IDLE : 300
     property int idleLeft: 300
-    property bool idleOn: view === "main" && page === 0 && !busy && !netWaiting
-                          && !ftpRunning && !shuffleRunning
-                          && (mode === "" || mode === "shuffle")
+    property bool idleOn: true
 
     // ---- FTP state (page 2) ----
     property bool ftpRunning: false
@@ -156,7 +154,7 @@ Window {
         if (win.shuffleRunning)
             return win.shuffleHost !== ""
                    ? (win.shuffleHost + ":" + win.shufflePort) : "运行中";
-        return win.shuffleErr !== "" ? "失败" : "未启动";
+        return win.shuffleErr !== "" ? "失败" : "";
     }
     function shuffleColor() {
         if (win.shuffleWaiting || win.shuffleBusy) return "#fbbf24";
@@ -576,7 +574,7 @@ Window {
         }
     }
 
-    // Idle countdown: runs only on an untouched home page with nothing in use.
+    // Idle countdown: unconditional; any touch/key anywhere restarts it.
     Timer {
         id: idleTimer
         interval: 1000
@@ -584,9 +582,6 @@ Window {
         running: win.idleOn
         onTriggered: {
             if (win.idleLeft > 0) win.idleLeft -= 1
-            // Final freshness check just before the exit decision.
-            if (win.idleLeft === 2 && !win.ftpBusy) win.ftpGet()
-            if (win.idleLeft === 2 && !win.shuffleBusy) win.shuffleGet()
             if (win.idleLeft <= 0) {
                 console.log("idle " + win.idleLimit + "s reached: returning to native")
                 Qt.exit(42)
@@ -653,7 +648,6 @@ Window {
             shuffleColor: win.shuffleColor()
             onDrumClicked: { win.resetIdle(); win.post("start", "drum") }
             onShuffleClicked: { win.resetIdle(); win.shuffleToggle() }
-            onNativeClicked: Qt.exit(42)
             onActivity: win.resetIdle()
         }
 
@@ -666,7 +660,9 @@ Window {
             activeFor: function(k) { return win.toolActive(k) }
             dimFor: function(k) { return win.toolDim(k) }
             errorText: win.ftpErr
+            idleText: win.idleText()
             onToolActivated: win.toolDo(key)
+            onNativeClicked: Qt.exit(42)
             onActivity: win.resetIdle()
         }
     }
