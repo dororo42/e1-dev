@@ -443,7 +443,7 @@ function openSnd(i){
   var lab=(lastState&&lastState.sounds&&lastState.sounds[i])||'';
   el('sndtitle').textContent='PAD '+(i+1)+' · '+PADN[i];
   el('sndcur').textContent=lab||'—';
-  el('snderr').textContent='';
+  el('snderr').textContent=(lastState&&lastState.sound_err&&lastState.sound_err[i])||'';
   el('sndpath').value='';
   el('sndlist').style.display='none'; el('sndlist').innerHTML='';
   var sel=el('sndpreset'); sel.innerHTML='<option value="">— 选择设备内 preset —</option>';
