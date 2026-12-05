@@ -95,13 +95,22 @@ proc_is_server() {
     done | grep -q yes
 }
 
-# A pid file is trusted only while the process is alive AND still e1rs.
+# True only for OUR shuffle instance: argv names e1rs AND environ carries the
+# shuffle bind (0.0.0.0:$PORT).  The reader e1rs (:18095) never matches, so
+# leftover cleanup below can never kill ReaderServer (same gate as readerctl).
+proc_is_shuffle() {
+    proc_is_server "$1" || return 1
+    tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null \
+        | grep -q "^E1RS_BIND=0.0.0.0:$PORT$"
+}
+
+# A pid file is trusted only while the process is alive AND still our shuffle.
 running_pid() {
     [ -f "$PIDF" ] || return 1
     rp=$(cat "$PIDF" 2>/dev/null || :)
     case "$rp" in ''|*[!0-9]*) return 1 ;; esac
     kill -0 "$rp" 2>/dev/null || return 1
-    proc_is_server "$rp" || return 1
+    proc_is_shuffle "$rp" || return 1
     printf '%s' "$rp"
 }
 
@@ -127,7 +136,7 @@ leftover_pids() {
         lp=${d#/proc/}
         [ "$lp" = "$$" ] && continue
         [ "$lp" = "1" ] && continue
-        proc_is_server "$lp" && printf '%s\n' "$lp"
+        proc_is_shuffle "$lp" && printf '%s\n' "$lp"
     done
 }
 

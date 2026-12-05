@@ -186,6 +186,19 @@ Item {
             app.ftpRunning = false; app.ftpErr = "bind_failed"
             compare(app.toolStatus("ftp"), "失败")
             compare(app.toolStatusColor("ftp"), "#ff8888")
+            // ReaderServer: fixed-port service, port only (long row name).
+            app.readerRunning = false; app.readerPort = 0; app.readerErr = ""
+            compare(app.readerAddr(), ":18095")
+            compare(app.toolAddr("reader"), ":18095")
+            compare(app.toolStatus("reader"), "未启动")
+            app.readerRunning = true; app.readerPort = 18095
+            compare(app.readerAddr(), ":18095")
+            compare(app.toolStatus("reader"), "运行中")
+            compare(app.toolStatusColor("reader"), "#35e07a")
+            app.readerRunning = false; app.readerErr = "bind_failed"
+            compare(app.toolStatus("reader"), "失败")
+            compare(app.toolStatusColor("reader"), "#ff8888")
+            app.readerErr = ""
             // Unknown tool key stays inert.
             compare(app.toolAddr("nope"), "")
         }
@@ -238,6 +251,15 @@ Item {
             app.ftpErr = "bind_failed"
             compare(app.toolAddrColor("ftp"), "#ff8888")
             app.ftpErr = ""
+            // ReaderServer row: same rule (live->yellow, idle->gray, fail->red).
+            app.readerWaiting = false; app.readerBusy = false
+            app.readerErr = ""; app.readerRunning = true
+            compare(app.toolAddrColor("reader"), "#ffd60a")
+            app.readerRunning = false
+            compare(app.toolAddrColor("reader"), "#6b8296")
+            app.readerErr = "bind_failed"
+            compare(app.toolAddrColor("reader"), "#ff8888")
+            app.readerErr = ""
             // ShuffleDrummer row.
             app.shuffleWaiting = false; app.shuffleBusy = false
             app.shuffleErr = ""; app.shuffleRunning = true
@@ -299,6 +321,38 @@ Item {
             verify(rr.x + rr.width <= 280.5, "tools right block overflows row")
             // Name (left) must not collide with the widened address block.
             verify(rn.x + rn.width <= rr.x + 0.5, "FTP name overlaps address block")
+            tp.destroy(); m.destroy(); wait(30)
+        }
+        function test_tools_reader_address_fits() {
+            var c = Qt.createComponent("qml/pages/ToolsPage.qml")
+            compare(c.status, Component.Ready, c.errorString())
+            var m = Qt.createQmlObject(
+                'import QtQuick 2.9; ListModel { ListElement { toolKey: "reader"; toolName: "ReaderServer" } }',
+                tests)
+            var tp = c.createObject(null, {
+                width: 320, height: 320, visible: true, toolsModel: m,
+                statusFor: function(k) { return "运行中" },
+                colorFor: function(k) { return "#35e07a" },
+                addrFor: function(k) { return ":18095" },
+                addrColorFor: function(k) { return "#ffd60a" },
+                activeFor: function(k) { return true },
+                dimFor: function(k) { return false }
+            })
+            verify(tp !== null)
+            wait(250)
+            var rr = findChild(tp, "rowRight"), ra = findChild(tp, "rowAddr"), rs = findChild(tp, "rowState")
+            var rn = findChild(tp, "rowName")
+            verify(rr && ra && rs && rn, "reader row right block must exist")
+            // Port-only address must not be elided; long name must not collide.
+            verify(ra.implicitWidth <= ra.width + 0.5,
+                   "reader address elided: " + ra.implicitWidth + " > " + ra.width)
+            verify(ra.font.pixelSize > rs.font.pixelSize, "address larger than status")
+            verify(ra.font.bold, "address must be bold")
+            verify(rr.x + rr.width <= 280.5, "reader right block overflows row")
+            verify(rn.x + rn.width <= rr.x + 0.5,
+                   "ReaderServer name overlaps address block: name_right=" +
+                   (rn.x + rn.width) + " right_x=" + rr.x)
+            verify(rr.height > 20, "reader right block must stack two lines")
             tp.destroy(); m.destroy(); wait(30)
         }
         function swipe(item, x1, y, x2) {

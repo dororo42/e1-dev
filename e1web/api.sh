@@ -7,11 +7,8 @@ export PATH
 
 BASE=${1:-/mnt/sdcard/e1-linux/e1web}
 TOKEN=$(cat "$BASE/token" 2>/dev/null || :)
-# Short-lived drum-mode token (start-drum.sh).  It is accepted in addition to
-# the persistent token, only while token.drum.exp is in the future.
+# Read the retired drum value only to redirect old bookmarks, never for auth.
 DTOKEN=$(cat "$BASE/token.drum" 2>/dev/null || :)
-DEXP=$(cat "$BASE/token.drum.exp" 2>/dev/null || :)
-now_s=$(date +%s 2>/dev/null || printf '0')
 DRUM_CMD_FIFO=${E1_DRUM_CMD_FIFO:-/tmp/e1-drum.cmd}
 DRUM_STATE_FILE=${E1_DRUM_STATE_FILE:-/tmp/e1-drum-state.json}
 TONE_FILE=${E1_TONE_FILE:-/tmp/e1-tone.conf}
@@ -359,36 +356,46 @@ bt_save_device() {
 bt_get() {
     bg_mac=$1
     [ -n "$bg_mac" ] || bg_mac=$(bt_current_mac)
-    bluetoothctl info "$bg_mac" 2>/dev/null | tr -d '\r'
+    bluetoothctl --timeout 3 info "$bg_mac" 2>/dev/null | tr -d '\r'
 }
 
-# Bluetooth actions run in the background: an inetd request must not block on
-# a slow BLE handshake. connect re-reads the state up to 3 times because
-# BlueZ sometimes reports success before the link is actually up.
+# Serialize writes and await a bounded BlueZ action, then check real state.
+# Non-interactive --timeout keeps the asynchronous method alive until done.
+bt_lock() {
+    if ! mkdir "$BASE/.bt-operation.lock" 2>/dev/null; then
+        blp=$(cat "$BASE/.bt-operation.lock/pid" 2>/dev/null || :)
+        case "$blp" in ''|*[!0-9]*) return 1 ;; esac
+        kill -0 "$blp" 2>/dev/null && return 1
+        rm -f "$BASE/.bt-operation.lock/pid"
+        rmdir "$BASE/.bt-operation.lock" 2>/dev/null || return 1
+        mkdir "$BASE/.bt-operation.lock" 2>/dev/null || return 1
+    fi
+    printf '%s\n' "$$" > "$BASE/.bt-operation.lock/pid"
+}
+bt_unlock() {
+    rm -f "$BASE/.bt-operation.lock/pid"
+    rmdir "$BASE/.bt-operation.lock" 2>/dev/null || :
+}
 bt_ctl() {
-    bc_action=$1
-    bc_mac=$2
-    [ -n "$bc_mac" ] || bc_mac=$(bt_current_mac)
-    (
-        if [ "$bc_action" = connect ]; then
-            # BLE MIDI devices are usually "just works" paired; trust (and a
-            # best-effort pair when the device has no stored key) makes the
-            # link survive BlueZ reconnects.  A failed pair is not fatal.
-            printf 'trust %s\npair %s\nconnect %s\nquit\n' \
-                "$bc_mac" "$bc_mac" "$bc_mac" | bluetoothctl >>"$BASE/bt.log" 2>&1
-            n=0
-            while [ "$n" -lt 3 ]; do
-                bluetoothctl info "$bc_mac" 2>/dev/null | grep -q 'Connected: yes' && break
-                sleep 3
-                printf 'connect %s\nquit\n' "$bc_mac" | bluetoothctl >>"$BASE/bt.log" 2>&1
-                n=$((n + 1))
-            done
-        else
-            printf '%s %s\nquit\n' "$bc_action" "$bc_mac" | bluetoothctl >>"$BASE/bt.log" 2>&1
-        fi
-    ) </dev/null >/dev/null 2>&1 &
-    bp=$!
-    ( sleep 25; kill -KILL "$bp" 2>/dev/null || : ) </dev/null >/dev/null 2>&1 &
+    bc_action=$1; bc_mac=$2
+    bc_deadline=$(( $(date +%s) + 20 ))
+    if [ "$bc_action" = connect ]; then
+        bluetoothctl --timeout 3 trust "$bc_mac" >>"$BASE/bt.log" 2>&1 || :
+    fi
+    bluetoothctl --timeout 15 "$bc_action" "$bc_mac" >>"$BASE/bt.log" 2>&1 || :
+    bc_n=0
+    while [ "$bc_n" -lt 4 ] && [ "$(date +%s)" -le "$bc_deadline" ]; do
+        bc_info=$(bt_get "$bc_mac")
+        case "$bc_action" in
+            connect) printf '%s\n' "$bc_info" | grep -q 'Connected: yes' &&
+                     printf '%s\n' "$bc_info" | grep -q 'ServicesResolved: yes' && return 0 ;;
+            disconnect) printf '%s\n' "$bc_info" | grep -q 'Connected: no' && return 0 ;;
+            trust) printf '%s\n' "$bc_info" | grep -q 'Trusted: yes' && return 0 ;;
+            untrust) printf '%s\n' "$bc_info" | grep -q 'Trusted: no' && return 0 ;;
+        esac
+        sleep 0.5; bc_n=$((bc_n+1))
+    done
+    return 1
 }
 
 bt_scanning() {
@@ -424,7 +431,11 @@ bt_scan_start() {
         fi
     ) </dev/null >/dev/null 2>&1 &
     # Hard stop for a scan that ignores --timeout.
-    ( sleep $((ss_secs + 10)); kill -KILL "$ss_pid" 2>/dev/null || : ) </dev/null >/dev/null 2>&1 &
+    ( sleep $((ss_secs + 10))
+      if [ "$(cat "$BT_SCAN_PID" 2>/dev/null || :)" = "$ss_pid" ] && bt_scanning; then
+          kill -TERM "$ss_pid" 2>/dev/null || :
+      fi
+    ) </dev/null >/dev/null 2>&1 &
 }
 
 # One bluetoothctl session for "devices" + "info <mac>" per device: startup is
@@ -494,90 +505,74 @@ bt_status_json() {
     [ -n "$bt_name" ] || bt_name=unknown
     [ -n "$bt_rssi" ] || bt_rssi=unknown
     if bt_scanning; then bt_scanning_json=true; else bt_scanning_json=false; fi
-    # Surface the last connect failure so a silent BlueZ rejection is visible
-    # in the UI instead of only in /mnt/sdcard/e1-linux/e1web/bt.log.
-    bt_last_error=$(tail -n 40 "$BASE/bt.log" 2>/dev/null | tr -d '\r' |
-        grep -i 'failed\|not available\|authentication\|not found\|refused' |
-        tail -1 || :)
+    # Historical bt.log failures must not masquerade as the current result.
+    bt_last_error=$(cat "$BASE/bt-last-error" 2>/dev/null || :)
+    [ "$bt_connected" != yes ] || bt_last_error=
     printf '{"mac":"%s","connected":"%s","paired":"%s","trusted":"%s","name":"%s","rssi":"%s","scanning":%s,"last_error":"%s"}' \
         "$bt_mac_now" "$(json_escape "$bt_connected")" "$(json_escape "$bt_paired")" \
         "$(json_escape "$bt_trusted")" "$(json_escape "$bt_name")" "$(json_escape "$bt_rssi")" "$bt_scanning_json" \
         "$(json_escape "$bt_last_error")"
 }
 
-case "$TOKEN" in
-    ''|*[!0-9a-fA-F]*) reply '503' 'text/plain' 'no_token'; exit 0 ;;
-esac
-
-# Drum token is valid only while its expiry stamp is in the future.
-drum_token_ok() {
-    [ -n "$DTOKEN" ] || return 1
-    case "$DTOKEN" in *[!0-9a-fA-F]*) return 1 ;; esac
-    [ -n "$DEXP" ] || return 1
-    case "$DEXP" in ''|*[!0-9]*) return 1 ;; esac
-    [ "$now_s" -le "$DEXP" ]
-}
+# Only the unrelated management endpoints still require the persistent token.
+case "$TOKEN" in *[!0-9a-fA-F]*) TOKEN= ;; esac
 
 has_query_token() {
+    [ -n "$TOKEN" ] || return 1
     case "$1" in
         token=$TOKEN|token=$TOKEN\&*|*\&token=$TOKEN|*\&token=$TOKEN\&*) return 0 ;;
     esac
-    if drum_token_ok; then
-        case "$1" in
-            token=$DTOKEN|token=$DTOKEN\&*|*\&token=$DTOKEN|*\&token=$DTOKEN\&*) return 0 ;;
-        esac
-    fi
     return 1
 }
 
 has_csrf() {
+    [ -n "$TOKEN" ] || return 1
     case "$1" in
         csrf=$TOKEN|csrf=$TOKEN\&*|*\&csrf=$TOKEN|*\&csrf=$TOKEN\&*) return 0 ;;
     esac
-    if drum_token_ok; then
-        case "$1" in
-            csrf=$DTOKEN|csrf=$DTOKEN\&*|*\&csrf=$DTOKEN|*\&csrf=$DTOKEN\&*) return 0 ;;
-        esac
-    fi
     return 1
 }
 
-# Session auth: ?token=... (legacy), e1tok cookie (main) or e1dtok (drum
-# mode) — so a bookmark like http://<ip>:18080/<TOKEN>/drum works from then
-# on with no query string in any URL.
 has_cookie() {
+    [ -n "$TOKEN" ] || return 1
     case " $(printf '%s' "$cookie_hdr" | tr ';' ' ') " in
         *" e1tok=$TOKEN "*) return 0 ;;
     esac
-    if drum_token_ok; then
-        case " $(printf '%s' "$cookie_hdr" | tr ';' ' ') " in
-            *" e1dtok=$DTOKEN "*) return 0 ;;
-        esac
-    fi
     return 1
 }
 
 is_authed() {
+    [ -n "$TOKEN" ] || return 1
     has_query_token "$1" && return 0
     has_cookie && return 0
-    # Header form for tools that must not put the token in a process list
-    # (selfcheck: wget --header 'X-E1-Token: ...').
-    if [ -n "$token_hdr" ]; then
-        [ "$token_hdr" = "$TOKEN" ] && return 0
-        if drum_token_ok && [ "$token_hdr" = "$DTOKEN" ]; then
-            return 0
-        fi
-    fi
-    return 1
+    [ "$token_hdr" = "$TOKEN" ]
+}
+
+# LAN controls have no access credential. Reject cross-site browser writes:
+# a custom header requires a CORS preflight (which this server never grants),
+# and Host must be this device, not a DNS-rebinding domain. CLI/QML omit Origin.
+lan_write_ok() {
+    [ "$request_hdr" = 1 ] || return 1
+    case "$fetch_site" in cross-site) return 1 ;; esac
+    case "$host_hdr" in *:18080) lh=${host_hdr%:18080} ;; *) return 1 ;; esac
+    case "$lh" in
+        127.0.0.1|localhost) ;;
+        *)
+            case "$lh" in ''|*[!0-9.]*) return 1 ;; esac
+            ip -4 addr show 2>/dev/null | awk -v h="$lh" '
+                $1=="inet" {split($2,a,"/"); if(a[1]==h) found=1}
+                END {exit !found}' || return 1
+            ;;
+    esac
+    [ -z "$origin_hdr" ] || [ "$origin_hdr" = "http://$host_hdr" ]
 }
 
 # ---- engine launcher -----------------------------------------------------
 # Two mutually exclusive engines share the codec: drumd and picoloop.  The
-# launcher drives the existing start/stop scripts and hands the phone a
-# short-lived access link (the token.drum pair api.sh already accepts).
+# launcher drives the existing start/stop scripts and hands the phone the
+# LAN root address; no access token or expiry is used for these two engines.
 DRUM_DIR=${E1_DRUM_DIR:-/mnt/sdcard/e1-linux/drum}
 LAUNCH_PORT=18080
-LAUNCH_TTL=1800
 
 # Pick an address the phone can reach.  wlan0 is the normal LAN uplink, p2p0
 # is E1's own hotspot, usb0 the USB network.  The old code fell back to a
@@ -709,37 +704,10 @@ launch_mode() {
     fi
 }
 
-launch_gen_token() {
-    t=$(dd if=/dev/urandom bs=16 count=1 2>/dev/null | sha256sum | cut -c1-24)
-    case "$t" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
-    printf '%s\n' "$t" > "$BASE/token.drum"
-    chmod 600 "$BASE/token.drum" 2>/dev/null || :
-    printf '%s\n' $(( $(date +%s) + LAUNCH_TTL )) > "$BASE/token.drum.exp"
-    chmod 644 "$BASE/token.drum.exp" 2>/dev/null || :
-}
-
-launch_token_valid() {
-    t=$(cat "$BASE/token.drum" 2>/dev/null || :)
-    e=$(cat "$BASE/token.drum.exp" 2>/dev/null || :)
-    case "$t" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
-    case "$e" in ''|*[!0-9]*) return 1 ;; esac
-    [ "$e" -ge "$(date +%s)" ]
-}
-
-launch_ensure_token() {
-    launch_token_valid || launch_gen_token
-}
-
 launch_url() {
-    m=$1
-    t=$2
     ip=$(wait_launch_ip)
     [ -n "$ip" ] || { printf ''; return 0; }
-    if [ "$m" = drum ]; then
-        printf 'http://%s:%s/%s/drum' "$ip" "$LAUNCH_PORT" "$t"
-    else
-        printf 'http://%s:%s/%s/' "$ip" "$LAUNCH_PORT" "$t"
-    fi
+    printf 'http://%s:%s/' "$ip" "$LAUNCH_PORT"
 }
 
 launch_save_kit() {
@@ -771,8 +739,30 @@ launch_unlock() {
     rm -rf "$BASE/.launch.lock"
 }
 
+# A successful return means the bytes reached a FIFO reader, not that the
+# engine applied them. The UI verifies learn/map against its next snapshot.
+fifo_send() {
+    [ -p "$1" ] || return 1
+    ( printf '%s\n' "$2" > "$1" ) </dev/null >/dev/null 2>&1 &
+    fw=$!; fn=0
+    while kill -0 "$fw" 2>/dev/null; do
+        if [ "$fn" -ge 40 ]; then
+            kill -TERM "$fw" 2>/dev/null || :
+            wait "$fw" 2>/dev/null || :
+            return 1
+        fi
+        sleep 0.05
+        fn=$((fn+1))
+    done
+    wait "$fw"
+}
+
 cookie_hdr=
 token_hdr=
+host_hdr=
+origin_hdr=
+request_hdr=
+fetch_site=
 
 IFS= read -r -t 3 -n 1024 line || exit 0
 line=${line%"$cr"}
@@ -800,11 +790,15 @@ while [ "$count" -lt 24 ]; do
         x-e1-token:*)
             token_hdr=$(printf '%s' "$header" | cut -d: -f2- | tr -d ' \r')
             ;;
+        host:*) host_hdr=$(printf '%s' "$lname" | cut -d: -f2- | tr -d ' \r') ;;
+        origin:*) origin_hdr=$(printf '%s' "$header" | cut -d: -f2- | tr -d ' \r') ;;
+        x-e1-request:*) request_hdr=$(printf '%s' "$header" | cut -d: -f2- | tr -d ' \r') ;;
+        sec-fetch-site:*) fetch_site=$(printf '%s' "$lname" | cut -d: -f2- | tr -d ' \r') ;;
     esac
     count=$((count + 1))
 done
 
-[ "$content_length" -le 1024 ] || { reply '413' 'text/plain' 'body too large'; exit 0; }
+[ "$content_length" -le 8192 ] || { reply '413' 'text/plain' 'body too large'; exit 0; }
 body_in=
 if [ "$content_length" -gt 0 ]; then
     body_in=$(dd bs=1 count="$content_length" 2>/dev/null || :)
@@ -840,24 +834,9 @@ if [ -n "$TOKEN" ] && ! has_cookie && has_query_token "$query"; then
     esac
 fi
 
-# Drum-mode token in the path (this is what the startup QR encodes):
-# /<DTOKEN>/drum -> e1dtok cookie, redirect to /drum.
-if drum_token_ok && { [ "$path" = "/$DTOKEN" ] || [ "${path#/$DTOKEN/}" != "$path" ]; }; then
-    subpath=${path#/$DTOKEN}
-    [ -n "$subpath" ] || subpath=/
-    case "$subpath" in
-        //*|*'\'*|*/../*|*/..|*' '*|*'"'*|*'<'*|*'>'*)
-            reply '400' 'text/plain' 'bad token path'
-            exit 0
-            ;;
-    esac
-    printf 'HTTP/1.1 302 Found\r\nSet-Cookie: e1dtok=%s; Path=/; Max-Age=86400; SameSite=Lax\r\nX-E1-Status: ok\r\nX-E1-Contract: 1\r\nLocation: %s\r\nConnection: close\r\n\r\n' "$DTOKEN" "$subpath"
-    exit 0
-fi
-
-# ?token=<drum> on the drum page: promote to e1dtok and drop the query.
-if drum_token_ok && ! has_cookie && [ "$path" = "/drum" ] && has_query_token "$query"; then
-    printf 'HTTP/1.1 302 Found\r\nSet-Cookie: e1dtok=%s; Path=/; Max-Age=86400; SameSite=Lax\r\nX-E1-Status: ok\r\nX-E1-Contract: 1\r\nLocation: /drum\r\nConnection: close\r\n\r\n' "$DTOKEN"
+# Old drum bookmarks remain navigable, but never set an access cookie.
+if [ -n "$DTOKEN" ] && { [ "$path" = "/$DTOKEN" ] || [ "$path" = "/$DTOKEN/" ] || [ "$path" = "/$DTOKEN/drum" ]; }; then
+    printf 'HTTP/1.1 302 Found\r\nLocation: /\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n'
     exit 0
 fi
 
@@ -865,102 +844,19 @@ case "$path" in
     /style.css)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
         ;;
-    /|/api/status)
-        [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
-        is_authed "$query" || {
-            body='<!doctype html><meta charset="utf-8"><title>E1 token</title><h1>E1 Audio Node</h1><form method="get" action="/">Token: <input name="token"><input type="submit"></form>'
-            reply '200' 'text/html; charset=utf-8' "$body"
-            exit 0
-        }
+    /|/synth|/drum|/launch|/tone|/map|/api/status|/api/state|/api/bt/devices|/api/drum/state|/api/drum/files|/api/launch/qr)
+        [ "$method" = GET ] || { reply '405' 'text/plain' 'use GET'; exit 0; }
         ;;
-    /api/control)
+    /api/tone|/api/map|/api/bt|/api/layout|/api/presets)
+        case "$method" in
+            GET) ;;
+            POST) lan_write_ok || { reply '403' 'application/json' '{"ok":false,"error":"bad_origin_or_request"}'; exit 0; } ;;
+            *) reply '405' 'text/plain' 'method not allowed'; exit 0 ;;
+        esac
+        ;;
+    /api/control|/api/cmd|/api/drum|/api/launch)
         [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
-        has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
-        ;;
-    /tone)
-        [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
-        is_authed "$query" || {
-            body='<!doctype html><meta charset="utf-8"><title>E1 token</title><h1>E1 Audio Node</h1><form method="get" action="/tone">Token: <input name="token"><input type="submit"></form>'
-            reply '200' 'text/html; charset=utf-8' "$body"
-            exit 0
-        }
-        ;;
-    /api/tone|/api/map)
-        if [ "$method" = GET ]; then
-            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
-        elif [ "$method" = POST ]; then
-            has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
-        else
-            reply '405' 'text/plain' 'method not allowed'
-            exit 0
-        fi
-        ;;
-    /api/state)
-        [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
-        is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
-        ;;
-    /api/bt|/api/bt/devices)
-        if [ "$method" = GET ]; then
-            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
-        elif [ "$method" = POST ]; then
-            has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
-        else
-            reply '405' 'text/plain' 'method not allowed'; exit 0
-        fi
-        ;;
-    /api/layout)
-        if [ "$method" = GET ]; then
-            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
-        elif [ "$method" = POST ]; then
-            has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
-        else
-            reply '405' 'text/plain' 'method not allowed'; exit 0
-        fi
-        ;;
-    /api/presets)
-        if [ "$method" = GET ]; then
-            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
-        elif [ "$method" = POST ]; then
-            has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
-        else
-            reply '405' 'text/plain' 'method not allowed'; exit 0
-        fi
-        ;;
-    /api/cmd)
-        [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
-        has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
-        ;;
-    /drum)
-        [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
-        is_authed "$query" || {
-            body='<!doctype html><meta charset="utf-8"><title>E1 token</title><h1>E1 DRUM</h1><form method="get" action="/drum">Token: <input name="token"><input type="submit"></form>'
-            reply '200' 'text/html; charset=utf-8' "$body"
-            exit 0
-        }
-        ;;
-    /api/drum/state|/api/drum/files)
-        [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
-        is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
-        ;;
-    /api/drum)
-        [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
-        has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
-        ;;
-    /launch)
-        [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
-        is_authed "$query" || {
-            body='<!doctype html><meta charset="utf-8"><title>E1 token</title><h1>E1 LAUNCH</h1><form method="get" action="/launch">Token: <input name="token"><input type="submit"></form>'
-            reply '200' 'text/html; charset=utf-8' "$body"
-            exit 0
-        }
-        ;;
-    /api/launch)
-        [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
-        has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
-        ;;
-    /api/launch/qr)
-        [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
-        is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
+        lan_write_ok || { reply '403' 'application/json' '{"ok":false,"error":"bad_origin_or_request"}'; exit 0; }
         ;;
     /api/radio)
         if [ "$method" = GET ]; then
@@ -986,6 +882,17 @@ case "$path" in
             reply '405' 'text/plain' 'method not allowed'; exit 0
         fi
         ;;
+    /api/reader)
+        # Same gate as FTP: GET status needs the token, POST start/stop needs
+        # csrf.  The book web server itself (e1rs on 18095) is LAN-open read-only.
+        if [ "$method" = GET ]; then
+            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
+        elif [ "$method" = POST ]; then
+            has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
+        else
+            reply '405' 'text/plain' 'method not allowed'; exit 0
+        fi
+        ;;
     /api/shuffle)
         if [ "$method" = GET ]; then
             is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
@@ -1003,19 +910,17 @@ case "$path" in
         [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
         has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
         ;;
-    /map)
-        [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
-        is_authed "$query" || {
-            body='<!doctype html><meta charset="utf-8"><title>E1 token</title><h1>E1 Audio Node</h1><form method="get" action="/map">Token: <input name="token"><input type="submit"></form>'
-            reply '200' 'text/html; charset=utf-8' "$body"
-            exit 0
-        }
-        ;;
     *)
         reply '404' 'text/plain' 'not found'
         exit 0
         ;;
 esac
+
+# The bare IP:port follows the active engine; /synth and /drum stay explicit.
+if [ "$path" = / ] && [ "$(launch_mode)" = drum ]; then
+    path=/drum
+fi
+[ "$path" != /synth ] || path=/
 
 case "$path" in
     /style.css)
@@ -1149,18 +1054,27 @@ CSSEOF
 <div id="btinfo" class="btinfo"></div>
 <div class="sec">ENGINE</div>
 <div class="row">
-<form method="post" action="/api/control" style="display:inline">
-<input type="hidden" name="csrf" value="$TOKEN">
-<button name="action" value="start">START</button>
-<button name="action" value="stop">STOP</button>
-<button name="action" value="restart">RESTART</button>
-</form>
+<div id="enginectl" style="display:inline">
+<button type="button" data-action="start">START</button>
+<button type="button" data-action="stop">STOP</button>
+<button type="button" data-action="restart">RESTART</button>
+<span id="engine-msg" role="status"></span>
+</div>
 </div>
 <div class="theme-last"><button id="thm">DARK</button></div>
 </main>
 <script>
-var TOK='$TOKEN',S=null,tone={},slidersBox=document.getElementById('sliders');
-function cmd(c){fetch('/api/cmd?csrf='+TOK,{method:'POST',body:c,keepalive:true})}
+var S=null,tone={},slidersBox=document.getElementById('sliders');
+document.getElementById('enginectl').onclick=function(e){
+  var a=e.target.getAttribute('data-action');if(!a)return;
+  e.target.disabled=true;
+  fetch('/api/control',{method:'POST',headers:{'X-E1-Request':'1'},body:'action='+a})
+    .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.text()})
+    .then(function(){document.getElementById('engine-msg').textContent='完成'})
+    .catch(function(x){document.getElementById('engine-msg').textContent=x.message})
+    .then(function(){e.target.disabled=false});
+};
+function cmd(c){fetch('/api/cmd',{method:'POST',headers:{'X-E1-Request':'1'},body:c,keepalive:true})}
 var g=document.getElementById('grid'),cells=[];
 for(var t=0;t<4;t++){
   var lab=document.createElement('div');lab.className='lbl';lab.textContent='T'+(t+1);g.appendChild(lab);
@@ -1226,7 +1140,7 @@ function pushTone(){
   var base=S&&S.tone?JSON.parse(JSON.stringify(S.tone)):{};
   for(var k in tone)base[k]=tone[k];
   var s=[];for(var k in base)s.push(k+'='+base[k]);
-  fetch('/api/tone?csrf='+TOK,{method:'POST',body:s.join('\n')})
+  fetch('/api/tone',{method:'POST',headers:{'X-E1-Request':'1'},body:s.join('\n')})
   .then(function(){cmd('retonize')});
 }
 document.getElementById('play').onclick=function(){cmd('play 1')};
@@ -1354,7 +1268,7 @@ function btSelected(){
   return null;
 }
 function btAction(a,m){
-  fetch('/api/bt?csrf='+TOK,{method:'POST',body:'action='+a+(m?'&mac='+encodeURIComponent(m):'')})
+  fetch('/api/bt',{method:'POST',headers:{'X-E1-Request':'1'},body:'action='+a+(m?'&mac='+encodeURIComponent(m):'')})
   .then(function(r){return r.json()}).then(function(j){
     document.getElementById('btmsg').textContent=j.error?j.error:(a+(j.mac?' '+j.mac:''));
     if(j.error)return;
@@ -1395,18 +1309,6 @@ EOF
     /launch)
         lmode_page=$(launch_mode)
         lexp_num=0
-        if launch_token_valid; then lexp_num=$(cat "$BASE/token.drum.exp" 2>/dev/null || printf '0'); fi
-        PAGE_TOK=$TOKEN
-        cookie_sp=" $(printf '%s' "$cookie_hdr" | tr ';' ' ') "
-        case "$cookie_sp" in
-            *" e1tok=$TOKEN "*) ;;
-            *)
-                if drum_token_ok; then
-                    case "$cookie_sp" in *" e1dtok=$DTOKEN "*) PAGE_TOK=$DTOKEN ;; esac
-                    case "$query" in *token=$DTOKEN*) PAGE_TOK=$DTOKEN ;; esac
-                fi
-                ;;
-        esac
         body=$(cat <<EOF
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>E1 LAUNCH</title>
@@ -1476,7 +1378,7 @@ EOF
 <a href="/">STAGE</a>
 </div>
 <div class="tip" id="tokinfo"></div>
-<p class="tip">两个引擎互斥：启动一方会先停止另一方。启动成功后弹出二维码，手机扫码直达操作页；链接 30 分钟内有效，可随时重新生成。</p>
+<p class="tip">两个引擎互斥：启动一方会先停止另一方。启动成功后弹出二维码，手机扫码直达操作页；同一局域网直接以 IP:18080 打开，无需 token；地址随网络变化，可刷新二维码。</p>
 </main>
 <div id="modal"><div class="sheet">
 <h2>手机扫码打开</h2>
@@ -1486,7 +1388,7 @@ EOF
 <div class="row"><button id="cp" type="button">复制链接</button><button id="rf2" type="button">重新生成</button><button id="cl" type="button">关闭</button></div>
 </div></div>
 <script>
-var TOK='$PAGE_TOK', MODE='$lmode_page', EXP=$lexp_num;
+var MODE='$lmode_page', EXP=$lexp_num;
 function el(id){return document.getElementById(id)}
 function setMsg(t){el('msg').textContent=t||''}
 function hbText(on){
@@ -1500,7 +1402,7 @@ function busy(on){
   hbText(on);
 }
 function fmtExp(e){
-  if(!e)return '无有效链接';
+  if(!e)return '局域网直达 · 无需 token';
   var left=Math.round((e*1000-Date.now())/60000);
   if(left<0)left=0;
   return '到期：'+new Date(e*1000).toLocaleString()+'（剩余约 '+left+' 分钟）';
@@ -1527,14 +1429,12 @@ function errText(c){
     synth_start_failed:'合成器启动失败，请查看设备日志',
     bad_mode:'参数错误',bad_action:'参数错误',
     no_engine:'当前没有运行中的引擎，请先启动',
-    token_expired:'链接已过期，请重新生成',
-    bad_csrf:'页面会话已过期，请刷新页面',
-    bad_token:'未授权，请刷新页面'};
+    bad_origin_or_request:'控制请求被拒绝，请从设备直达地址重开页面'};
   return m[c]||('操作失败：'+c);
 }
 function postq(action,mode){
   var body='action='+action+(mode?'&mode='+mode:'');
-  return fetch('/api/launch?csrf='+TOK,{method:'POST',body:body,cache:'no-store'})
+  return fetch('/api/launch',{method:'POST',headers:{'X-E1-Request':'1'},body:body,cache:'no-store'})
     .then(function(r){return r.json().then(function(j){j._status=r.status;return j})});
 }
 function openModal(j){
@@ -1568,7 +1468,7 @@ el('cp').onclick=function(){
   var u=el('u');u.focus();u.select();
   try{document.execCommand('copy');setMsg('链接已复制')}catch(e){setMsg('请长按链接手动复制')}
 };
-el('tokinfo').textContent=EXP?('当前链接'+fmtExp(EXP)):'当前没有有效链接';
+el('tokinfo').textContent='局域网直达 · IP:18080 · 无需 token';
 busy(false);
 if(MODE!=='idle')setMsg('当前运行：'+MODE+'。启动另一引擎会自动停止当前引擎。');
 </script>
@@ -1604,7 +1504,7 @@ EOF
                 case "$lmode" in
                     drum)
                         if launch_drum_pid >/dev/null; then
-                            launch_ensure_token
+                            : # LAN entry needs no token
                         else
                             launch_save_kit
                             if [ -f "$BASE/drum-kit.last" ]; then
@@ -1629,7 +1529,7 @@ EOF
                     synth)
                         if launch_pid_valid "$BASE/picoloop.pid" 'picoloop_e1_headless' \
                             && ! launch_drum_pid >/dev/null; then
-                            launch_ensure_token
+                            : # LAN entry needs no token
                         else
                             if launch_drum_pid >/dev/null; then
                                 launch_save_kit
@@ -1643,7 +1543,7 @@ EOF
                                 reply '500' 'application/json; charset=utf-8' '{"ok":false,"error":"synth_start_failed"}'
                                 exit 0
                             fi
-                            launch_ensure_token
+                            : # LAN entry needs no token
                             changed=true
                         fi
                         rmode=synth
@@ -1661,8 +1561,8 @@ EOF
                     reply '409' 'application/json; charset=utf-8' '{"ok":false,"error":"no_engine"}'
                     exit 0
                 fi
-                launch_gen_token || { reply '500' 'application/json; charset=utf-8' '{"ok":false,"error":"token_failed"}'; exit 0; }
-                changed=true
+                rmode=$(launch_mode)
+                [ "$rmode" != idle ] || { reply '409' 'application/json' '{"ok":false,"error":"no_engine"}'; exit 0; }
                 ;;
             stop)
                 case "$lmode" in
@@ -1701,9 +1601,8 @@ EOF
                 exit 0
                 ;;
         esac
-        lt=$(cat "$BASE/token.drum" 2>/dev/null || :)
-        le=$(cat "$BASE/token.drum.exp" 2>/dev/null || printf '0')
-        lurl=$(launch_url "$rmode" "$lt")
+        le=0
+        lurl=$(launch_url)
         [ -n "$lurl" ] || { net_note launch
             reply '503' 'application/json; charset=utf-8' \
                 "$(printf '{"ok":false,"error":"no_lan_ip","detail":"%s"}' "$(net_detail '')")"
@@ -1716,9 +1615,8 @@ EOF
     /api/launch/qr)
         qmode=$(printf '%s' "$query" | tr '&' '\n' | sed -n 's/^mode=//p' | head -1 | tr -d '\r')
         case "$qmode" in drum|synth) ;; *) reply '400' 'application/json; charset=utf-8' '{"error":"bad_mode"}'; exit 0 ;; esac
-        launch_token_valid || { reply '409' 'application/json; charset=utf-8' '{"error":"token_expired"}'; exit 0; }
-        qt=$(cat "$BASE/token.drum" 2>/dev/null || :)
-        qurl=$(launch_url "$qmode" "$qt")
+        [ "$(launch_mode)" = "$qmode" ] || { reply '409' 'application/json' '{"error":"no_engine"}'; exit 0; }
+        qurl=$(launch_url)
         [ -n "$qurl" ] || { net_note qr
             reply '503' 'application/json; charset=utf-8' \
                 "$(printf '{"error":"no_lan_ip","detail":"%s"}' "$(net_detail '')")"
@@ -1784,6 +1682,48 @@ EOF
                 "$fok" "$frun" "$(json_escape "$fhost")" "$fport" "$fpid" \
                 "$(json_escape "$furl")" "$(json_escape "$froot")" "$frw" "$freleased" \
                 "$(json_escape "$ferr")" "$fdet" "$(activity_now)")"
+        ;;
+    /api/reader)
+        # GET = status, POST action=start|stop.  readerctl.sh owns a separate
+        # e1rs instance (static epub+md reader, port 18095, LAN-open read-only)
+        # and prints key=value lines; this maps them to JSON for the launcher.
+        raction=$(printf '%s' "$body_in&$query" | tr '&' '\n' | sed -n 's/^action=//p' | head -1 | tr -d '\r')
+        case "$raction" in start|stop) ;; *) raction=status ;; esac
+        case "$raction" in
+            start) rip=$(wait_launch_ip) ;;
+            *)     rip=$(launch_ip) ;;
+        esac
+        rstat=0
+        rout=$(sh "$BASE/readerctl.sh" "$raction" "$rip" 2>&1) || rstat=$?
+        rget() { printf '%s\n' "$rout" | sed -n "s/^$1=//p" | head -1 | tr -d '\r'; }
+        rrun=false
+        [ "$(rget running)" = 1 ] && rrun=true
+        rport=$(rget port)
+        case "$rport" in ''|*[!0-9]*) rport=0 ;; esac
+        rpid=$(rget pid)
+        case "$rpid" in ''|*[!0-9]*) rpid=0 ;; esac
+        rhost=$(rget host)
+        rroot=$(rget root)
+        rurl=$(rget url)
+        [ "$rrun" = true ] || rurl=
+        rreleased=$(rget released)
+        case "$rreleased" in 0|1) ;; *) rreleased=0 ;; esac
+        rerr=$(rget error)
+        rdet=
+        case "$rerr" in
+            no_lan_ip) net_note reader; rdet=$(net_detail '') ;;
+            bad_host) net_note reader ;;
+        esac
+        rok=true
+        if [ "$rstat" -ne 0 ]; then
+            rok=false
+            [ -n "$rerr" ] || rerr=reader_failed
+        fi
+        reply '200' 'application/json; charset=utf-8' \
+            "$(printf '{"ok":%s,"running":%s,"host":"%s","port":%s,"pid":%s,"url":"%s","root":"%s","released":%s,"error":"%s","detail":"%s","activity":%s}' \
+                "$rok" "$rrun" "$(json_escape "$rhost")" "$rport" "$rpid" \
+                "$(json_escape "$rurl")" "$(json_escape "$rroot")" "$rreleased" \
+                "$(json_escape "$rerr")" "$rdet" "$(activity_now)")"
         ;;
     /api/shuffle)
         # GET = status, POST action=start|stop.  shufflectl.sh owns e1rs
@@ -1891,13 +1831,14 @@ EOF
         ;;
     /api/bt)
         bt_action=
-        case "$body_in" in
-            *action=scan*) bt_action=scan ;;
-            *action=connect*) bt_action=connect ;;
-            *action=disconnect*) bt_action=disconnect ;;
-            *action=trust*) bt_action=trust ;;
-            *action=untrust*) bt_action=untrust ;;
-        esac
+        if [ "$method" = POST ]; then
+            bt_action=$(printf '%s' "$body_in" | tr '&' '\n' | sed -n 's/^action=//p' | head -1)
+            case "$bt_action" in scan|connect|disconnect|trust|untrust) ;;
+                *) reply '400' 'application/json' '{"ok":false,"error":"bad_action"}'; exit 0 ;;
+            esac
+            bt_lock || { reply '409' 'application/json' '{"ok":false,"error":"bt_busy"}'; exit 0; }
+            trap bt_unlock EXIT HUP INT TERM
+        fi
         # drum.html sends encodeURIComponent(mac); without decoding the
         # colons stay %3A and every connect failed with {"error":"bad_mac"}
         # (the page showed it as "连接失败（HTTP 400）").
@@ -1942,16 +1883,22 @@ EOF
                         "$(printf '{"ok":false,"error":"bt_scan_failed","detail":"%s"}' "$bd")"
                 fi
                 ;;
-            connect)
-                bt_save_device "$bt_mac_req"
-                bt_ctl connect "$bt_mac_req"
-                reply '200' 'application/json; charset=utf-8' \
-                    "$(printf '{"ok":true,"action":"connect","mac":"%s"}' "$bt_mac_req")"
-                ;;
-            disconnect|trust|untrust)
-                bt_ctl "$bt_action" "$bt_mac_req"
-                reply '200' 'application/json; charset=utf-8' \
-                    "$(printf '{"ok":true,"action":"%s","mac":"%s"}' "$bt_action" "$bt_mac_req")"
+            connect|disconnect|trust|untrust)
+                bt_scanning && { reply '409' 'application/json' '{"ok":false,"error":"scan_active"}'; exit 0; }
+                case "$bt_action" in connect|disconnect) : > "$BASE/bt-paused" ;; esac
+                if bt_ctl "$bt_action" "$bt_mac_req"; then
+                    rm -f "$BASE/bt-last-error"
+                    if [ "$bt_action" = connect ]; then
+                        bt_save_device "$bt_mac_req"
+                        rm -f "$BASE/bt-paused"
+                    fi
+                    reply '200' 'application/json; charset=utf-8' \
+                        "$(printf '{"ok":true,"action":"%s","mac":"%s","verified":true}' "$bt_action" "$bt_mac_req")"
+                else
+                    printf '%s failed for %s\n' "$bt_action" "$bt_mac_req" > "$BASE/bt-last-error"
+                    reply '503' 'application/json; charset=utf-8' \
+                        "$(printf '{"ok":false,"error":"bt_action_failed","action":"%s","mac":"%s"}' "$bt_action" "$bt_mac_req")"
+                fi
                 ;;
             *)
                 reply '200' 'application/json; charset=utf-8' "$(bt_status_json)"
@@ -2009,7 +1956,7 @@ EOF
         ;;
     /drum)
         if [ -f "$BASE/drum.html" ]; then
-            body=$(sed "s/__TOKEN__/$DTOKEN/g" "$BASE/drum.html")
+            body=$(cat "$BASE/drum.html")
         else
             body='<!doctype html><meta charset="utf-8"><h1>drum.html missing</h1>'
         fi
@@ -2019,10 +1966,12 @@ EOF
         # Ask drumd for a fresh snapshot before reading.  peak means "max
         # since the previous write", so reading the file alone can miss a
         # hit that landed after the last state write.
-        ( printf 'state\n' > "$DRUM_CMD_FIFO" ) </dev/null >/dev/null 2>&1 &
-        stw=$!
-        ( sleep 1; kill -KILL "$stw" 2>/dev/null || : ) </dev/null >/dev/null 2>&1 &
-        sleep 0.1
+        if ! launch_drum_pid >/dev/null; then
+            reply '200' 'application/json' '{"running":0,"events":[]}'
+            exit 0
+        fi
+        fifo_send "$DRUM_CMD_FIFO" state || { reply '503' 'application/json' '{"ok":false,"error":"drum_command_unavailable"}'; exit 0; }
+        sleep 0.05
         if [ -f "$DRUM_STATE_FILE" ]; then
             reply '200' 'application/json; charset=utf-8' "$(cat "$DRUM_STATE_FILE")"
         else
@@ -2071,8 +2020,11 @@ EOF
         ;;
     /api/layout)
         # User pad-layout presets (drum page "Pad Layout" area).  Stored on
-        # the SD card so a drumd/launcher restart does not lose them; the
-        # page re-applies active.conf on load.  All errors are explicit.
+        # the SD card so a drumd/launcher restart does not lose them.  The
+        # page restores the active VISUAL layout only on open; it never
+        # auto-applies a preset's map/kit (that defect wiped user mappings).
+        # Applying a preset is an explicit, backed-up, read-back operation.
+        # All errors are explicit.
         mkdir -p "$LAYOUT_DIR" 2>/dev/null || :
         if [ "$method" = GET ]; then
             lget_id=$(printf '%s' "$query" | tr '&' '\n' | sed -n 's/^id=//p' | head -1 | tr -d '\r')
@@ -2110,9 +2062,14 @@ EOF
                     || { reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"bad_name"}'; exit 0; }
                 layout_valid "$llayout" \
                     || { reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"bad_layout"}'; exit 0; }
-                [ -z "$lmap" ] && lmap='|||||||||||||||'
+                [ -n "$lmap" ] || { reply '422' 'application/json' '{"ok":false,"error":"missing_map_snapshot"}'; exit 0; }
                 layout_map_ok "$lmap" \
                     || { reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"bad_map"}'; exit 0; }
+                # Reject an all-empty snapshot: saving a blank map is the
+                # defect that wiped user mappings. Require >=1 bound pad.
+                lm_nonempty=$(printf '%s' "$lmap" | tr '|' '\n' | sed '/^$/d; /^-$/d' | head -1)
+                [ -n "$lm_nonempty" ] \
+                    || { reply '422' 'application/json' '{"ok":false,"error":"empty_map"}'; exit 0; }
                 [ -z "$lkit" ] || layout_enc_ok "$lkit" \
                     || { reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"bad_kit"}'; exit 0; }
                 # Overwrite in place when an id or the same name already
@@ -2238,16 +2195,16 @@ EOF
                 printf '%s' "$d_keys" | grep -Eq '^(note|cc):[0-9]+(,(note|cc):[0-9]+)*$' \
                     || { reply '400' 'application/json; charset=utf-8' '{"error":"bad_keys"}'; exit 0; }
                 [ ${#d_keys} -le 39 ] || { reply '400' 'application/json; charset=utf-8' '{"error":"keys_too_long"}'; exit 0; }
+                printf '%s\n' "$d_keys" | tr ',' '\n' | awk -F: '$2+0>127 {bad=1} END{exit bad}' \
+                    || { reply '422' 'application/json' '{"ok":false,"error":"key_out_of_range"}'; exit 0; }
             fi
             d_line="map $d_map $d_keys"
         else
             reply '400' 'application/json; charset=utf-8' '{"error":"bad_request"}'
             exit 0
         fi
-        # Same guard as /api/cmd: a dead drumd must not hold the socket.
-        ( printf '%s\n' "$d_line" > "$DRUM_CMD_FIFO" ) </dev/null >/dev/null 2>&1 &
-        drum_writer=$!
-        ( sleep 2; kill -KILL "$drum_writer" 2>/dev/null || : ) </dev/null >/dev/null 2>&1 &
+        launch_drum_pid >/dev/null || { reply '503' 'application/json' '{"ok":false,"error":"drum_not_running"}'; exit 0; }
+        fifo_send "$DRUM_CMD_FIFO" "$d_line" || { reply '503' 'application/json' '{"ok":false,"error":"drum_command_unavailable"}'; exit 0; }
         reply '200' 'application/json; charset=utf-8' '{"ok":true}'
         ;;
     /api/state)
@@ -2367,7 +2324,7 @@ th.onclick=function(){var i=themes.indexOf(document.documentElement.dataset.them
  localStorage.e1theme=t;th.textContent=t.toUpperCase()};
 document.getElementById('f').onsubmit=function(e){
   e.preventDefault();
-  fetch('/api/tone?csrf=$TOKEN',{method:'POST',headers:{'Content-Type':'text/plain'},
+  fetch('/api/tone',{method:'POST',headers:{'X-E1-Request':'1','Content-Type':'text/plain'},
     body:document.getElementById('t').value})
   .then(function(r){return r.json()})
   .then(function(j){document.getElementById('msg').textContent=j.ok?'saved':'error: '+(j.error||'?')})
@@ -2429,7 +2386,7 @@ EOF
 <div class="theme-last"><button id="thm">DARK</button></div>
 </main>
 <script>
-var TOK='$TOKEN',S=null,learn=null,learnSeq=0,presets=[];
+var S=null,learn=null,learnSeq=0,presets=[];
 var th=document.getElementById('thm'),themes=['dark','light','cyber'];
 th.textContent=(localStorage.e1theme||'dark').toUpperCase();
 th.onclick=function(){var i=themes.indexOf(document.documentElement.dataset.theme||'dark');
@@ -2449,7 +2406,7 @@ function serialize(o){
   return [l1.join(' '),l2.join(' '),l3.join(' '),l4.join(' '),l5.join(' ')].filter(function(x){return x}).join('\n');
 }
 function setKey(k,v){var o=parse();o[k]=String(v);ta.value=serialize(o);return saveMap()}
-function saveMap(){return fetch('/api/map?csrf='+TOK,{method:'POST',headers:{'Content-Type':'text/plain'},body:ta.value})
+function saveMap(){return fetch('/api/map',{method:'POST',headers:{'X-E1-Request':'1','Content-Type':'text/plain'},body:ta.value})
   .then(function(r){return r.json()}).then(function(j){msg.textContent=j.ok?'saved':'error'})}
 function startLearn(target){learn=target;
   // null means "baseline on the next poll": avoids capturing an old ring

@@ -3,6 +3,8 @@
 本文给接手的人用：不读聊天历史，也能知道设备现在是什么状态、这一批改了什么、
 哪些已经实测、哪些还没上机、下一步做什么、常用命令怎么敲。
 
+**最新状态以 §11（A 收尾 / B 两行去 token / C ReaderServer）为准；前面各节的进程号、md5 与验证结论是当时记录，不是当前快照。**
+
 方案原文：`docs/plan-e1-2.5-borrow.md`（批次 2/3/4 未实施）。
 
 ---
@@ -205,9 +207,10 @@ api.sh、shufflectl.sh、bt-up.sh、drum.html），目标路径与真机一致�
 - **busybox 1.27 工具缺口**：没有 `stat/nc/curl/python`，`wget` 不支持 POST；
   设备侧 POST 可用 `{ cat req; sleep 2; } | telnet 127.0.0.1 <port>`（stdin
   保持打开才会发送），或直接用页面/启动器。
-- **token 纪律**：token 只从设备 `e1web/token` 读取；不打印、不写进文档、不进 URL
-  日志；测试脚本把 token 写进 600 的临时文件并在结束时删掉。二维码只比较 URL
-  的 sha256。
+- **token 纪律（更正）**：设备 token 不打印、不写进文档、不进 URL 日志，不另写
+  临时凭据文件；只有设备既有的 `e1web/token*` 凭据路径可作为凭据文件。本轮测试
+  fixture 使用空 TOK，不取设备 token；生产 run.sh 既有运行时生成逻辑未扩展。
+  二维码只比较 URL 的 sha256。
 - **`/tmp/e1launcher` 是临时的**：启动器退出即删，`token.js` 不在时不要当成故障；
   S11 已按此语义处理。
 - **频控默认值**：`E1RS_TICKET_RATE=2/5/30`（2/s，突发 5，每分钟 30），
@@ -249,8 +252,8 @@ ssh doro@192.168.2.144 '
     mv /tmp/<name>.new $D/<name>; chmod 755 $D/<name>; md5sum $D/<name>"'
 ```
 
-（launcher 文件把 `D` 换成 `/userdata/system/launcher`，QML 还要重建运行时副本：
-启动一次 `run.sh` 会把 `qml/` 拷到 `/tmp/e1launcher/`。）
+（launcher 文件把 `D` 换成 `/userdata/system/launcher`，QML 还要经既有监督链重建
+运行时副本；不要在原生 UI 旁手工并行启动 `run.sh`，安全顺序见 §10.6。）
 
 服务重启（不重启设备）：
 
@@ -420,10 +423,284 @@ cp -p $D/drum.html.bak-20261205-134311 $D/drum.html
 P=/userdata/system/launcher/qml
 cp -p $P/main.qml.bak-20261205-1355 $P/main.qml
 cp -p $P/pages/HomePage.qml.bak-20261205-1355 $P/pages/HomePage.qml
-# 启动器重启（不重启设备）：杀 qmlscene 后
-setsid /bin/sh /userdata/system/launcher/run.sh >>/tmp/e1launcher.log 2>&1 </dev/null &
+# 原手工 setsid 重启建议已撤回：会绕过监督链，产生双 UI。
+# 文件恢复后按 §10.6 进行受控 UI 交接，不重启设备。
 ```
 
 桥接脚本已还原：`picoloop/tools/e1-ble-midi-bridge.sh` 回到原件
 `08c14aa1332c03016ae8b21db7a1fe07`；注入版留档 `.bak-injected-20261205`（`f93b5d85…`）。
-本次未重启设备；结束时 drum / picoloop 均未运行，启动器保持运行。
+本次未重启设备；当时记录 drum / picoloop 均未运行。**更正：当时仅证实 qmlscene
+进程存在，不能据此断言启动器上屏。§10 取证确认原生持 DRM master、启动器为
+后台非 master；旧的“保持运行/活动轮询即证明显示”口径撤回。**
+
+---
+
+## 10. 2026-12-05 滑动菜单误入原生：修复与复验
+
+### 10.1 范围与确定事实
+
+本轮按 code-review、eagle-eye 两个 skill 执行，并做独立代审查、修后复审和遗漏项
+定向复核。当前会话没有可调用的 ub mode，未假称启用。未重启 E1、未修改
+init/inittab/SogouLunch.sh 或 `/userdata/system/SogouE1` hook；未改后端、
+ShuffleDrummer 原版 webroot/域名校验、音色或二进制；未提交或 push。
+
+发现两条独立风险，不能把它们混作一次确定事故的完整轨迹：
+
+1. 取证时原生 `/usr/bin/SogouE1` pid=652 为 DRM `master=y`；qmlscene pid=1623
+   为 `master=n`，双方都打开触屏输入。旧 run.sh 仅检查打开 card0，误报接管成功。
+   本轮先退出这个后台启动器，再仅重启真实原生 UI，让既有 init 监督链拉起启动器。
+2. 设备 Qt5.9.4 上复现：原生按钮按住横移 20 px 再移回，松手仍产生 nativeClicked。
+   修前测试失败；普通被 Flickable 正常抢占的大幅横滑原本能通过，不宣称所有滑动
+   必然点穿。另有按住跨空闲截止、迟到 QR 刷新覆盖返回等边界缺口。
+
+`pidof SogouE1` 也命中 `/bin/sh /userdata/system/SogouE1`。首次部署脚本因此误报
+“native still running”；只读后验确认它的 exe 是 `/bin/busybox`，不是原生二进制，
+无需再次杀进程。此检查已改为 `/proc/PID/exe == /usr/bin/SogouE1`。
+
+### 10.2 修改内容
+
+- 新增 `TapArea.qml`：全按压周期二维移动超过 10 px、取消、翻页未停稳都会使
+  点击失效，拖回原位也不重新武装；正常单击保留。
+- Home/Tools 使用 TapArea；动作仅允许当前页已停稳且 offset 正确时触发。
+  工具页状态字统一为 16 px。
+- main.qml 集中 `requestNative(reason)`，退出记录 button/idle 原因；按压、滑动、
+  页面吸附期间暂停空闲退出。QR 返回保留来源页和真实 engine mode；使用
+  qrMode/navigationEpoch 隔离导航，迟到成功刷新不能把已返回的界面拉回 QR。
+- 复审指出 QR 按钮未覆盖按住保护；补齐 QR 背景、返回/刷新、BT/WiFi 的
+  contact/activity 闭环，五处新增测试先失败、修后通过，定向复核未见重要回归。
+- run.sh 拒绝在真实原生或同运行目录的启动器旁再起 UI；按 DRM clients 的 PID
+  和 master=y 验收（debugfs 缺失则拒绝认定成功）；增加退出清理与 keepalive 回收，
+  保持退出码 42 与既有 hook 契约一致。不再把“打开 card0”当成“上屏”。
+
+### 10.3 设备备份与 md5（设备路径以 `/userdata/system/launcher/` 为根）
+
+首轮备份：`backup-swipe-20261205-142420/`，含 run/main/Home/Tools 和启动链摘要。
+叠层补丁备份：`backup-swipe-overlay-20261205-143108/`，含 main/QR/Radio，以及
+本轮主动退出测试产生并归档的 `explicit-native.test-marker`。备份均保留。
+
+| 文件 | 本轮开始前 md5 | 最终设备 md5 |
+| --- | --- | --- |
+| `run.sh` | `24dfdbae19a41dc19cea4ed9a24aecec` | `cf18c2939144232ff2958307ac730f56` |
+| `qml/main.qml` | `474a526d09d75a1af60a514e3bcd30b5` | `5c86439cfbf114384cbfeced1da153aa` |
+| `qml/pages/HomePage.qml` | `02836241c0b2a1d46db562dcd0241900` | `1ab47726e61d49f94715d1e036d8e77a` |
+| `qml/pages/ToolsPage.qml` | `ba431d2f7ed2e4166336e4a35d63c936` | `01ada643773dfa45fbbc3007cebd4335` |
+| `qml/components/TapArea.qml` | 新增 | `8ead2b5ddde700e66a9b4ca0c68004b6` |
+| `qml/components/QrOverlay.qml` | `2260588a02d4e2e18ecf9f7c7906bf6d` | `90f075146757655898e24af609bf6464` |
+| `qml/components/RadioIcons.qml` | `8928f4f487f1908c1bf8c75e1273841d` | `b6fe46bf4461cd80cfa74b0158407d3e` |
+
+main 的中间版 md5 为 `b47a5f6ebebcb8b41779e3cf68e8f957`，位于叠层备份，
+**不是**本轮开始前的完整回滚版本。运行时六个 QML 均与设备安装文件逐个 cmp 一致。
+
+144 仓库 `~/E1-dev` 已同步七个生产源码和 `launcher/tests/` 五个测试源码，保留
+所有原有无关 dirty 文件。仓库备份：
+`/tmp/e1-swipe-fix/repo-before-20261205-143428/`（含原 handoff）。
+仓库规范化为 LF；以下三项设备保留已实测的 CRLF，因此 md5 不同，但七个生产文件
+均已逐字节核对“仅去掉 CRLF 中的 CR 后完全相同”，不是逻辑差异：
+
+| 文件 | 仓库 LF md5 |
+| --- | --- |
+| `qml/pages/HomePage.qml` | `74c9b3af5d4d73b3468f7b26b5fae79d` |
+| `qml/pages/ToolsPage.qml` | `b12bb7ada80275a0360add997e9b680c` |
+| `qml/components/QrOverlay.qml` | `837266e3d0fabe7c09837a4a774aa8cf` |
+
+其余四项与设备 md5 相同。`git diff --check -- launcher docs/handoff.md` 用于
+检查本次范围，不把原有项目改动捎带进去。本轮代码保留在工作树，未新建 commit。
+
+### 10.4 实测证据（已验证）
+
+- 最终安装版本的 QtTest：**16 passed / 0 failed / 0 skipped，零 QWARN**
+  （含 init/cleanup 两项）。覆盖普通原生点击、横向往返、竖向拖出返回、停稳保护、
+  10 次离屏翻页、主页按住跨 idle、五处叠层按住跨 idle、QR 返回来源、迟到刷新和
+  start/refresh/stop 状态处理。fixture TOK 为空，未导出设备凭据。
+- run.sh 真实 drm_master 函数提取测试：**5/5**（原生占 master、正确 master、
+  PID 精确匹配、表缺失、空表），`sh -n` 通过。
+- 生产触屏路径：自编 `input-check.c` 以 `-Wall -Wextra -Werror -static` 编译，
+  先只读确认 st16xx、ABS 范围 0..320、Type B slot/BTN_TOUCH，再显式注入。
+  **12 次完整左右翻页 + 4 次原生按钮往返拖动**，横移左右各 20 px、竖向 120 px、
+  斜向均未误退。每步检查相同 pid=17071、DRM master=y、真实原生不存在；日志
+  `[nav] page=1 offset=0` / `page=0 offset=320` 证明生产 QML 收到输入。
+  `unexpected_exits=0`、`qml_errors=0`，最后回主页。
+- 正常单击原生按钮：生产输入 → `[exit] native reason=button page=1` →
+  `[run] qmlscene pid=29703 exit=42` → `[hook] launcher exit rc=42 after 406s`。
+  qmlscene 和运行时已清理，真实原生出现。仅归档本次测试产生的 session-native
+  标记，重启真实原生进程，由既有监督链恢复启动器（pid=17071，master=y）。
+- 活跃启动器旁再次调用 run.sh：**退出 75**，原 qmlscene PID/运行时 main.qml
+  摘要不变，显示权不变；没有启动第二 UI。
+- 首轮备份的 `startup.md5` 三项反复核对 OK：`/etc/inittab`、
+  `/usr/bin/SogouLunch.sh`、`/userdata/system/SogouE1`。
+
+原始证据保存在本轮本地 `work/swipe-fix/`：`verified-final-tests.log`、
+`live-tests.log`、`overlay-deployment.log`、`repo-validation.log`。
+`verified-tests.log` 的 11 passed 是补齐叠层前的中间结果，不是最终计数。
+首轮 `deployment.log` 末尾误报已按 §10.1 后验澄清，未涂改旧日志。
+
+### 10.5 可复跑检查
+
+在 144 仓库中运行 shell 静态检查和主机测试：
+
+```sh
+sh -n launcher/run.sh
+python3 launcher/tests/test_run_guard.py
+```
+
+离屏检查设备当前安装版本（无需重启生产 UI；空凭据，临时目录退出即清理）：
+
+```sh
+adb push launcher/tests /tmp/e1-launcher-tests
+adb shell sh /tmp/e1-launcher-tests/run-qml-tests.sh /userdata/system/launcher
+# 必须看到 Totals: ... 0 failed, 0 skipped 和 QML_SUITE_OK。
+# 老版 adb 不一定传播设备退出码，不能只看宿主 shell 的 $?。
+```
+
+`input-check.c`、`verify-live.sh` 是显式生产输入工具，不属于无副作用默认测试。
+仅当核实当前在主页、确认为同一 qmlscene 独占显示/输入、允许注入触屏时才使用；
+verify-live 必须传入本次观测到的 PID，不复用本文的历史 PID。二进制留在设备
+`/tmp`，不进入 git。首轮 deploy.sh / finish-deploy.sh 含当时的固定基线，
+**只作证据，不应直接重跑**。
+
+### 10.6 安全交接与回滚
+
+不要使用 `killall SogouE1`，同名项可能是监督 shell；每次按 `/proc/PID/exe`
+区分。不要在现有 UI 旁手工 setsid run.sh。正常显示链为：
+`SogouLunchProbe.sh → SogouLunch.sh → /userdata/system/SogouE1 → launcher/run.sh`。
+
+需要替换运行中的 QML 时，先备份文件/摘要，记录当前 UI PID 和已有 session/skip
+标记；只退出已核验的 UI，等待 wrapper 完成清理和真实原生出现，再由既有监督链
+重建启动器。只有明确要返回启动器且确认标记是本次维护产生时，才归档标记后重启
+真实原生 PID；保留用户原先的原生选择，不清空未知的 skip/fail 标记。接管验收
+必须看目标 PID 的 DRM master=y，不能只看 pidof、card0 fd 或轮询请求。
+
+全量撤回本轮源码时（**未执行**），先备份当前七文件：从首轮备份恢复
+run.sh/main/Home/Tools，从叠层备份恢复 QrOverlay/RadioIcons；把新增 TapArea 改名
+保留，勿删除证据，再按上述监督链交接。此回滚会重新引入已确认的手势与显示检查
+缺陷；除非当前补丁出现更严重问题，不建议回退。
+
+### 10.7 验证边界与既有行为
+
+- 生产输入是 evdev 注入，不是现场真人手指确认；没有真实 DRM 像素截图、闪帧
+  计数或多指/异常硬件事件压力测试。
+- 迟到刷新验证覆盖真实 QML 的响应处理函数，但未制造真实慢网 XHR 端到端延迟；
+  既有网络重试重新捕获导航 epoch、跨服务并发等路径未作全面故障注入。
+- 本轮验证了正常退出清理与重复启动拒绝；未实测向生产 wrapper 单独发送 TERM
+  的清理分支，也未验证多进程同时启动竞态。pid 检查不是原子锁。
+- 保留原有 **300 秒无操作回原生**策略；修复的是拖动误点击和按住期间误超时，
+  不是取消空闲退出。空闲后出现原生需先查 reason=idle，不能一律判为手势回归。
+- 未重启设备，因此不声称通过冷启动恢复；本轮未重做全部 drum/FTP/PicoLoop/
+  ShuffleDrummer 启停接口测试，相关上一轮证据见 §9。
+
+---
+
+## 11. 批次 A 收尾 / B 两行去 token / C ReaderServer（2026-12-05 晚）
+
+本节是当前快照。约束照旧：不重启设备；只重启 qmlscene/SogouE1；不碰
+init/inittab/SogouLunch.sh；不改 ShuffleDrummer 原版 webroot 与域名校验；
+改前备份并记旧→新 md5；token 只存在于设备 e1web/token*，不进文档；
+二维码只比 URL sha256；二进制/样本不进 git；一次 plain push，不强推。
+
+### 11.1 设备当前快照（已验证）
+
+| 项 | 值 |
+| --- | --- |
+| 启动器 qmlscene | pid=13350，DRM master=y，RT=/tmp/e1launcher |
+| drumd / bridge / inetd | 13466 / 13890 / 694（均存活，未动 inetd） |
+| ReaderServer e1rs | pid=27903，`E1RS_BIND=0.0.0.0:18095`，root=/mnt/sdcard/e1-linux/readerserver |
+| ShuffleDrummer e1rs | pid=24045，`E1RS_BIND=0.0.0.0:18090`，root=/mnt/sdcard/e1-linux/shuffle/webroot（原版未改） |
+| drum 映射 | 16 项 note:52..67，map md5 `9e1836273d9d95600ee079a60efec5e8`，learning 关闭 |
+| 用户预设 | `/api/presets` 返回 `[]`（UITestB/PresetA/PresetB 已删） |
+
+进程身份一律以 `/proc/PID/exe` + `environ E1RS_BIND` 判定，不用 cmdline 子串
+（探针 `sh -c` 脚本字面含 "e1rs" 会造成假阳性）。
+
+### 11.2 C 批 ReaderServer（已验证）
+
+- 源码学习自本机 `C:\Users\Administrator\Downloads\epub+md reader`；静态站 +
+  130 本书部署到 `/mnt/sdcard/e1-linux/readerserver`（138 文件，约 +59 MB；
+  `/mnt/sdcard` ext2 rw，剩余约 24.5 GB，空间预算内）。**持久化**：书与站点在
+  sdcard，重启不丢；运行态 pid/log 在 `/tmp/e1-reader`（tmpfs，重启即清，属预期）。
+- 端口选 **18095**（部署前扫描确认空闲）。独立 e1rs 实例，`E1RS_AUTH=0` 页面
+  LAN-open；MIDI/CMD FIFO 指向从未创建的 `/tmp/e1-reader-*.fifo`，不抢真实
+  picoloop/drum FIFO。控制走 `/api/reader`（GET 需 token、POST 需 csrf，与 ftp 同闸）。
+- 启停脚本 `e1web/readerctl.sh`（新增）接进启动器链路；`api.sh` 增 `/api/reader`
+  路由与 handler；启动器 `toolModel` 在 ftp 之下插 reader，接全
+  toolStatus/Color/Addr/AddrColor/Active/Dim/Do，8 s 轮询 + 失败重试。
+- **地址只显示端口 `:18095`**（不带 IP）：行名 "ReaderServer" 较长，296 px 行内
+  放不下「长名 + 完整 IP:port」两行而不相撞；与 Drummer/Shuffle 固定端口服务同例。
+  运行中地址黄色、未启动灰、失败红；状态行小字、地址行大字加粗（主视觉）。
+- 离屏 QtTest **23 passed / 0 failed / 0 skipped**（含新增
+  `test_tools_reader_address_fits` 与 reader 地址/颜色断言），`QML_SUITE_OK`。
+  离屏 grabToImage 两态图（运行中/未启动，竖向翻转后目视）确认字号、黄/灰、
+  320×320 不溢出不截断、名与地址不相撞。
+- 实测启停与页面（真实 URL 与返回）：
+  `GET http://192.168.2.194:18095/` → 200 / 36891 B / text/html；
+  `books.json` → 200；`reader.html` → 200 / 48292 B；中文 md 全文 200；
+  stop → released=1、端口拒连；start → running=1；无 token `GET /api/reader` → 401。
+
+### 11.3 B 批去 token 直达（已验证）
+
+- 直连无 token 可进：`http://192.168.2.194:18080/drum` → 200 / 57558 B；
+  `http://192.168.2.194:18090/` → 200 / 183013 B（原版 SHUFFLE DRUMMER 页）。
+- 鉴权未削弱：live-contract **18/18 PASS**（无 token GET 入口 200；缺自定义头 /
+  跨站 / evil origin / evil host POST 403；同源合法写 200；radio/ftp/shuffle
+  控制 API 无 token 401；空/ dash /缺 map 快照 422；坏 learn 400；键程越界 422）。
+- 启动器两行按钮地址端口化（drum `:18080`、shuffle `:18090`）由离屏断言覆盖。
+
+### 11.4 shufflectl 跨实例误杀修复（已验证，本轮新发现缺陷）
+
+旧 `shufflectl.sh` 的 `leftover_pids()` 按 cmdline 匹配**所有** e1rs，
+`do_start`/`do_stop` 的 `clean_leftovers` 会连带杀死 reader 实例（实测：启动
+shuffle 后 reader 消失）。修复：新增 `proc_is_shuffle()`（cmdline 是 e1rs 且
+`environ E1RS_BIND=0.0.0.0:$PORT`），`running_pid`/`leftover_pids` 改用它，
+与 readerctl 的 `is_reader_e1rs` 同闸。共存矩阵全过：reader 起→shuffle 存活；
+shuffle 停→reader 存活；shuffle 起→reader 存活；reader 停→shuffle 存活；
+reader 起→双活（exe 身份 18095/18090 各异）。
+
+### 11.5 本轮 md5 与备份（设备路径）
+
+| 文件 | 旧 md5 | 新 md5 |
+| --- | --- | --- |
+| `/userdata/system/launcher/qml/main.qml` | b2529a3cedf78aa628161c6d10e17449 | c2f7ddf2491c55885baac33ccd26d5bb |
+| `…/qml/pages/HomePage.qml` | 3fb784b5190e55a0c79f0a3828220165 | 同（未改） |
+| `…/qml/pages/ToolsPage.qml` | fea08c932403bbc72fdd1d792dc891da | 同（未改） |
+| `…/tests/tst_swipe.qml` | （设备原无） | b9828bb513481432cd863fc2af70601d |
+| `/mnt/sdcard/e1-linux/e1web/api.sh` | ccf9276554646718260b493805d56d05 | 705f4a8677af41b5e8ce394d8198b453 |
+| `…/e1web/readerctl.sh` | 新增 | 334cf31a1850e1586a340d749861cfa5 |
+| `…/e1web/shufflectl.sh` | 5c6fb4f8322f311747649f8d93ef0b18 | 681fdd68ffee63a72ae7b03e3455b872 |
+
+备份：`/userdata/system/launcher/backup-reader-20261205-192010/`（含 after.md5）、
+`e1web/api.sh.bak-reader-20261205-190509`、`e1web/shufflectl.sh.bak-scope-20261205-192550`。
+shufflectl 首次部署误带 CRLF（adb 取回引入），被设备 `sh -n` 拦下，已改 LF 重部署；
+最终 LF md5 即上表新值。
+
+### 11.6 验证边界（未验证 / 已知限制，如实列）
+
+- md 书内嵌**过期远程图片 URL**：正文可渲染，那些图在设备离线时加载不出；
+  epub 内嵌图可加载。属源书内容限制，非部署缺陷。
+- 快速 stop→start 落在 TCP rebind 窗口（实测约 15–35 s）会返回 `bind_failed`，
+  重试即成功；e1rs 的 `net.rs` 不在本地源码子集，**未**从源码确认 SO_REUSEADDR，
+  该窗口为实测现象。启动器轮询会在数秒内把红色失败清回未启动。
+- 视觉证据为离屏 grabToImage 渲染 + QtTest，**非**真实 DRM 像素截图；reader 行
+  未用真人手指按压，启停经 `/api/reader`（与按钮同路径）+ 离屏逻辑断言覆盖。
+- 未重启设备，不声称冷启动恢复；未对 reader 做慢网/并发故障注入。
+
+### 11.7 可复跑命令（144 上，token 只进变量不回显）
+
+```sh
+TOK=$(adb -s 9bf85236432e9459 shell cat /mnt/sdcard/e1-linux/e1web/token | tr -d '\r\n')
+# reader 状态 / 停 / 起 / 页面
+curl -s "http://192.168.2.194:18080/api/reader?token=$TOK"
+curl -s -X POST "http://192.168.2.194:18080/api/reader?csrf=$TOK" -d action=stop
+curl -s -X POST "http://192.168.2.194:18080/api/reader?csrf=$TOK" -d action=start
+curl -s -o /dev/null -w '%{http_code} %{size_download}\n' http://192.168.2.194:18095/
+# 离屏 QML 套件（空凭据；判定 Totals: 23 passed, 0 failed + QML_SUITE_OK）
+adb -s 9bf85236432e9459 shell sh /tmp/e1-launcher-src/launcher/tests/run-qml-tests.sh /tmp/e1-launcher-src/launcher
+# 共存 / 直连 / 契约（会话脚本，在 144 /home/doro/reader-deploy/，不进 git）
+sh /home/doro/reader-deploy/coexist-verify.sh
+bash /home/doro/reader-deploy/b-batch-verify.sh   # 内含 live-contract 18/18
+```
+
+### 11.8 回滚
+
+恢复 `backup-reader-20261205-192010/` 的 main/Home/Tools/tests、
+`api.sh.bak-reader-20261205-190509`、`shufflectl.sh.bak-scope-20261205-192550`
+即回到本轮前；reader 静态站与 readerctl 为新增，移除即下线 ReaderServer，
+不影响 drum/shuffle/ftp。回滚 shufflectl 会重新引入跨实例误杀，不建议。

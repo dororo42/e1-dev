@@ -85,6 +85,21 @@ Window {
     property bool shuffleWaiting: false
     property int shuffleTries: 0
 
+    // ---- ReaderServer state (page 2, row below FTP) ----
+    // A separate e1rs instance on :18095 serving the epub+md book library
+    // (LAN-open read-only).  Same retry-on-no-IP rule as FTP; the button
+    // toggles start/stop exactly like the FTP row.
+    property bool readerRunning: false
+    property bool readerBusy: false
+    property bool readerGetting: false
+    property string readerHost: ""
+    property int readerPort: 0
+    property string readerUrl: ""
+    property string readerRoot: ""
+    property string readerErr: ""
+    property bool readerWaiting: false
+    property int readerTries: 0
+
     // ---- drum / synth launch state (home + tools rows) ----
     // launchAction/launchMode describe the request in flight so each row can
     // show its own 启动中/停止中 instead of a shared status line.  drumErr and
@@ -117,6 +132,7 @@ Window {
     ListModel {
         id: toolModel
         ListElement { toolKey: "ftp"; toolName: "FTP" }
+        ListElement { toolKey: "reader"; toolName: "ReaderServer" }
         ListElement { toolKey: "picoloop"; toolName: "PicoLoop" }
     }
 
@@ -224,6 +240,12 @@ Window {
             if (win.ftpRunning) return "运行中";
             return win.ftpErr !== "" ? "失败" : "未启动";
         }
+        if (k === "reader") {
+            if (win.readerWaiting) return "等待网络…";
+            if (win.readerBusy) return win.readerRunning ? "停止中…" : "启动中…";
+            if (win.readerRunning) return "运行中";
+            return win.readerErr !== "" ? "失败" : "未启动";
+        }
         if (k === "picoloop") {
             if (win.busy && win.launchMode === "synth")
                 return win.launchAction === "stop" ? "停止中…" : "启动中…";
@@ -237,6 +259,10 @@ Window {
         if (k === "ftp" && win.ftpBusy) return "#fbbf24";
         if (k === "ftp" && win.ftpRunning) return "#35e07a";
         if (k === "ftp" && win.ftpErr !== "") return "#ff8888";
+        if (k === "reader" && win.readerWaiting) return "#fbbf24";
+        if (k === "reader" && win.readerBusy) return "#fbbf24";
+        if (k === "reader" && win.readerRunning) return "#35e07a";
+        if (k === "reader" && win.readerErr !== "") return "#ff8888";
         if (k === "picoloop" && win.busy && win.launchMode === "synth") return "#fbbf24";
         if (k === "picoloop" && win.synthErr !== "") return "#ff8888";
         if (k === "picoloop" && win.mode === "synth") return "#35e07a";
@@ -244,6 +270,7 @@ Window {
     }
     function toolDo(k) {
         if (k === "ftp") win.ftpToggle();
+        else if (k === "reader") win.readerToggle();
         else if (k === "picoloop") win.picoloopToggle();
     }
     function picoloopToggle() {
@@ -254,11 +281,13 @@ Window {
     }
     function toolActive(k) {
         if (k === "ftp") return win.ftpRunning;
+        if (k === "reader") return win.readerRunning;
         if (k === "picoloop") return win.mode === "synth";
         return false;
     }
     function toolDim(k) {
         if (k === "ftp") return win.ftpBusy;
+        if (k === "reader") return win.readerBusy;
         if (k === "picoloop") return win.busy && win.launchMode === "synth";
         return false;
     }
@@ -279,8 +308,16 @@ Window {
                                        : ":" + win.ftpPort);
         return ":2121";
     }
+    function readerAddr() {
+        // Fixed-port service (like Drummer / ShuffleDrummer): port only.  The
+        // row name "ReaderServer" is long; a full IP:port second line would
+        // collide with it inside the 296px row at 320x320, so the address
+        // carries the port and the running/idle colour carries the state.
+        return ":" + (win.readerPort > 0 ? win.readerPort : 18095);
+    }
     function toolAddr(k) {
         if (k === "ftp") return win.ftpAddr();
+        if (k === "reader") return win.readerAddr();
         if (k === "picoloop") return ":18080";
         return "";
     }
@@ -594,6 +631,87 @@ Window {
         x.send("action=" + act);
     }
 
+    function readerErrText(c) {
+        var m = {
+            no_server: "设备缺少阅读服务程序",
+            bind_failed: "ReaderServer 启动失败，请重试",
+            ports_busy: "端口 18095 被占用",
+            leftover_stuck: "旧阅读服务进程无法清理",
+            no_lan_ip: "网络未就绪：没有局域网地址",
+            bad_host: "没有可用的局域网地址",
+            bad_root: "书库目录不可用",
+            stop_failed: "停止失败，请重试",
+            reader_failed: "ReaderServer 操作失败",
+            bad_csrf: "页面会话已过期",
+            bad_token: "页面会话已过期"
+        };
+        return m[c] || ("ReaderServer 操作失败：" + c);
+    }
+
+    function readerApply(j) {
+        if (j.activity !== undefined) win.noteNet(j.activity);
+        win.readerRunning = !!j.running;
+        win.readerHost = j.host || "";
+        win.readerPort = j.port || 0;
+        win.readerUrl = j.url || "";
+        win.readerRoot = j.root || "";
+        if (!j.ok && j.error)
+            win.readerErr = readerErrText(j.error);
+        else
+            win.readerErr = "";
+    }
+
+    function readerGet() {
+        if (readerBusy || readerWaiting || readerGetting) return;
+        readerGetting = true;
+        var x = new XMLHttpRequest();
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            readerGetting = false;
+            if (x.status !== 200) { win.readerErr = "无法连接本机服务"; return; }
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { win.readerErr = "响应格式错误"; return; }
+            readerApply(j);
+        };
+        x.open("GET", "http://127.0.0.1:18080/api/reader?token=" + T.TOK +
+               "&t=" + Date.now(), true);
+        x.send();
+    }
+
+    function readerToggle() {
+        if (readerBusy || readerWaiting) return;
+        readerBusy = true;
+        readerErr = "";
+        var act = readerRunning ? "stop" : "start";
+        var x = new XMLHttpRequest();
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            readerBusy = false;
+            if (x.status !== 200) { win.readerErr = "操作失败 HTTP " + x.status; return; }
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { win.readerErr = "响应格式错误"; return; }
+            if (!j.ok && act === "start" &&
+                (j.error === "no_lan_ip" || j.error === "bad_host")) {
+                win.readerTries = win.readerTries + 1;
+                var rdt = j.detail || "";
+                if (win.readerTries <= 10) {
+                    win.readerWaiting = true;
+                    win.readerErr = "网络未就绪（" + win.whyText(rdt) + "），正在等待 WiFi…（" + win.readerTries + "/10）";
+                    readerRetry.restart();
+                    return;
+                }
+                win.readerTries = 0;
+                win.readerErr = "WiFi 未启动（" + win.whyText(rdt) + "）：请先进入「E1 原生系统」联网后再回启动器";
+                return;
+            }
+            if (j.ok) { win.readerTries = 0; win.readerWaiting = false; }
+            readerApply(j);
+        };
+        x.open("POST", "http://127.0.0.1:18080/api/reader?csrf=" + T.TOK, true);
+        x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        x.send("action=" + act);
+    }
+
     function shuffleApply(j) {
         if (j.activity !== undefined) win.noteNet(j.activity);
         win.shuffleRunning = !!j.running;
@@ -804,6 +922,7 @@ Window {
     onPageChanged: {
         if (view !== "main") return;
         if (page === 1 && !ftpBusy && !ftpWaiting) ftpGet();
+        if (page === 1 && !readerBusy && !readerWaiting) readerGet();
         if (page === 0 && !shuffleBusy && !shuffleWaiting) shuffleGet();
     }
 
@@ -829,6 +948,7 @@ Window {
         running: win.idleOn
         onTriggered: {
             if (!win.ftpBusy) win.ftpGet()
+            if (!win.readerBusy) win.readerGet()
             if (!win.shuffleBusy) win.shuffleGet()
         }
     }
@@ -864,6 +984,16 @@ Window {
         onTriggered: {
             win.ftpWaiting = false;
             win.ftpToggle();
+        }
+    }
+
+    Timer {
+        id: readerRetry
+        interval: 4000
+        repeat: false
+        onTriggered: {
+            win.readerWaiting = false;
+            win.readerToggle();
         }
     }
 
