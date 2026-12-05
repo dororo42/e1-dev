@@ -317,3 +317,14 @@ adb shell 'D=/mnt/sdcard/e1-linux/e1web
   cp -p /userdata/system/launcher/qml/main.qml.bak-20261205-095828 /userdata/system/launcher/qml/main.qml'
 adb shell 'sh /mnt/sdcard/e1-linux/e1web/shufflectl.sh stop && sh /mnt/sdcard/e1-linux/e1web/shufflectl.sh start 192.168.2.194'
 ```
+
+## 2026-12-05 追加：UI 跳变/遮罩评估与 WiFi/蓝牙状态标志
+
+- 显示栈：无 wayland/X 合成器；Qt 仅 linuxfb/minimal/offscreen/vnc；`/dev/dri/card0` 同一时刻只有一个 DRM master，扫描输出不走 `/dev/fb0`（整个测试期间 fb0 md5 不变）。
+- 双 UI 共存实测 30 s：原生 `SogouE1` 保持 `master=y`；另起的 qmlscene 为 `master=n`，fb0 与模式均无变化（无法上屏）；两者都打开 `/dev/input/event0/1/3`，输入不隔离。
+- “启动器作为遮罩盖住原生”不可行：原生持 master 时遮罩无法绘制；反向（启动器持 master）时原生无法绘制；单 surface 没有窗口栈/raise 语义。
+- 现状 `Qt.exit(42)` 的开销：hook 立即 exec 原生，约 3 s 后原生取得 DRM master；每次切换伴随 1–2 次 `vop_crtc_enable` 模式重设（瞬时黑/logo）；蓝牙栈随原生启动经历一次 BTCOEX close/open（约 11 s），wpa_supplicant/dhcpcd 被原生重启（pid 变化）。
+- 原生 offscreen 可跑（`QT_QPA_PLATFORM=offscreen`，12 s 存活，不取 DRM，会重启 wpa/dhcpcd），但 UI 不能在之后挂接，对“回原生”无收益。
+- `/api/radio`：wifi（state/ip/ssid）、bt（state/hci/daemon/mac/connected/name）、activity；启动器 3 s 轮询，未启用/异常时点击可拉起（复用 rfkill/rtc_hciattach/bluetoothd）。
+- 图标实测（离屏，真实组件渲染）：off → 灰+斜杠，error → 红，connected/ready → 绿/琥珀；22×44 右上角，320×320 不挤标题。
+- 未验证：像素级闪帧计数（无扫描输出抓屏工具）；真实 WiFi 断开（会切断部署链路，仅用 mock 构造状态）。

@@ -28,6 +28,10 @@ BT_SCAN_LOG=${E1_BT_SCAN_LOG:-$BASE/bt-scan.log}
 # to make "scanning" stick forever and turn SCAN into a no-op.
 BT_SCAN_ACTIVE=${E1_BT_SCAN_ACTIVE:-$BASE/bt-scan.active}
 BT_SCAN_SECONDS=${E1_BT_SCAN_SECONDS:-10}
+# Last LAN-side (non-loopback) request, shared with drumd/e1rs.  The launcher
+# reads it through /api/ftp and /api/shuffle to keep the idle timer honest
+# while a phone page is in use.
+ACTIVITY_FILE=${E1_ACTIVITY_FILE:-/tmp/e1-activity}
 cr=$(printf '\r')
 
 default_map() {
@@ -67,6 +71,152 @@ reply() {
 
 json_escape() {
     printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+# ---- LAN activity for the launcher's idle timer --------------------------
+# inetd hands us the accepted socket on stdin.  Resolve its inode through
+# /proc/self/fd/0 and look the peer address up in /proc/net/tcp{,6}; no
+# header is trusted.  Loopback requests are the launcher's own status poll
+# and must not keep the UI alive, everything else (phone/tablet) is use.
+# drumd (BLE MIDI) and e1rs (ShuffleDrummer) write the same file.
+note_activity() {
+    na_link=$(readlink /proc/self/fd/0 2>/dev/null || :)
+    case "$na_link" in
+        socket:\[*\]) na_ino=${na_link#socket:[}; na_ino=${na_ino%]} ;;
+        *)
+            [ -f /tmp/e1-act-debug ] && \
+                printf '%s notsock link=%s\n' "$(date +%s)" "$na_link" >>/tmp/e1-act.log 2>/dev/null
+            return 0 ;;
+    esac
+    case "$na_ino" in ''|*[!0-9]*) return 0 ;; esac
+    # The inode column is decimal; only local_address is hex.
+    na_rem=$(awk -v ino="$na_ino" '
+        $10 == ino { split($3, a, ":"); print a[1]; exit }
+    ' /proc/net/tcp /proc/net/tcp6 2>/dev/null)
+    # Opt-in diagnosis (touch /tmp/e1-act-debug); never on by default.
+    if [ -f /tmp/e1-act-debug ]; then
+        printf '%s link=%s ino=%s rem=%s\n' \
+            "$(date +%s)" "$na_link" "$na_ino" "$na_rem" \
+            >>/tmp/e1-act.log 2>/dev/null || :
+    fi
+    case "$na_rem" in
+        ''|0100007F|00000000000000000000000001000000|00000000000000000000000000000000)
+            return 0 ;;
+    esac
+    na_now=$(date +%s 2>/dev/null || :)
+    case "$na_now" in ''|*[!0-9]*) return 0 ;; esac
+    printf '%s\n' "$na_now" >"$ACTIVITY_FILE.$$" 2>/dev/null || return 0
+    mv -f "$ACTIVITY_FILE.$$" "$ACTIVITY_FILE" 2>/dev/null \
+        || rm -f "$ACTIVITY_FILE.$$" 2>/dev/null || :
+}
+
+activity_now() {
+    an=$(cat "$ACTIVITY_FILE" 2>/dev/null || :)
+    case "$an" in ''|*[!0-9]*) an=0 ;; esac
+    printf '%s' "$an"
+}
+
+# ---- WiFi / Bluetooth indicator for the launcher -------------------------
+# GET returns a small read-only state snapshot; POST action=wifi_on|bt_on
+# brings the stack up with the same commands the launcher/FTP path already
+# uses.  The launcher polls this every 3 s on loopback, so keep it cheap:
+# no scans and nothing written to wpa/BlueZ config.
+radio_wifi_action() {
+    (
+        ip link set wlan0 up 2>/dev/null || :
+        wpac=/data/cfg/wpa_supplicant.conf
+        [ -f "$wpac" ] || exit 0
+        if ! pidof wpa_supplicant >/dev/null 2>&1; then
+            wpa_supplicant -B -i wlan0 -c "$wpac" 2>/dev/null || :
+        fi
+        if ! pidof dhcpcd >/dev/null 2>&1; then
+            dhcpcd wlan0 -AL -t 0 2>/dev/null || :
+        fi
+    ) </dev/null >/dev/null 2>&1 &
+}
+
+radio_bt_action() {
+    [ -x "$BASE/bt-up.sh" ] || return 0
+    ( sh "$BASE/bt-up.sh" ) </dev/null >/dev/null 2>&1 &
+}
+
+# Test-only override, e.g. printf 'wifi=off\nbt=error\n' >/tmp/e1-radio-mock
+# so the icon states can be photographed without cutting the management
+# link.  The file is root-owned and never read for the POST path.
+radio_mock() {
+    [ -f /tmp/e1-radio-mock ] || return 0
+    rm_=$(sed -n "s/^$1=//p" /tmp/e1-radio-mock 2>/dev/null | head -1 | tr -d '\r')
+    case "$rm_" in
+        connected|ready|starting|off|absent|error) printf '%s' "$rm_" ;;
+    esac
+}
+
+radio_json() {
+    rw=off
+    rw_ip=
+    rw_ssid=
+    if [ -d /sys/class/net/wlan0 ]; then
+        rw_ip=$(ip4_of wlan0)
+        case "$rw_ip" in
+            ''|127.*|169.254.*) rw_ip= ;;
+            *) rw=connected ;;
+        esac
+        if [ "$rw" != connected ]; then
+            case "$(cat /sys/class/net/wlan0/operstate 2>/dev/null || :)" in
+                down) rw=off ;;
+                *)    rw=ready ;;
+            esac
+        fi
+        rw_ssid=$(iw dev wlan0 link 2>/dev/null \
+                  | sed -n 's/^[[:space:]]*SSID: //p' | head -1 || :)
+        if [ -z "$rw_ssid" ]; then
+            rw_ssid=$(iwconfig wlan0 2>/dev/null \
+                      | sed -n 's/.*ESSID:"\([^"]*\)".*/\1/p' | head -1 || :)
+        fi
+    else
+        rw=absent
+    fi
+
+    rb=off
+    rb_hci=0
+    rb_daemon=0
+    rb_mac=$(bt_current_mac)
+    rb_conn=no
+    rb_name=
+    if [ -e /sys/class/bluetooth/hci0 ]; then
+        rb_hci=1
+    fi
+    if pidof bluetoothd >/dev/null 2>&1; then
+        rb_daemon=1
+    fi
+    if [ "$rb_hci" = 1 ]; then
+        if [ "$rb_daemon" = 1 ] && \
+           hciconfig hci0 2>/dev/null | grep -q 'UP RUNNING'; then
+            rb=ready
+            rbi=$(bt_get "$rb_mac")
+            rb_conn=$(printf '%s\n' "$rbi" \
+                | sed -n 's/^[[:space:]]*Connected:[[:space:]]*//p' | head -1)
+            [ -n "$rb_conn" ] || rb_conn=no
+            if [ "$rb_conn" = yes ]; then
+                rb=connected
+            fi
+            rb_name=$(printf '%s\n' "$rbi" \
+                | sed -n 's/^[[:space:]]*Name:[[:space:]]*//p' | head -1)
+        else
+            rb=starting
+        fi
+    fi
+
+    rw_mock=$(radio_mock wifi)
+    if [ -n "$rw_mock" ]; then rw=$rw_mock; fi
+    rb_mock=$(radio_mock bt)
+    if [ -n "$rb_mock" ]; then rb=$rb_mock; fi
+
+    reply '200' 'application/json; charset=utf-8' \
+        "$(printf '{"ok":true,"wifi":{"state":"%s","iface":"wlan0","ip":"%s","ssid":"%s"},"bt":{"state":"%s","hci":%s,"daemon":%s,"mac":"%s","connected":"%s","name":"%s"},"activity":%s}' \
+            "$rw" "$(json_escape "$rw_ip")" "$(json_escape "$rw_ssid")" \
+            "$rb" "$rb_hci" "$rb_daemon" "$rb_mac" "$(json_escape "$rb_conn")" \
+            "$(json_escape "$rb_name")" "$(activity_now)")"
 }
 
 is_mac() {
@@ -549,6 +699,10 @@ if [ "$content_length" -gt 0 ]; then
     body_in=$(dd bs=1 count="$content_length" 2>/dev/null || :)
 fi
 
+# Every request that reaches the API is a candidate activity stamp; the
+# helper itself drops loopback (launcher poll) callers.
+note_activity
+
 # Token-in-path entry: /<TOKEN> or /<TOKEN>/rest...  -> set session cookie,
 # 302 to the clean path.  Bookmark once; no ?token= anywhere afterwards.
 if [ -n "$TOKEN" ] && { [ "$path" = "/$TOKEN" ] || [ "${path#/$TOKEN/}" != "$path" ]; }; then
@@ -687,6 +841,21 @@ case "$path" in
     /api/launch/qr)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
         is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
+        ;;
+    /api/radio)
+        if [ "$method" = GET ]; then
+            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
+        elif [ "$method" = POST ]; then
+            has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
+            raction=$(printf '%s' "$body_in&$query" | tr '&' '\n' | sed -n 's/^action=//p' | head -1 | tr -d '\r')
+            case "$raction" in
+                wifi_on) radio_wifi_action ;;
+                bt_on)   radio_bt_action ;;
+                *)       reply '400' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_action"}'; exit 0 ;;
+            esac
+        else
+            reply '405' 'text/plain' 'method not allowed'; exit 0
+        fi
         ;;
     /api/ftp)
         if [ "$method" = GET ]; then
@@ -1412,6 +1581,11 @@ EOF
             reply '500' 'application/json; charset=utf-8' '{"error":"qr_failed"}'
         fi
         ;;
+    /api/radio)
+        # GET = snapshot, POST = wifi_on|bt_on (already validated above).
+        # radio_json prints the HTTP reply itself.
+        radio_json
+        ;;
     /api/ftp)
         # GET = status, POST action=start|stop.  ftpctl.sh owns the process
         # (busybox tcpsvd + ftpd, LAN address only, anonymous read-write) and
@@ -1454,10 +1628,10 @@ EOF
             [ -n "$ferr" ] || ferr=ftp_failed
         fi
         reply '200' 'application/json; charset=utf-8' \
-            "$(printf '{"ok":%s,"running":%s,"host":"%s","port":%s,"pid":%s,"url":"%s","root":"%s","readwrite":%s,"released":%s,"error":"%s","detail":"%s"}' \
+            "$(printf '{"ok":%s,"running":%s,"host":"%s","port":%s,"pid":%s,"url":"%s","root":"%s","readwrite":%s,"released":%s,"error":"%s","detail":"%s","activity":%s}' \
                 "$fok" "$frun" "$(json_escape "$fhost")" "$fport" "$fpid" \
                 "$(json_escape "$furl")" "$(json_escape "$froot")" "$frw" "$freleased" \
-                "$(json_escape "$ferr")" "$fdet")"
+                "$(json_escape "$ferr")" "$fdet" "$(activity_now)")"
         ;;
     /api/shuffle)
         # GET = status, POST action=start|stop.  shufflectl.sh owns e1rs
@@ -1497,10 +1671,10 @@ EOF
             [ -n "$serr" ] || serr=shuffle_failed
         fi
         reply '200' 'application/json; charset=utf-8' \
-            "$(printf '{"ok":%s,"running":%s,"host":"%s","port":%s,"pid":%s,"url":"%s","root":"%s","error":"%s","detail":"%s"}' \
+            "$(printf '{"ok":%s,"running":%s,"host":"%s","port":%s,"pid":%s,"url":"%s","root":"%s","error":"%s","detail":"%s","activity":%s}' \
                 "$sok" "$srun" "$(json_escape "$shost")" "$sport" "$spid" \
                 "$(json_escape "$surl")" "$(json_escape "$sroot")" \
-                "$(json_escape "$serr")" "$sdet")"
+                "$(json_escape "$serr")" "$sdet" "$(activity_now)")"
         ;;
     /api/shuffle/qr)
         # e1qr takes any URL, so it renders the ShuffleDrummer entry as well.

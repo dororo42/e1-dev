@@ -6,7 +6,9 @@
 #   0      user pressed "恢复原生界面"/"退出" -> native for the rest of boot
 #   other  startup failure / crash           -> native, respawn retries later
 BASE=/userdata/system/launcher
-RT=/tmp/e1launcher
+# E1_LAUNCHER_RT lets a test instance use its own runtime dir (token.js) so it
+# never disturbs the launcher that is on screen.
+RT=${E1_LAUNCHER_RT:-/tmp/e1launcher}
 LOG=/tmp/e1launcher.log
 WEB=/mnt/sdcard/e1-linux/e1web
 # The init environment may lack the sbin dirs where ip/ifconfig/wpa/dhcpcd are.

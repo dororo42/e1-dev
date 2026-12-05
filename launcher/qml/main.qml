@@ -33,15 +33,19 @@ Window {
     property bool busy: false
 
     // ---- idle auto-return to native ----
-    // 300 s without any touch/key anywhere in the launcher returns to the
-    // native UI via Qt.exit(42) (same one-shot semantics as the button).
-    // Every page and every overlay calls resetIdle() on touch, so the timer is
-    // unconditional: a running engine or a busy launch never pauses it.  The
-    // limit can be shortened for tests through token.js (IDLE, written by
+    // 300 s without any *use* returns to the native UI via Qt.exit(42)
+    // (same one-shot semantics as the button).  Use means either a touch/key
+    // on the device (lastTouch, every page calls resetIdle()) or traffic from
+    // a LAN client of the drum/shuffle page (lastNet, read from the activity
+    // stamp that api.sh / e1rs / drumd write).  The newest of the two wins,
+    // so a phone kept busy on the page never reaches the timeout.
+    // The limit can be shortened for tests through token.js (IDLE, written by
     // run.sh from E1_LAUNCHER_IDLE).
     property int idleLimit: (typeof T.IDLE === "number" && T.IDLE > 0) ? T.IDLE : 300
     property int idleLeft: 300
     property bool idleOn: true
+    property double lastTouch: 0      // epoch seconds, local touch/key
+    property double lastNet: 0        // epoch seconds, last LAN-side request
 
     // ---- FTP state (page 2) ----
     property bool ftpRunning: false
@@ -75,6 +79,19 @@ Window {
     property string shuffleErr: ""
     property bool shuffleWaiting: false
     property int shuffleTries: 0
+
+    // ---- WiFi / Bluetooth flags (top-right) ----
+    // /api/radio is polled every 3 s.  States come from the kernel/BlueZ
+    // (never from a stored preference): connected | ready | starting | off |
+    // absent | error.  Tapping a disabled one starts it through the same
+    // wpa_supplicant/dhcpcd and bt-up.sh paths the tools already use.
+    property string wifiState: "off"
+    property string btState: "off"
+    property string wifiSsid: ""
+    property string wifiIp: ""
+    property string btName: ""
+    property bool radioGetting: false
+    property bool radioBusy: false
 
     // Page-2 title comes from run.sh (E1_LAUNCHER_TOOLS), so renaming the page
     // never needs a QML change.  T.TOOLS_TITLE is absent on older token.js.
@@ -209,7 +226,18 @@ Window {
     }
 
     function resetIdle() {
+        win.lastTouch = Math.floor(Date.now() / 1000);
         win.idleLeft = win.idleLimit;
+    }
+
+    // Status replies carry the epoch of the last non-loopback request to
+    // e1web/e1rs; only the newest stamp is kept.  The 1 s timer below turns
+    // max(lastTouch, lastNet) into idleLeft, so a silent page simply stops
+    // refreshing it.
+    function noteNet(t) {
+        var v = Number(t);
+        if (!(v > 0)) return;
+        if (v > win.lastNet) win.lastNet = v;
     }
 
     function idleText() {
@@ -361,6 +389,7 @@ Window {
     }
 
     function ftpApply(j) {
+        if (j.activity !== undefined) win.noteNet(j.activity);
         win.ftpRunning = !!j.running;
         win.ftpReadwrite = !(j.readwrite === 0 || j.readwrite === false);
         win.ftpHost = j.host || "";
@@ -425,6 +454,7 @@ Window {
     }
 
     function shuffleApply(j) {
+        if (j.activity !== undefined) win.noteNet(j.activity);
         win.shuffleRunning = !!j.running;
         win.shuffleHost = j.host || "";
         win.shufflePort = j.port || 0;
@@ -453,8 +483,98 @@ Window {
         x.send();
     }
 
-    function shuffleToggle() {
-        if (shuffleBusy || shuffleWaiting) return;
+    function radioApply(j) {
+        if (!j || !j.wifi || !j.bt) return;
+        win.wifiState = j.wifi.state || "off";
+        win.wifiSsid = j.wifi.ssid || "";
+        win.wifiIp = j.wifi.ip || "";
+        win.btState = j.bt.state || "off";
+        win.btName = j.bt.name || "";
+    }
+
+    // Loopback request: deliberately NOT fed into noteNet(), so looking at
+    // the flags never keeps the launcher alive by itself.  The 4 s timeout
+    // keeps a hung inetd from freezing the poll flag forever.
+    function radioGet() {
+        if (win.radioGetting) return;
+        win.radioGetting = true;
+        var x = new XMLHttpRequest();
+        x.timeout = 4000;
+        x.ontimeout = function () { win.radioGetting = false; };
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            win.radioGetting = false;
+            if (x.status !== 200) return;      // keep the last known state
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { return; }
+            radioApply(j);
+        };
+        x.open("GET", "http://127.0.0.1:18080/api/radio?token=" + T.TOK +
+               "&t=" + Date.now(), true);
+        x.send();
+    }
+
+    function radioStateLabel(kind) {
+        var st = (kind === "wifi") ? win.wifiState : win.btState;
+        if (kind === "wifi") {
+            if (st === "connected") return "WiFi 已连接：" + (win.wifiSsid || win.wifiIp || "已获取地址");
+            if (st === "ready") return "WiFi 已启用，未联网";
+            if (st === "absent") return "没有 wlan0";
+            if (st === "error") return "WiFi 状态异常";
+            return "WiFi 未启用";
+        }
+        if (st === "connected") return "蓝牙已连接：" + (win.btName || "设备");
+        if (st === "ready") return "蓝牙已启用，未连接";
+        if (st === "starting") return "蓝牙正在启动…";
+        if (st === "error") return "蓝牙状态异常";
+        return "蓝牙未启用";
+    }
+
+    function radioTap(kind) {
+        win.resetIdle();
+        var st = (kind === "wifi") ? win.wifiState : win.btState;
+        if (st === "connected" || st === "ready" || st === "starting") {
+            setStatus("状态：" + radioStateLabel(kind),
+                      st === "connected" ? "ok" : "idle");
+            return;
+        }
+        if (win.radioBusy) return;
+        win.radioBusy = true;
+        var prev = st;
+        if (kind === "wifi") win.wifiState = "starting";
+        else win.btState = "starting";
+        setStatus(kind === "wifi" ? "状态：正在启用 WiFi…" : "状态：正在启用蓝牙…",
+                  "busy");
+        var x = new XMLHttpRequest();
+        x.timeout = 15000;
+        var done = function (ok) {
+            win.radioBusy = false;
+            if (!ok) {
+                if (kind === "wifi") win.wifiState = prev;
+                else win.btState = prev;
+                setStatus("状态：" + (kind === "wifi" ? "启用 WiFi" : "启用蓝牙") +
+                          "失败，请查看设备日志", "err");
+            }
+        };
+        x.ontimeout = function () { done(false); };
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            var j = null;
+            try { j = JSON.parse(x.responseText); } catch (e) {}
+            if (x.status !== 200 || !j || !j.ok) { done(false); return; }
+            radioApply(j);
+            // The bring-up runs in the background; if the snapshot is still
+            // "off", keep the amber "starting" until a later poll decides.
+            if (kind === "wifi" && win.wifiState === "off") win.wifiState = "starting";
+            if (kind === "bt" && win.btState === "off") win.btState = "starting";
+            done(true);
+        };
+        x.open("POST", "http://127.0.0.1:18080/api/radio?csrf=" + T.TOK, true);
+        x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        x.send("action=" + (kind === "wifi" ? "wifi_on" : "bt_on"));
+    }
+
+    function shuffleToggle() {        if (shuffleBusy || shuffleWaiting) return;
         shuffleBusy = true;
         shuffleErr = "";
         var act = shuffleRunning ? "stop" : "start";
@@ -556,16 +676,25 @@ Window {
         }
     }
 
-    // Poll FTP and ShuffleDrummer status on the main pages: the idle timer
-    // must know a transfer/server is up even after swiping between pages.
+    // Poll FTP and ShuffleDrummer status in every view: besides the page
+    // state, the replies carry "activity" for the idle timer, so the QR view
+    // must keep polling too (a phone playing on the drum page stays alive).
     Timer {
         interval: 8000
         repeat: true
-        running: win.view === "main"
+        running: win.idleOn
         onTriggered: {
             if (!win.ftpBusy) win.ftpGet()
             if (!win.shuffleBusy) win.shuffleGet()
         }
+    }
+
+    // WiFi/Bluetooth flags: independent 3 s poll, cheap read-only snapshot.
+    Timer {
+        interval: 3000
+        repeat: true
+        running: win.idleOn
+        onTriggered: win.radioGet()
     }
 
     // WiFi/DHCP may still be coming up when a tool is tapped; retry the queued
@@ -604,22 +733,28 @@ Window {
         }
     }
 
-    // Idle countdown: unconditional; any touch/key anywhere restarts it.
+    // Idle countdown: recomputed from the newest touch/key or LAN request,
+    // so either kind of use restarts it (and a busy phone never times out).
     Timer {
         id: idleTimer
         interval: 1000
         repeat: true
         running: win.idleOn
         onTriggered: {
-            if (win.idleLeft > 0) win.idleLeft -= 1
+            var now = Math.floor(Date.now() / 1000);
+            var last = (win.lastTouch > win.lastNet) ? win.lastTouch : win.lastNet;
+            var used = now - last;
+            if (used < 0) used = 0;
+            win.idleLeft = win.idleLimit - used;
             if (win.idleLeft <= 0) {
-                console.log("idle " + win.idleLimit + "s reached: returning to native")
+                console.log("idle " + win.idleLimit + "s reached: returning to native" +
+                            " (touch=" + win.lastTouch + " net=" + win.lastNet + " now=" + now + ")")
                 Qt.exit(42)
             }
         }
     }
     onIdleOnChanged: if (idleOn) resetIdle()
-    Component.onCompleted: idleLeft = idleLimit
+    Component.onCompleted: { resetIdle(); radioGet() }
 
     Rectangle {
         anchors.fill: parent
@@ -716,6 +851,22 @@ Window {
             x: 163; y: 313; width: 6; height: 6; radius: 3
             color: fl.contentX >= 160 ? "#35e07a" : "#2a3b4c"
         }
+    }
+
+    // ---------- WiFi / Bluetooth flags (fixed overlay, both pages) ----------
+    // Kept outside the Flickable so it never slides with the pages and sits
+    // above the page content but below the QR overlay.  The header band of
+    // both pages is empty in the top-right corner at 320x320.
+    RadioIcons {
+        z: 4
+        visible: win.view === "main"
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.rightMargin: 2
+        anchors.topMargin: 2
+        wifiState: win.wifiState
+        btState: win.btState
+        onTapped: win.radioTap(kind)
     }
 
     // ---------- QR view (loaded as its own component) ----------
