@@ -173,6 +173,51 @@ bt_up() {
     return 0
 }
 
+# The N_HCI line discipline lives in hci_uart.ko.  Native SogouE1 loads it;
+# a launcher-only boot does not, and rtk_hciattach then aborts with
+# "Can't set line discipline 22, Invalid argument" and hci0 never appears.
+bt_ldisc() {
+    grep -q 'n_hci' /proc/tty/ldiscs 2>/dev/null && return 0
+    for m in /usr/lib/modules/hci_uart.ko /lib/modules/hci_uart.ko; do
+        [ -f "$m" ] || continue
+        insmod "$m" >/dev/null 2>&1 || :
+        grep -q 'n_hci' /proc/tty/ldiscs 2>/dev/null && return 0
+    done
+    echo "[bt] no n_hci ldisc (hci_uart.ko missing?)" >>"$LOG"
+    return 1
+}
+
+bt_attach() {
+    if ! pidof rtk_hciattach >/dev/null 2>&1 && [ -x /usr/bin/rtk_hciattach ]; then
+        echo "[bt] starting rtk_hciattach (/dev/ttyS4 rtk_h5)" >>"$LOG"
+        if command -v setsid >/dev/null 2>&1; then
+            setsid sh -c 'exec /usr/bin/rtk_hciattach -n -s 115200 /dev/ttyS4 rtk_h5' \
+                >>"$LOG" 2>&1 </dev/null &
+        else
+            /usr/bin/rtk_hciattach -n -s 115200 /dev/ttyS4 rtk_h5 \
+                >>"$LOG" 2>&1 </dev/null &
+        fi
+    fi
+    # hci0 registers a couple of seconds after the firmware handshake.
+    n=0
+    while [ ! -e /sys/class/bluetooth/hci0 ] && [ "$n" -lt 10 ]; do
+        sleep 1
+        n=$((n + 1))
+    done
+    [ -e /sys/class/bluetooth/hci0 ]
+}
+
+# A chip left half-initialised by an earlier aborted attach answers no H5
+# sync ("OP_H5_SYNC Transmission timeout"); toggling the rfkill power gate
+# resets it.
+bt_power_cycle() {
+    [ -e /sys/class/rfkill/rfkill0/state ] || return 0
+    echo 0 > /sys/class/rfkill/rfkill0/state 2>/dev/null
+    sleep 1
+    echo 1 > /sys/class/rfkill/rfkill0/state 2>/dev/null
+    sleep 1
+}
+
 ensure_bt() {
     if [ -e /sys/class/bluetooth/hci0 ]; then
         # Already attached (native leftovers or an earlier round): only make
@@ -195,25 +240,16 @@ ensure_bt() {
         return 0
     fi
     bt_up
-    if ! pidof rtk_hciattach >/dev/null 2>&1 && [ -x /usr/bin/rtk_hciattach ]; then
-        echo "[bt] starting rtk_hciattach (/dev/ttyS4 rtk_h5)" >>"$LOG"
-        if command -v setsid >/dev/null 2>&1; then
-            setsid sh -c 'exec /usr/bin/rtk_hciattach -n -s 115200 /dev/ttyS4 rtk_h5' \
-                >>"$LOG" 2>&1 </dev/null &
-        else
-            /usr/bin/rtk_hciattach -n -s 115200 /dev/ttyS4 rtk_h5 \
-                >>"$LOG" 2>&1 </dev/null &
+    bt_ldisc || :
+    if ! bt_attach; then
+        # The earlier EINVAL attaches can leave the controller without H5
+        # sync; one power-cycle plus retry is enough to recover it.
+        for p in $(pidof rtk_hciattach 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
+        bt_power_cycle
+        if ! bt_attach; then
+            echo "[bt] no hci0 after retry; check rfkill/ttyS4" >>"$LOG"
+            return 1
         fi
-    fi
-    # hci0 registers a couple of seconds after the firmware handshake.
-    n=0
-    while [ ! -e /sys/class/bluetooth/hci0 ] && [ "$n" -lt 10 ]; do
-        sleep 1
-        n=$((n + 1))
-    done
-    if [ ! -e /sys/class/bluetooth/hci0 ]; then
-        echo "[bt] no hci0 after ${n}s; check rfkill/ttyS4" >>"$LOG"
-        return 1
     fi
     hciconfig hci0 up >/dev/null 2>&1 || :
     if ! pidof bluetoothd >/dev/null 2>&1 && [ -x /usr/libexec/bluetooth/bluetoothd ]; then

@@ -328,3 +328,18 @@ adb shell 'sh /mnt/sdcard/e1-linux/e1web/shufflectl.sh stop && sh /mnt/sdcard/e1
 - `/api/radio`：wifi（state/ip/ssid）、bt（state/hci/daemon/mac/connected/name）、activity；启动器 3 s 轮询，未启用/异常时点击可拉起（复用 rfkill/rtc_hciattach/bluetoothd）。
 - 图标实测（离屏，真实组件渲染）：off → 灰+斜杠，error → 红，connected/ready → 绿/琥珀；22×44 右上角，320×320 不挤标题。
 - 未验证：像素级闪帧计数（无扫描输出抓屏工具）；真实 WiFi 断开（会切断部署链路，仅用 mock 构造状态）。
+
+## 2026-12-05 追加：启动器冷启动蓝牙起不来（hci_uart 未加载）
+
+- 现象：启动器模式下 `rfkill0` 未 block（state=1）、`/dev/ttyS4` 无进程占用、`run.sh` 的 `ensure_bt` 已执行，但 `/sys/class/bluetooth` 没有 hci0；`/tmp/e1launcher.log` 每次重试都在 Realtek 固件下载完成后报 `Can't set line discipline 22, Invalid argument` / `Can't initialize device 22, Invalid argument`。
+- 根因：`hci_uart.ko` 未加载。`/proc/tty/ldiscs` 只有 `n_tty 0`；模块文件在 `/usr/lib/modules/hci_uart.ko`，但没有 `/lib/modules` 模块树，`modprobe` 不可用。原生 SogouE1 启动时会加载它，纯启动器启动不会，`rtk_hciattach` 在设置 HCI line discipline 处 EINVAL。手工 `insmod /usr/lib/modules/hci_uart.ko` 后 `/proc/tty/ldiscs` 出现 `n_hci 15`。
+- 第二层：之前失败的 attach 会把控制器留在“无 H5 同步”状态；装好 ldisc 后首次 attach 仍 `OP_H5_SYNC Transmission timeout`，需要 `rfkill0/state` 1→0→1 断电再上电一次后重试。
+- 修复：`launcher/run.sh` 的 `ensure_bt` 与 `e1web/bt-up.sh`（启动器图标点击走的 `bt_on` 路径）在 attach 前调用 `ensure_ldisc`（查 `/proc/tty/ldiscs` 的 `n_hci`，缺则 `insmod` 两个候选路径），attach 失败则 kill 残留 `rtk_hciattach`、rfkill0 0→1、重试一次。两者都保持幂等，已有 hci0 时只补 `hciconfig up`/`bluetoothd`/`power on`。
+- 实测（12:38–12:44，uptime 约 1100 s，启动器在屏）：
+  - `insmod` 后 `rtk_hciattach` 成功，`hciconfig hci0` 为 `UP RUNNING`，BD `C4:F1:D1:51:84:3A`。
+  - 冷启动复验：kill attach + `rmmod hci_uart`（ldisc 消失）→ 执行图标路径 `sh e1web/bt-up.sh` → hci0 回来、bluetoothd 启动、ldisc 恢复 `n_hci 15`。
+  - API 路径：`POST /api/radio` body `csrf=…&action=bt_on`（与 QML 发出的请求相同）从 `bt.state=off, hci=0` 变为 `ready, hci=1`；随后 `bluetoothctl --timeout 6 scan on` 报 20 个 NEW 设备。
+  - `run.sh` 的 `ensure_bt`（新代码）抽取为独立脚本做同样冷启动复验：rc=0、hci0 `UP RUNNING`。
+- 备份/回滚：设备上 `run.sh.bak-20261205-124152`（md5 `9d40ca975ef22ddbce7d1be5e074d93f`）、`bt-up.sh.bak-20261205-124152`（md5 `5c243dd78f7125dbdd6b318b774e2001`）。部署后 md5：`run.sh=24dfdbae19a41dc19cea4ed9a24aecec`、`bt-up.sh=4663e9694c6cb2eaf435ec019f38d10c`。
+- 未验证：真实手指点击图标（现场无人值守，只验证了与 QML 完全相同的 HTTP 请求）；启动器里常驻的 `run.sh` 是热替换前的旧实例（循环体已在内存中，继续用已加载的模块工作），新代码的冷启动行为以抽取复验为准，下次启动生效。
+- 施工痕迹清理：注入的 bridge 已还原为原版（md5 `08c14aa1332c03016ae8b21db7a1fe07`），`/mnt/sdcard/e1-stage/cmd.sh` 已删除，synth/engine 已 stop（launch 页 idle）；BT 保持在线，未重启设备。

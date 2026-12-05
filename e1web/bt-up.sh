@@ -26,6 +26,52 @@ bt_on() {
     fi
 }
 
+# The N_HCI line discipline lives in hci_uart.ko.  Native SogouE1 loads it;
+# a launcher-only boot does not, and rtk_hciattach then aborts with
+# "Can't set line discipline 22, Invalid argument" and hci0 never appears.
+ensure_ldisc() {
+    grep -q 'n_hci' /proc/tty/ldiscs 2>/dev/null && return 0
+    for m in /usr/lib/modules/hci_uart.ko /lib/modules/hci_uart.ko; do
+        [ -f "$m" ] || continue
+        insmod "$m" >/dev/null 2>&1 || :
+        grep -q 'n_hci' /proc/tty/ldiscs 2>/dev/null && return 0
+    done
+    echo "[bt] no n_hci ldisc (hci_uart.ko missing?)" >>"$LOG"
+    return 1
+}
+
+start_attach() {
+    pidof rtk_hciattach >/dev/null 2>&1 && return 0
+    [ -x /usr/bin/rtk_hciattach ] || return 0
+    echo "[bt] start rtk_hciattach $(date '+%T')" >>"$LOG"
+    if command -v setsid >/dev/null 2>&1; then
+        setsid sh -c 'exec /usr/bin/rtk_hciattach -n -s 115200 /dev/ttyS4 rtk_h5' \
+            >>"$LOG" 2>&1 </dev/null &
+    else
+        /usr/bin/rtk_hciattach -n -s 115200 /dev/ttyS4 rtk_h5 >>"$LOG" 2>&1 </dev/null &
+    fi
+}
+
+wait_hci() {
+    n=0
+    while ! have_hci && [ "$n" -lt 12 ]; do
+        sleep 1
+        n=$((n + 1))
+    done
+    have_hci
+}
+
+# A chip left half-initialised by an earlier aborted attach answers no H5
+# sync ("OP_H5_SYNC Transmission timeout"); toggling the rfkill power gate
+# resets it.
+power_cycle() {
+    [ -e /sys/class/rfkill/rfkill0/state ] || return 0
+    echo 0 >/sys/class/rfkill/rfkill0/state 2>/dev/null
+    sleep 1
+    echo 1 >/sys/class/rfkill/rfkill0/state 2>/dev/null
+    sleep 1
+}
+
 # api.sh can be hit twice within one second (scan + connect taps), and two
 # rtk_hciattach processes racing on /dev/ttyS4 is worse than waiting.  mkdir is
 # the atomic primitive every busybox has; a lock whose owner is gone is stale.
@@ -63,20 +109,15 @@ trap 'rm -rf "$LOCK"' EXIT INT TERM
 
 if ! have_hci; then
     bt_on
-    if ! pidof rtk_hciattach >/dev/null 2>&1 && [ -x /usr/bin/rtk_hciattach ]; then
-        echo "[bt] start rtk_hciattach $(date '+%T')" >>"$LOG"
-        if command -v setsid >/dev/null 2>&1; then
-            setsid sh -c 'exec /usr/bin/rtk_hciattach -n -s 115200 /dev/ttyS4 rtk_h5' \
-                >>"$LOG" 2>&1 </dev/null &
-        else
-            /usr/bin/rtk_hciattach -n -s 115200 /dev/ttyS4 rtk_h5 >>"$LOG" 2>&1 </dev/null &
-        fi
+    ensure_ldisc || :
+    start_attach
+    if ! wait_hci; then
+        # Recover a controller stuck without H5 sync after an earlier abort.
+        for p in $(pidof rtk_hciattach 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
+        power_cycle
+        start_attach
+        wait_hci || :
     fi
-    n=0
-    while ! have_hci && [ "$n" -lt 12 ]; do
-        sleep 1
-        n=$((n + 1))
-    done
 fi
 
 if have_hci; then
