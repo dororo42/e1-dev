@@ -1,17 +1,25 @@
 import QtQuick 2.9
+import "../components"
 
 // Launcher home page.  All state and networking live in main.qml; this file
 // only draws one row per project: name on the left, state on the right, same
 // geometry and highlight rules as the right-swipe tools page.  Tapping a row
 // starts the program, tapping it again stops it (main.qml owns the toggle).
 Item {
+    id: homeRoot
+    property bool actionsEnabled: true
+    signal contact(bool down)
     width: 320
     height: 320
 
     property string drumStatus: "未启动"
     property color drumColor: "#8fa3b5"
+    property string drumAddr: ":18080"
+    property color drumAddrColor: "#6b8296"
     property string shuffleStatus: "未启动"
     property color shuffleColor: "#8fa3b5"
+    property string shuffleAddr: ":18090"
+    property color shuffleAddrColor: "#6b8296"
     property bool idleOn: false
     property string idleText: ""
 
@@ -19,10 +27,11 @@ Item {
     signal shuffleClicked()
     signal activity()
 
-    MouseArea {
+    TapArea {
         anchors.fill: parent
         z: -1
-        onClicked: activity()
+        onActivity: homeRoot.activity()
+        onContact: homeRoot.contact(down)
     }
 
     Text {
@@ -55,6 +64,7 @@ Item {
                       ? "#2e5d43" : "#22303d"
 
         Text {
+            objectName: "drumName"
             anchors.left: parent.left
             anchors.leftMargin: 16
             anchors.verticalCenter: parent.verticalCenter
@@ -63,20 +73,40 @@ Item {
             font.pixelSize: 22
             font.bold: true
         }
-        Text {
+        Column {
+            objectName: "drumRight"
             anchors.right: parent.right
             anchors.rightMargin: 16
             anchors.verticalCenter: parent.verticalCenter
-            horizontalAlignment: Text.AlignRight
-            text: drumStatus
-            color: drumColor
-            font.pixelSize: 16
-            font.bold: true
+            spacing: 2
+            width: Math.min(Math.max(drumState.implicitWidth, drumPort.implicitWidth), 92)
+            Text {
+                id: drumState
+                width: parent.width
+                horizontalAlignment: Text.AlignRight
+                text: drumStatus
+                color: drumColor
+                font.pixelSize: 12
+                elide: Text.ElideRight
+            }
+            Text {
+                id: drumPort
+                width: parent.width
+                horizontalAlignment: Text.AlignRight
+                text: drumAddr
+                color: drumAddrColor
+                font.pixelSize: 17
+                font.bold: true
+                elide: Text.ElideRight
+            }
         }
-        MouseArea {
+        TapArea {
             id: maD
             anchors.fill: parent
-            onClicked: { activity(); drumClicked() }
+            tapAllowed: homeRoot.actionsEnabled
+            onActivity: homeRoot.activity()
+            onContact: homeRoot.contact(down)
+            onTapped: homeRoot.drumClicked()
         }
     }
 
@@ -90,6 +120,7 @@ Item {
                       ? "#2e5d43" : "#22303d"
 
         Text {
+            objectName: "shName"
             anchors.left: parent.left
             anchors.leftMargin: 16
             anchors.verticalCenter: parent.verticalCenter
@@ -98,20 +129,40 @@ Item {
             font.pixelSize: 22
             font.bold: true
         }
-        Text {
+        Column {
+            objectName: "shRight"
             anchors.right: parent.right
             anchors.rightMargin: 16
             anchors.verticalCenter: parent.verticalCenter
-            horizontalAlignment: Text.AlignRight
-            text: shuffleStatus
-            color: shuffleColor
-            font.pixelSize: 16
-            font.bold: true
+            spacing: 2
+            width: Math.min(Math.max(shState.implicitWidth, shPort.implicitWidth), 92)
+            Text {
+                id: shState
+                width: parent.width
+                horizontalAlignment: Text.AlignRight
+                text: shuffleStatus
+                color: shuffleColor
+                font.pixelSize: 12
+                elide: Text.ElideRight
+            }
+            Text {
+                id: shPort
+                width: parent.width
+                horizontalAlignment: Text.AlignRight
+                text: shuffleAddr
+                color: shuffleAddrColor
+                font.pixelSize: 17
+                font.bold: true
+                elide: Text.ElideRight
+            }
         }
-        MouseArea {
+        TapArea {
             id: maSh
             anchors.fill: parent
-            onClicked: { activity(); shuffleClicked() }
+            tapAllowed: homeRoot.actionsEnabled
+            onActivity: homeRoot.activity()
+            onContact: homeRoot.contact(down)
+            onTapped: homeRoot.shuffleClicked()
         }
     }
 

@@ -1,0 +1,324 @@
+import QtQuick 2.9
+import QtTest 1.1
+import "qml/pages"
+
+Item {
+    width: 320; height: 320
+    ToolsPage {
+        id: tools
+        visible: false
+        onNativeClicked: tests.nativeCount++
+    }
+    TestCase {
+        id: tests
+        name: "LauncherSwipe"
+        when: windowShown
+        property int nativeCount: 0
+        property var app: null
+        function init() { nativeCount = 0; tools.actionsEnabled = true }
+        function cleanup() {
+            tools.visible = false
+            if (app) {
+                app.idleOn = false
+                tryCompare(app, "ftpGetting", false, 5000)
+                tryCompare(app, "shuffleGetting", false, 5000)
+                tryCompare(app, "radioGetting", false, 5000)
+                app.destroy(); app = null; wait(50)
+            }
+        }
+        function test_native_tap() {
+            tools.visible = true
+            mouseClick(tools, 160, 80)
+            compare(nativeCount, 1)
+        }
+        function test_native_drag_not_tap() {
+            tools.visible = true
+            mousePress(tools, 160, 80)
+            mouseMove(tools, 140, 80, 30)
+            mouseMove(tools, 160, 80, 30)
+            mouseRelease(tools, 160, 80)
+            compare(nativeCount, 0, "an out-and-back drag must not request native")
+        }
+        function test_native_vertical_excursion() {
+            tools.visible = true
+            mousePress(tools, 160, 80)
+            mouseMove(tools, 160, 200, 30)
+            mouseMove(tools, 160, 80, 30)
+            mouseRelease(tools, 160, 80)
+            compare(nativeCount, 0)
+        }
+        function test_settling_rejects_click() {
+            tools.visible = true
+            tools.actionsEnabled = false
+            mousePress(tools, 160, 80)
+            tools.actionsEnabled = true
+            mouseRelease(tools, 160, 80)
+            compare(nativeCount, 0, "press begun during settling stays rejected")
+            mouseClick(tools, 160, 80)
+            compare(nativeCount, 1)
+        }
+        function createApp() {
+            var c = Qt.createComponent("qml/main.qml")
+            compare(c.status, Component.Ready, c.errorString())
+            app = c.createObject(null, { idleOn: false })
+            verify(app !== null)
+            wait(400)
+        }
+        function test_idle_press_crosses_deadline() {
+            createApp()
+            app.idleLimit = 1
+            app.idleOn = true
+            mousePress(app.contentItem, 160, 260)
+            app.lastTouch = Math.floor(Date.now() / 1000) - 10
+            verify(app.touchHeld)
+            wait(1700)
+            compare(app.exitRequested, false)
+            compare(app.idleLeft, 1)
+            mouseRelease(app.contentItem, 160, 260)
+            compare(app.touchHeld, false)
+            compare(app.idleLeft, 1)
+            app.idleOn = false
+        }
+        function test_overlay_press_crosses_deadline_data() {
+            return [
+                { tag: "qr-back", view: "qr", x: 35, y: 14 },
+                { tag: "qr-refresh", view: "qr", x: 280, y: 14 },
+                { tag: "qr-background", view: "qr", x: 160, y: 150 },
+                { tag: "radio-bt", view: "main", x: 287, y: 12 },
+                { tag: "radio-wifi", view: "main", x: 309, y: 12 }
+            ]
+        }
+        function test_overlay_press_crosses_deadline(data) {
+            createApp()
+            app.view = data.view
+            app.qrMode = data.view === "qr" ? "shuffle" : ""
+            app.idleLimit = 1
+            app.idleOn = true
+            mousePress(app.contentItem, data.x, data.y)
+            var held = app.touchHeld
+            if (!held) {
+                // Release safely even on the red test; no click/API action.
+                mouseMove(app.contentItem, 10, 300, 30)
+                mouseRelease(app.contentItem, 10, 300)
+                app.idleOn = false
+                verify(held, "overlay press must report active contact")
+            }
+            app.lastTouch = Math.floor(Date.now() / 1000) - 10
+            wait(1700)
+            compare(app.exitRequested, false)
+            compare(app.idleLeft, 1)
+            mouseMove(app.contentItem, data.x, data.y + 35, 30)
+            mouseRelease(app.contentItem, data.x, data.y + 35)
+            compare(app.touchHeld, false)
+            compare(app.idleLeft, 1)
+            app.idleOn = false
+        }
+        function test_back_preserves_source_and_engine() {
+            createApp()
+            app.mode = "synth"
+            app.page = 1
+            app.view = "qr"
+            app.qrMode = "shuffle"
+            app.backToMenu()
+            compare(app.mode, "synth")
+            compare(app.toolStatus("picoloop"), "运行中")
+            compare(app.page, 1)
+            compare(findChild(app.contentItem, "pageFlickable").contentX, 0)
+        }
+        function test_late_refresh_never_reopens_qr() {
+            createApp()
+            app.mode = "drum"
+            app.qrMode = "drum"
+            app.view = "qr"
+            var epoch = app.navigationEpoch
+            app.backToMenu()
+            compare(app.acceptLaunch({mode:"drum", url:"", exp:0}, "refresh", epoch), false)
+            compare(app.view, "main")
+            compare(app.mode, "drum")
+        }
+        function test_refresh_accepts_real_engine_but_rejects_new_view() {
+            createApp()
+            app.mode = "drum"
+            app.qrMode = "drum"
+            app.view = "qr"
+            var epoch = app.navigationEpoch
+            verify(app.acceptLaunch({mode:"synth", url:"", exp:0}, "refresh", epoch, "drum"))
+            compare(app.qrMode, "synth")
+            compare(app.mode, "synth")
+            compare(app.acceptLaunch({mode:"drum", url:"", exp:0}, "refresh", epoch, "drum"), false)
+            compare(app.qrMode, "synth")
+        }
+        function test_start_stop_and_refresh_state() {
+            createApp()
+            verify(app.acceptLaunch({mode:"synth", url:"", exp:0}, "start", app.navigationEpoch))
+            compare(app.qrMode, "synth")
+            compare(app.mode, "synth")
+            verify(app.acceptLaunch({mode:"synth", url:"", exp:0}, "refresh", app.navigationEpoch))
+            app.backToMenu()
+            compare(app.acceptLaunch({mode:"idle"}, "stop", app.navigationEpoch), false)
+            compare(app.toolStatus("picoloop"), "未启动")
+        }
+        function test_row_address_second_line() {
+            createApp()
+            // Drummer / PicoLoop: port only, no IP, no token.
+            compare(app.drumAddr(), ":18080")
+            compare(app.toolAddr("picoloop"), ":18080")
+            // ShuffleDrummer: port only; falls back to the fixed 18090.
+            app.shufflePort = 0
+            compare(app.shuffleAddr(), ":18090")
+            app.shufflePort = 18090
+            compare(app.shuffleAddr(), ":18090")
+            // FTP stopped: base-port hint, not a live address.
+            app.ftpRunning = false; app.ftpPort = 0; app.ftpHost = ""; app.ftpErr = ""
+            compare(app.ftpAddr(), ":2121")
+            compare(app.toolAddr("ftp"), ":2121")
+            compare(app.toolStatus("ftp"), "未启动")
+            // FTP running: real listening IP:port (may be 2121-2130).
+            app.ftpRunning = true; app.ftpHost = "192.168.2.194"; app.ftpPort = 2121
+            compare(app.ftpAddr(), "192.168.2.194:2121")
+            compare(app.toolStatus("ftp"), "运行中")
+            app.ftpPort = 2122
+            compare(app.ftpAddr(), "192.168.2.194:2122")
+            // Running but host unknown: port only, never a fabricated IP.
+            app.ftpHost = ""
+            compare(app.ftpAddr(), ":2122")
+            // FTP failure state surfaces on the status line, in red.
+            app.ftpRunning = false; app.ftpErr = "bind_failed"
+            compare(app.toolStatus("ftp"), "失败")
+            compare(app.toolStatusColor("ftp"), "#ff8888")
+            // Unknown tool key stays inert.
+            compare(app.toolAddr("nope"), "")
+        }
+        function test_two_line_rows_do_not_overflow() {
+            var c = Qt.createComponent("qml/pages/HomePage.qml")
+            compare(c.status, Component.Ready, c.errorString())
+            var hp = c.createObject(null, {
+                width: 320, height: 320,
+                drumStatus: "运行中", drumAddr: ":18080",
+                shuffleStatus: "等待网络…", shuffleAddr: ":18090"
+            })
+            verify(hp !== null)
+            wait(150)
+            var dn = findChild(hp, "drumName"), dr = findChild(hp, "drumRight")
+            var sn = findChild(hp, "shName"),   sr = findChild(hp, "shRight")
+            verify(dn && dr && sn && sr, "row name/right-block must exist")
+            // Right block stays inside the 296px row (16px right margin => 280).
+            verify(dr.x + dr.width <= 280.5, "drum right block overflows row")
+            verify(sr.x + sr.width <= 280.5, "shuffle right block overflows row")
+            // Name (left) and right block must not overlap, even with the
+            // longest name + longest state caption at 320px.
+            verify(dn.x + dn.width <= dr.x + 0.5, "drum name overlaps address")
+            verify(sn.x + sn.width <= sr.x + 0.5, "shuffle name overlaps address")
+            // Two lines: the right block is taller than one 16px state line.
+            verify(dr.height > 20, "drum right block must stack two lines")
+            verify(sr.height > 20, "shuffle right block must stack two lines")
+            hp.destroy(); wait(30)
+        }
+        function test_addr_color_rule() {
+            createApp()
+            // Only a live (green) status yields a yellow address; failure stays
+            // red; idle / busy / waiting stay gray and must never turn yellow.
+            compare(app.addrColorFromStatus("#35e07a"), "#ffd60a")
+            compare(app.addrColorFromStatus("#ff8888"), "#ff8888")
+            compare(app.addrColorFromStatus("#8fa3b5"), "#6b8296")
+            compare(app.addrColorFromStatus("#fbbf24"), "#6b8296")
+            // Drummer row.
+            app.busy = false; app.drumErr = ""; app.mode = "drum"
+            compare(app.drumAddrColor(), "#ffd60a")
+            app.mode = "idle"
+            compare(app.drumAddrColor(), "#6b8296")
+            app.drumErr = "boom"
+            compare(app.drumAddrColor(), "#ff8888")
+            app.drumErr = ""
+            // FTP row.
+            app.ftpErr = ""; app.ftpRunning = true
+            compare(app.toolAddrColor("ftp"), "#ffd60a")
+            app.ftpRunning = false
+            compare(app.toolAddrColor("ftp"), "#6b8296")
+            app.ftpErr = "bind_failed"
+            compare(app.toolAddrColor("ftp"), "#ff8888")
+            app.ftpErr = ""
+            // ShuffleDrummer row.
+            app.shuffleWaiting = false; app.shuffleBusy = false
+            app.shuffleErr = ""; app.shuffleRunning = true
+            compare(app.shuffleAddrColor(), "#ffd60a")
+            app.shuffleRunning = false
+            compare(app.shuffleAddrColor(), "#6b8296")
+        }
+        function test_addr_font_hierarchy() {
+            var c = Qt.createComponent("qml/pages/HomePage.qml")
+            compare(c.status, Component.Ready, c.errorString())
+            var hp = c.createObject(null, {
+                width: 320, height: 320,
+                drumStatus: "运行中", drumAddr: ":18080", drumAddrColor: "#ffd60a",
+                shuffleStatus: "未启动", shuffleAddr: ":18090", shuffleAddrColor: "#6b8296"
+            })
+            verify(hp !== null)
+            wait(150)
+            var dr = findChild(hp, "drumRight"), sr = findChild(hp, "shRight")
+            verify(dr && sr, "right blocks must exist")
+            var dst = dr.children[0], dad = dr.children[1]
+            var sst = sr.children[0], sad = sr.children[1]
+            // Address is the main visual: bigger + bold; status is smaller.
+            verify(dad.font.pixelSize > dst.font.pixelSize, "drum address must be larger than status")
+            verify(sad.font.pixelSize > sst.font.pixelSize, "shuffle address must be larger than status")
+            verify(dad.font.bold, "drum address must be bold")
+            verify(sad.font.bold, "shuffle address must be bold")
+            // Bigger bold address still fits its line (no elide) and the row.
+            verify(dad.implicitWidth <= dad.width + 0.5, "drum address elided")
+            verify(sad.implicitWidth <= sad.width + 0.5, "shuffle address elided")
+            verify(dr.x + dr.width <= 280.5, "drum right block overflows row")
+            verify(sr.x + sr.width <= 280.5, "shuffle right block overflows row")
+            hp.destroy(); wait(30)
+        }
+        function test_tools_ftp_address_fits() {
+            var c = Qt.createComponent("qml/pages/ToolsPage.qml")
+            compare(c.status, Component.Ready, c.errorString())
+            var m = Qt.createQmlObject(
+                'import QtQuick 2.9; ListModel { ListElement { toolKey: "ftp"; toolName: "FTP" } }',
+                tests)
+            var tp = c.createObject(null, {
+                width: 320, height: 320, visible: true, toolsModel: m,
+                statusFor: function(k) { return "运行中" },
+                colorFor: function(k) { return "#35e07a" },
+                addrFor: function(k) { return "192.168.2.194:2121" },
+                addrColorFor: function(k) { return "#ffd60a" },
+                activeFor: function(k) { return true },
+                dimFor: function(k) { return false }
+            })
+            verify(tp !== null)
+            wait(250)
+            var rr = findChild(tp, "rowRight"), ra = findChild(tp, "rowAddr"), rs = findChild(tp, "rowState")
+            var rn = findChild(tp, "rowName")
+            verify(rr && ra && rs && rn, "tools row right block must exist")
+            // The full bold 17px IP:port must not be elided inside the cap.
+            verify(ra.implicitWidth <= ra.width + 0.5,
+                   "FTP address elided at bold 17px: " + ra.implicitWidth + " > " + ra.width)
+            verify(ra.font.pixelSize > rs.font.pixelSize, "address must be larger than status")
+            verify(ra.font.bold, "address must be bold")
+            verify(rr.x + rr.width <= 280.5, "tools right block overflows row")
+            // Name (left) must not collide with the widened address block.
+            verify(rn.x + rn.width <= rr.x + 0.5, "FTP name overlaps address block")
+            tp.destroy(); m.destroy(); wait(30)
+        }
+        function swipe(item, x1, y, x2) {
+            mousePress(item, x1, y)
+            for (var i = 1; i <= 12; ++i)
+                mouseMove(item, x1 + (x2 - x1) * i / 12, y, 20)
+            mouseRelease(item, x2, y)
+            wait(700)
+        }
+        function test_main_pages() {
+            createApp()
+            compare(app.page, 0)
+            for (var n = 0; n < 5; ++n) {
+                swipe(app.contentItem, 45, 260, 275)
+                compare(app.page, 1, "right swipe opens tools")
+                compare(app.view, "main")
+                swipe(app.contentItem, 275, 80, 45)
+                compare(app.page, 0, "left swipe over native row returns home")
+                compare(app.view, "main")
+            }
+        }
+    }
+}

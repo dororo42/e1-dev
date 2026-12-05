@@ -1,9 +1,13 @@
 import QtQuick 2.9
+import "../components"
 
 // Right-swipe tools page: native system + FTP + PicoLoop.  The native-system
 // row is fixed at the top (same Qt.exit(42) action as before); the model and
 // status functions for the remaining rows are provided by main.qml.
 Item {
+    id: toolsRoot
+    property bool actionsEnabled: true
+    signal contact(bool down)
     width: 320
     height: 320
 
@@ -11,6 +15,8 @@ Item {
     property string titleText: "工具"
     property var statusFor: null
     property var colorFor: null
+    property var addrFor: null
+    property var addrColorFor: null
     property var activeFor: null
     property var dimFor: null
     property string errorText: ""
@@ -20,10 +26,11 @@ Item {
     signal nativeClicked()
     signal activity()
 
-    MouseArea {
+    TapArea {
         anchors.fill: parent
         z: -1
-        onClicked: activity()
+        onActivity: toolsRoot.activity()
+        onContact: toolsRoot.contact(down)
     }
 
     Text {
@@ -40,7 +47,7 @@ Item {
         anchors.top: parent.top
         anchors.topMargin: 36
         anchors.horizontalCenter: parent.horizontalCenter
-        text: "点一项即可启用 / 打开"
+        text: "点一项启用，再点停止"
         color: "#5c7484"
         font.pixelSize: 9
     }
@@ -52,10 +59,13 @@ Item {
         border.width: 1
         border.color: "#2a3b4c"
 
-        MouseArea {
+        TapArea {
             id: nativeMa
             anchors.fill: parent
-            onClicked: { activity(); nativeClicked() }
+            tapAllowed: toolsRoot.actionsEnabled
+            onActivity: toolsRoot.activity()
+            onContact: toolsRoot.contact(down)
+            onTapped: toolsRoot.nativeClicked()
         }
         Text {
             anchors.left: parent.left
@@ -89,13 +99,17 @@ Item {
             border.color: (activeFor && activeFor(model.toolKey)) ? "#2e5d43" : "#22303d"
             opacity: (dimFor && dimFor(model.toolKey)) ? 0.6 : 1
 
-            MouseArea {
+            TapArea {
                 id: rowMa
                 anchors.fill: parent
-                onClicked: { activity(); toolActivated(model.toolKey) }
+                tapAllowed: toolsRoot.actionsEnabled
+                onActivity: toolsRoot.activity()
+                onContact: toolsRoot.contact(down)
+                onTapped: toolsRoot.toolActivated(model.toolKey)
             }
 
             Text {
+                objectName: "rowName"
                 anchors.left: parent.left
                 anchors.leftMargin: 16
                 anchors.verticalCenter: parent.verticalCenter
@@ -104,15 +118,34 @@ Item {
                 font.pixelSize: 22
                 font.bold: true
             }
-            Text {
+            Column {
+                objectName: "rowRight"
                 anchors.right: parent.right
                 anchors.rightMargin: 16
                 anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                text: statusFor ? statusFor(model.toolKey) : ""
-                color: colorFor ? colorFor(model.toolKey) : "#8fa3b5"
-                font.pixelSize: 20
-                font.bold: true
+                spacing: 2
+                width: Math.min(Math.max(rowState.implicitWidth, rowAddr.implicitWidth), 190)
+                Text {
+                    id: rowState
+                    objectName: "rowState"
+                    width: parent.width
+                    horizontalAlignment: Text.AlignRight
+                    text: statusFor ? statusFor(model.toolKey) : ""
+                    color: colorFor ? colorFor(model.toolKey) : "#8fa3b5"
+                    font.pixelSize: 12
+                    elide: Text.ElideRight
+                }
+                Text {
+                    id: rowAddr
+                    objectName: "rowAddr"
+                    width: parent.width
+                    horizontalAlignment: Text.AlignRight
+                    text: addrFor ? addrFor(model.toolKey) : ""
+                    color: addrColorFor ? addrColorFor(model.toolKey) : "#6b8296"
+                    font.pixelSize: 17
+                    font.bold: true
+                    elide: Text.ElideRight
+                }
             }
         }
     }
