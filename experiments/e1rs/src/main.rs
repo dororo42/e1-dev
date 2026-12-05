@@ -33,6 +33,66 @@ const ICON_192: &[u8] = include_bytes!("../web/icon-192.png");
 const ICON_512: &[u8] = include_bytes!("../web/icon-512.png");
 const MAX_CONN: usize = 64;
 const TICKET_TTL: u64 = 300;
+/// Unauthenticated mint refuses to replace a ticket valid for longer than
+/// this many seconds; the caller gets 409 ticket_active instead.
+const TICKET_ACTIVE_GUARD: u64 = 30;
+
+/// In-process token bucket for POST /api/ticket (LAN mis-tap / light DoS,
+/// not a defence against a real attacker).  Defaults: 2/s, burst 5, 30/min.
+struct RateLimit {
+    rate: f64,
+    burst: f64,
+    per_min: u32,
+    tokens: f64,
+    last: u64,
+    minute: u64,
+    count: u32,
+}
+
+impl RateLimit {
+    fn from_env() -> RateLimit {
+        let s = env::var("E1RS_TICKET_RATE").unwrap_or_else(|_| "2/5/30".into());
+        let mut it = s.split('/');
+        let rate: f64 = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(2.0);
+        let burst: f64 = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(5.0);
+        let per_min = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(30);
+        let now = ticket::now();
+        RateLimit {
+            rate,
+            burst: burst.max(1.0),
+            per_min,
+            tokens: burst.max(1.0),
+            last: now,
+            minute: now,
+            count: 0,
+        }
+    }
+
+    /// None = allowed; Some(retry_after_secs) = throttled.
+    fn allow(&mut self) -> Option<u64> {
+        if self.rate <= 0.0 && self.per_min == 0 {
+            return None;
+        }
+        let now = ticket::now();
+        let elapsed = now.saturating_sub(self.last) as f64;
+        self.tokens = (self.tokens + elapsed * self.rate).min(self.burst);
+        self.last = now;
+        if self.tokens < 1.0 {
+            let need = (1.0 - self.tokens) / self.rate.max(0.5);
+            return Some(need.ceil().max(1.0) as u64);
+        }
+        if now.saturating_sub(self.minute) >= 60 {
+            self.minute = now;
+            self.count = 0;
+        }
+        if self.count >= self.per_min && self.per_min > 0 {
+            return Some((60 - now.saturating_sub(self.minute)).max(1));
+        }
+        self.tokens -= 1.0;
+        self.count += 1;
+        None
+    }
+}
 
 struct Config {
     bind: String,
@@ -42,6 +102,8 @@ struct Config {
     midi_fifo: String,
     cmd_fifo: String,
     ticket_file: Option<PathBuf>,
+    ticket_ttl: u64,
+    ticket_rate: std::sync::Mutex<RateLimit>,
     demo: bool,
 }
 
@@ -58,6 +120,12 @@ fn main() {
             .ok()
             .filter(|s| !s.is_empty())
             .map(PathBuf::from),
+        ticket_ttl: env::var("E1RS_TICKET_TTL")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|v| v.clamp(30, 3600))
+            .unwrap_or(TICKET_TTL),
+        ticket_rate: std::sync::Mutex::new(RateLimit::from_env()),
         demo: env::var("E1RS_DEMO").map(|v| v == "1").unwrap_or(false),
     });
 
@@ -176,12 +244,34 @@ fn handle(
             );
             return;
         }
+        let retry = cfg.ticket_rate.lock().map(|mut rl| rl.allow()).unwrap_or(None);
+        if let Some(secs) = retry {
+            let body = format!(
+                "{{\"ok\":false,\"status\":\"busy\",\"error\":\"rate_limited\",\"retry_after\":{}}}\n",
+                secs
+            );
+            let retry_s = secs.to_string();
+            let _ = http::write_simple(
+                &mut stream,
+                429,
+                "Too Many Requests",
+                "application/json; charset=utf-8",
+                body.as_bytes(),
+                &[
+                    ("Cache-Control", "no-store"),
+                    ("Retry-After", retry_s.as_str()),
+                    ("X-E1-Status", "busy"),
+                ],
+            );
+            log::line(&format!("{} /api/ticket 429 rate_limited", peer));
+            return;
+        }
         match &cfg.ticket_file {
-            Some(p) => match ticket::mint(p, TICKET_TTL) {
-                Some(t) => {
+            Some(p) => match ticket::mint_checked(p, cfg.ticket_ttl, TICKET_ACTIVE_GUARD) {
+                Ok(t) => {
                     let body = format!(
-                        "{{\"ok\":true,\"ticket\":\"{}\",\"exp\":{},\"ttl\":{},\"url\":\"/t/{}/\"}}\n",
-                        t.code, t.exp, TICKET_TTL, t.code
+                        "{{\"ok\":true,\"status\":\"ok\",\"ticket\":\"{}\",\"exp\":{},\"ttl\":{},\"url\":\"/t/{}/\"}}\n",
+                        t.code, t.exp, cfg.ticket_ttl, t.code
                     );
                     let _ = http::write_simple(
                         &mut stream,
@@ -194,20 +284,59 @@ fn handle(
                             ("X-E1-Status", "ok"),
                         ],
                     );
-                    log::line(&format!("{} /api/ticket 200 minted", peer));
+                    log::line(&format!(
+                        "{} /api/ticket 200 minted {}",
+                        peer,
+                        ticket::short(&t.code)
+                    ));
                 }
-                None => {
+                Err(ticket::MintError::Active { exp }) => {
+                    let wait = exp.saturating_sub(ticket::now()).max(1);
+                    let body = format!(
+                        "{{\"ok\":false,\"status\":\"busy\",\"error\":\"ticket_active\",\"exp\":{},\"retry_after\":{}}}\n",
+                        exp, wait
+                    );
+                    let _ = http::write_simple(
+                        &mut stream,
+                        409,
+                        "Conflict",
+                        "application/json; charset=utf-8",
+                        body.as_bytes(),
+                        &[
+                            ("Cache-Control", "no-store"),
+                            ("X-E1-Status", "busy"),
+                        ],
+                    );
+                    log::line(&format!("{} /api/ticket 409 ticket_active", peer));
+                }
+                Err(ticket::MintError::Busy) => {
+                    let _ = http::write_simple(
+                        &mut stream,
+                        423,
+                        "Locked",
+                        "application/json; charset=utf-8",
+                        b"{\"ok\":false,\"status\":\"busy\",\"error\":\"ticket_busy\",\"retry_after\":2}\n",
+                        &[
+                            ("Cache-Control", "no-store"),
+                            ("Retry-After", "2"),
+                            ("X-E1-Status", "busy"),
+                        ],
+                    );
+                    log::line(&format!("{} /api/ticket 423 ticket_busy", peer));
+                }
+                Err(ticket::MintError::Io) => {
                     let _ = http::write_simple(
                         &mut stream,
                         500,
                         "Internal Server Error",
                         "application/json; charset=utf-8",
-                        b"{\"ok\":false,\"error\":\"ticket_write_failed\"}\n",
+                        b"{\"ok\":false,\"status\":\"error\",\"error\":\"ticket_write_failed\"}\n",
                         &[
                             ("Cache-Control", "no-store"),
                             ("X-E1-Status", "error"),
                         ],
                     );
+                    log::line(&format!("{} /api/ticket 500 ticket_write_failed", peer));
                 }
             },
             None => {
@@ -216,7 +345,7 @@ fn handle(
                     503,
                     "Service Unavailable",
                     "application/json; charset=utf-8",
-                    b"{\"ok\":false,\"error\":\"ticket_unconfigured\"}\n",
+                    b"{\"ok\":false,\"status\":\"denied\",\"error\":\"ticket_unconfigured\"}\n",
                     &[
                         ("Cache-Control", "no-store"),
                         ("X-E1-Status", "denied"),
@@ -255,17 +384,20 @@ fn handle(
                     &mut stream,
                     409,
                     "链接正在使用",
-                    "这条链接正在被另一台设备打开，请稍后重试。",
+                    "另一台设备正在打开这条链接，约 2 秒后重试；也可以点下面按钮生成一张新票据。",
                 );
                 log::line(&format!("{} /t/<ticket> 409 busy", peer));
             }
             ticket::Consume::Expired | ticket::Consume::Invalid => {
                 let detail = if cfg.ticket_file.is_some() {
-                    "这个二维码已使用或已过期（默认 5 分钟）。"
+                    format!(
+                        "这个二维码已使用或已过期（有效期 {} 秒）。",
+                        cfg.ticket_ttl
+                    )
                 } else {
-                    "此服务未配置一次性票据，请从启动器重新打开 ShuffleDrummer。"
+                    "此服务未配置一次性票据，请从启动器重新打开 ShuffleDrummer。".to_string()
                 };
-                write_ticket_page(&mut stream, 410, "链接已失效", detail);
+                write_ticket_page(&mut stream, 410, "链接已失效", &detail);
                 log::line(&format!("{} /t/<ticket> 410 expired", peer));
             }
         }
@@ -331,12 +463,19 @@ p{{color:#9fb3c4}}button{{margin-top:18px;padding:12px 18px;border:0;border-radi
 background:#35e07a;color:#07110b;font-size:16px;font-weight:700}}\
 code{{color:#35e07a}}#o{{color:#8fa3b5;font-size:13px;margin-top:12px;white-space:pre-wrap}}\
 </style><main><h1>{title}</h1><p>{detail}</p>\
-<p>点下面按钮生成一张新票据（5 分钟内有效，只能用一次）；也可以回到 E1 启动器再点一次 ShuffleDrummer。</p>\
+<p>点下面按钮生成一张新票据（数分钟内有效，只能用一次）；也可以回到 E1 启动器再点一次 ShuffleDrummer。</p>\
 <button id=\"b\">重新生成链接</button><div id=\"o\"></div>\
-<script>document.getElementById('b').onclick=function(){{\
+<noscript><p>浏览器禁用了脚本：请回到 E1 启动器重新点一次 ShuffleDrummer。</p></noscript>\
+<script>function msg(j){{if(!j)return'响应无法解析';if(j.error==='ticket_active'){{\
+return'已有一张有效票据（约 '+(j.retry_after||2)+' 秒后可再生成），请用最新那张二维码。'}}\
+if(j.error==='rate_limited')return'操作过于频繁，请 '+(j.retry_after||5)+' 秒后再试。';\
+if(j.error==='ticket_busy')return'另一台设备正在生成票据，请约 2 秒后重试。';\
+if(j.error==='ticket_unconfigured')return'服务未配置票据，请从启动器重新打开。';\
+return'生成失败：'+(j.error||'unknown');}}\
+document.getElementById('b').onclick=function(){{\
 var b=this,o=document.getElementById('o');b.disabled=true;o.textContent='正在生成新链接…';\
 fetch('/api/ticket',{{method:'POST',cache:'no-store'}}).then(function(r){{return r.json()}})\
-.then(function(j){{if(j&&j.ok&&j.url){{location.href=j.url}}else{{b.disabled=false;o.textContent='生成失败：'+((j&&j.error)||'unknown')}}}})\
+.then(function(j){{if(j&&j.ok&&j.url){{location.href=j.url}}else{{b.disabled=false;o.textContent=msg(j)}}}})\
 .catch(function(e){{b.disabled=false;o.textContent='无法连接服务：'+e}});}};\
 </script></main>",
         title = title,

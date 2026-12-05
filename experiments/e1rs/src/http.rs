@@ -11,6 +11,30 @@ use std::time::UNIX_EPOCH;
 
 use crate::util::{http_date, percent_decode};
 
+// Control-port contract (docs/control-contract.md, X-E1-Contract: 1).
+// Every response carries X-E1-Status; callers that set it explicitly win,
+// everything else falls back to the HTTP-code mapping below.
+pub const CONTRACT_VERSION: &str = "1";
+pub const ST_OK: &str = "ok";
+pub const ST_BUSY: &str = "busy";
+pub const ST_TIMEOUT: &str = "timeout";
+pub const ST_DENIED: &str = "denied";
+pub const ST_ERROR: &str = "error";
+
+pub fn status_for(code: u16) -> &'static str {
+    match code {
+        200..=399 => ST_OK,
+        400 | 401 | 403 | 404 | 405 | 413 | 416 | 422 => ST_DENIED,
+        409 | 423 | 429 | 503 => ST_BUSY,
+        504 => ST_TIMEOUT,
+        _ => ST_ERROR,
+    }
+}
+
+fn extra_has(extra: &[(&str, &str)], name: &str) -> bool {
+    extra.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
+}
+
 pub struct Request {
     pub method: String,
     pub path: String,
@@ -135,6 +159,12 @@ pub fn write_simple(
     for (k, v) in extra {
         head.push_str(&format!("{}: {}\r\n", k, v));
     }
+    if !extra_has(extra, "x-e1-status") {
+        head.push_str(&format!("X-E1-Status: {}\r\n", status_for(status)));
+    }
+    if !extra_has(extra, "x-e1-contract") {
+        head.push_str(&format!("X-E1-Contract: {}\r\n", CONTRACT_VERSION));
+    }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes())?;
     stream.write_all(body)?;
@@ -147,9 +177,23 @@ pub fn write_head_only(
     reason: &str,
     headers: &[(String, String)],
 ) -> io::Result<()> {
+    let mut has_status = false;
+    let mut has_contract = false;
     let mut head = format!("HTTP/1.1 {} {}\r\nConnection: close\r\n", status, reason);
     for (k, v) in headers {
+        if k.eq_ignore_ascii_case("x-e1-status") {
+            has_status = true;
+        }
+        if k.eq_ignore_ascii_case("x-e1-contract") {
+            has_contract = true;
+        }
         head.push_str(&format!("{}: {}\r\n", k, v));
+    }
+    if !has_status {
+        head.push_str(&format!("X-E1-Status: {}\r\n", status_for(status)));
+    }
+    if !has_contract {
+        head.push_str(&format!("X-E1-Contract: {}\r\n", CONTRACT_VERSION));
     }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes())?;

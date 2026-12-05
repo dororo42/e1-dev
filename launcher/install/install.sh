@@ -35,6 +35,7 @@ fi
 EXPECT_VERSION=${E1_EXPECT_VERSION:-${EXPECT_VERSION:-}}
 EXPECT_SHA=${E1_EXPECT_SOGOUE1_SHA256:-${EXPECT_SOGOUE1_SHA256:-}}
 MIN_KB=${E1_MIN_USERDATA_KB:-${MIN_USERDATA_KB:-2048}}
+NSD_KB=${E1_MIN_SDCARD_KB:-${MIN_SDCARD_KB:-10240}}
 PORT=${E1_PORT:-${PORT:-18080}}
 
 restore_backup() {
@@ -113,21 +114,43 @@ for d in /userdata/system/launcher /userdata/system/launcher/qml \
 done
 free_kb=$(df -Pk "$ROOT/userdata" | awk 'NR==2 {print $4}')
 case "$free_kb" in ''|*[!0-9]*) fail "df_unreadable" ;; esac
-# Payload + the backup copy of the files being replaced + the reserve.  A
-# bare reserve check can still run out of space halfway through the copy.
-payload_kb=$(du -sk "$STAGE" 2>/dev/null | awk '{print $1}')
-case "$payload_kb" in ''|*[!0-9]*) payload_kb=0 ;; esac
-backup_kb=0
-while IFS='|' read -r _f dest _mode; do
+free_sd=$(df -Pk "$ROOT/mnt/sdcard" 2>/dev/null | awk 'NR==2 {print $4}')
+case "$free_sd" in ''|*[!0-9]*) free_sd=0 ;; esac
+# Split the budget by destination filesystem.  The launcher lives on
+# /userdata (small, ~1 GB) while the webroot goes to /mnt/sdcard (~27 GB);
+# one combined check let a huge sdcard payload pass on the wrong fs, or a
+# small userdata payload pass while the sdcard was nearly full.  Each side
+# needs payload + the backup copy of the file it replaces + its own reserve.
+fs_of() {
+    case "$1" in /mnt/sdcard/*) printf 'sdcard' ;; *) printf 'userdata' ;; esac
+}
+payload_u=0
+payload_s=0
+backup_u=0
+backup_s=0
+while IFS='|' read -r f dest _mode; do
     case "$dest" in ''|'#'*) continue ;; esac
+    k=$(du -sk "$STAGE/$f" 2>/dev/null | awk '{print $1}')
+    case "$k" in ''|*[!0-9]*) k=0 ;; esac
+    if [ "$(fs_of "$dest")" = sdcard ]; then
+        payload_s=$((payload_s + k))
+    else
+        payload_u=$((payload_u + k))
+    fi
     [ -e "$ROOT$dest" ] || continue
     k=$(du -sk "$ROOT$dest" 2>/dev/null | awk '{print $1}')
     case "$k" in ''|*[!0-9]*) k=0 ;; esac
-    backup_kb=$((backup_kb + k))
+    if [ "$(fs_of "$dest")" = sdcard ]; then
+        backup_s=$((backup_s + k))
+    else
+        backup_u=$((backup_u + k))
+    fi
 done <"$FILES_TSV"
-need_kb=$((payload_kb + backup_kb + MIN_KB))
-[ "$free_kb" -ge "$need_kb" ] ||     fail "low_space:${free_kb}KB<${need_kb}KB(payload=${payload_kb}+backup=${backup_kb}+reserve=${MIN_KB})"
-say "free_userdata_kb=$free_kb need_kb=$need_kb payload_kb=$payload_kb backup_kb=$backup_kb"
+need_u=$((payload_u + backup_u + MIN_KB))
+need_s=$((payload_s + backup_s + NSD_KB))
+[ "$free_kb" -ge "$need_u" ] || fail "low_space_userdata:${free_kb}KB<${need_u}KB(payload=${payload_u}+backup=${backup_u}+reserve=${MIN_KB})"
+[ "$free_sd" -ge "$need_s" ] || fail "low_space_sdcard:${free_sd}KB<${need_s}KB(payload=${payload_s}+backup=${backup_s}+reserve=${NSD_KB})"
+say "free_userdata_kb=$free_kb need_userdata_kb=$need_u free_sdcard_kb=$free_sd need_sdcard_kb=$need_s payload_userdata_kb=$payload_u payload_sdcard_kb=$payload_s backup_userdata_kb=$backup_u backup_sdcard_kb=$backup_s"
 
 # ---- payload manifest -----------------------------------------------------
 [ -f "$FILES_TSV" ] || fail files_tsv_missing

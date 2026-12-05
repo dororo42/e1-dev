@@ -4,6 +4,7 @@
 #   shufflectl.sh status
 #   shufflectl.sh start [HOST]
 #   shufflectl.sh stop
+#   shufflectl.sh ticket [--reuse] [TTL]
 #
 # e1rs is the std-only Rust server in experiments/e1rs: it serves the
 # replaceable webroot over HTTP + WebSocket on one fixed LAN port.  The
@@ -153,23 +154,150 @@ emit_up() {
         "$1" "$2" "$3" "$ROOT" "$2" "$3"
 }
 
-# Mint one short-lived, single-use QR ticket.  e1rs consumes it on the first
-# /t/<ticket>/ entry (atomic lock + unlink), so the same URL cannot be opened
-# twice.  The ticket is not a long-lived credential and is never logged.
+# ---- ticket minting -------------------------------------------------------
+# One short-lived, single-use QR ticket shared (via <ticket>.lock) with e1rs's
+# own mint/consume code.  Same lock format and stale-reclaim rule as
+# experiments/e1rs/src/ticket.rs: mkdir is the atomic gate, owner file holds
+# "pid N / start N / owner EPOCH", and a lock whose owner is dead or whose
+# starttime no longer matches is reclaimed after LOCK_STALE seconds.
+TICKET_LOCK_STALE=${E1_SHUFFLE_TICKET_LOCK_STALE:-10}
+TICKET_REUSE=${E1_SHUFFLE_TICKET_REUSE:-60}
+
+ticket_starttime() {
+    ts_pid=$1
+    [ -r "/proc/$ts_pid/stat" ] || return 1
+    sed 's/^.*) //' "/proc/$ts_pid/stat" 2>/dev/null \
+        | awk '{print $20}' | grep -E '^[0-9]+$' | head -1
+}
+
+ticket_owner_write() {
+    to_pid=$$
+    to_start=$(ticket_starttime "$to_pid")
+    [ -n "$to_start" ] || to_start=0
+    printf 'pid %s\nstart %s\nowner %s\n' "$to_pid" "$to_start" "$(date +%s)" \
+        >"$1/owner" 2>/dev/null || :
+}
+
+# 0 = lock held; 1 = busy.  Caller must remove the lock when finished.
+ticket_lock_take() {
+    tk_lock="$TICKET_FILE.lock"
+    if mkdir "$tk_lock" 2>/dev/null; then
+        ticket_owner_write "$tk_lock"
+        return 0
+    fi
+    tk_try=0
+    while [ "$tk_try" -lt 2 ]; do
+        tk_pid=$(sed -n 's/^pid //p' "$tk_lock/owner" 2>/dev/null | head -1)
+        tk_start=$(sed -n 's/^start //p' "$tk_lock/owner" 2>/dev/null | head -1)
+        tk_owner=$(sed -n 's/^owner //p' "$tk_lock/owner" 2>/dev/null | head -1)
+        [ -n "$tk_pid$tk_start$tk_owner" ] && break
+        # mkdir and owner write are not atomic together; give the holder a
+        # moment before deciding the lock was left without an owner.
+        sleep 1
+        tk_try=$((tk_try + 1))
+    done
+    case "$tk_pid" in ''|*[!0-9]*) tk_pid=0 ;; esac
+    case "$tk_owner" in ''|*[!0-9]*) tk_owner=0 ;; esac
+    tk_now=$(date +%s)
+    tk_age=$((tk_now - tk_owner))
+    tk_dead=1
+    if [ "$tk_pid" -gt 0 ] && kill -0 "$tk_pid" 2>/dev/null; then
+        tk_cur=$(ticket_starttime "$tk_pid")
+        if [ -n "$tk_cur" ] && [ "$tk_cur" = "$tk_start" ]; then
+            tk_dead=0
+        fi
+    fi
+    if [ "$tk_dead" = 1 ] && [ "$tk_age" -ge "$TICKET_LOCK_STALE" ]; then
+        rm -rf "$tk_lock" 2>/dev/null || :
+        if mkdir "$tk_lock" 2>/dev/null; then
+            ticket_owner_write "$tk_lock"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+ticket_lock_drop() {
+    rm -rf "$TICKET_FILE.lock" 2>/dev/null || :
+}
+
+# read_ticket PATH -> 0 and rt_code/rt_exp on success (shape-checked).
+read_ticket() {
+    rt_code=
+    rt_exp=
+    [ -f "$1" ] || return 1
+    set -- $(sed -n '1p' "$1" 2>/dev/null)
+    [ $# -ge 2 ] || return 1
+    rt_code=$1
+    rt_exp=$2
+    [ ${#rt_code} -eq 48 ] || return 1
+    case "$rt_code" in *[!0-9a-fA-F]*) return 1 ;; esac
+    case "$rt_exp" in ''|*[!0-9]*) return 1 ;; esac
+    return 0
+}
+
+# do_ticket [--reuse] [TTL]
+#   default: force a new ticket (control-port mint)
+#   --reuse: hand back the current ticket while it has more than
+#            $TICKET_REUSE seconds left, so re-rendering the launcher QR does
+#            not invalidate the code already on screen.
+# A still-valid ticket replaced by a forced mint is kept as <ticket>.prev and
+# e1rs accepts it once, so a QR scanned mid-refresh keeps working.
 do_ticket() {
-    ttl=${1:-$TICKET_TTL}
-    case "$ttl" in ''|*[!0-9]*) ttl=300 ;; esac
-    [ "$ttl" -ge 30 ] 2>/dev/null || ttl=30
-    [ "$ttl" -le 3600 ] 2>/dev/null || ttl=3600
-    code=$(dd if=/dev/urandom bs=32 count=1 2>/dev/null | sha256sum | cut -c1-48)
-    case "$code" in ''|*[!0-9a-fA-F]*) die ticket_failed ;; esac
-    exp=$(( $(date +%s) + ttl ))
+    dt_reuse=0
+    if [ "${1:-}" = "--reuse" ]; then
+        dt_reuse=1
+        shift
+    fi
+    dt_ttl=${1:-$TICKET_TTL}
+    case "$dt_ttl" in ''|*[!0-9]*) dt_ttl=300 ;; esac
+    [ "$dt_ttl" -ge 30 ] 2>/dev/null || dt_ttl=30
+    [ "$dt_ttl" -le 3600 ] 2>/dev/null || dt_ttl=3600
     mkdir -p "$STATE" 2>/dev/null || :
-    tmp="$TICKET_FILE.tmp.$$"
-    printf '%s %s\n' "$code" "$exp" >"$tmp" || die ticket_failed
-    chmod 600 "$tmp" 2>/dev/null || :
-    mv -f "$tmp" "$TICKET_FILE" || die ticket_failed
-    printf 'ticket=%s\nexp=%s\nttl=%s\n' "$code" "$exp" "$ttl"
+    ticket_lock_take || die ticket_busy
+    trap 'ticket_lock_drop' 0 1 2 3 15
+
+    dt_now=$(date +%s)
+    # Expired sidecar is noise; a malformed one cannot be consumed anyway.
+    if read_ticket "$TICKET_FILE.prev"; then
+        [ "$rt_exp" -le "$dt_now" ] && rm -f "$TICKET_FILE.prev" 2>/dev/null
+    else
+        rm -f "$TICKET_FILE.prev" 2>/dev/null || :
+    fi
+
+    if read_ticket "$TICKET_FILE"; then
+        dt_rem=$((rt_exp - dt_now))
+        if [ "$dt_reuse" = 1 ] && [ "$dt_rem" -gt "$TICKET_REUSE" ]; then
+            printf 'ticket=%s\nexp=%s\nttl=%s\nreused=1\n' \
+                "$rt_code" "$rt_exp" "$dt_rem"
+            ticket_lock_drop
+            trap - 0 1 2 3 15
+            return 0
+        fi
+        if [ "$dt_rem" -le 0 ]; then
+            rm -f "$TICKET_FILE" 2>/dev/null
+        elif [ "$dt_rem" -gt "$TICKET_REUSE" ]; then
+            dt_tmp="$TICKET_FILE.prev.tmp.$$"
+            if printf '%s %s\n' "$rt_code" "$rt_exp" >"$dt_tmp" 2>/dev/null \
+               && chmod 600 "$dt_tmp" 2>/dev/null; then
+                mv -f "$dt_tmp" "$TICKET_FILE.prev" 2>/dev/null \
+                    || rm -f "$dt_tmp" 2>/dev/null
+            else
+                rm -f "$dt_tmp" 2>/dev/null
+            fi
+        fi
+    fi
+
+    dt_code=$(dd if=/dev/urandom bs=32 count=1 2>/dev/null | sha256sum | cut -c1-48)
+    case "$dt_code" in ''|*[!0-9a-fA-F]*) die ticket_failed ;; esac
+    dt_exp=$((dt_now + dt_ttl))
+    dt_tmp="$TICKET_FILE.tmp.$$"
+    printf '%s %s\n' "$dt_code" "$dt_exp" >"$dt_tmp" || die ticket_failed
+    chmod 600 "$dt_tmp" 2>/dev/null || :
+    mv -f "$dt_tmp" "$TICKET_FILE" || die ticket_failed
+    ticket_lock_drop
+    trap - 0 1 2 3 15
+    printf 'ticket=%s\nexp=%s\nttl=%s\n' "$dt_code" "$dt_exp" "$dt_ttl"
 }
 
 do_start() {
@@ -287,7 +415,7 @@ case "$cmd" in
         do_start "${1:-}"
         ;;
     ticket)
-        do_ticket "${1:-}"
+        do_ticket "${1:-}" "${2:-}"
         ;;
     stop)
         do_stop

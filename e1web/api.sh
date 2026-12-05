@@ -54,15 +54,14 @@ reply() {
     if [ -z "$st" ]; then
         case "$code" in
             2*|3*) st=ok ;;
-            400|401|403|404|405|413) st=denied ;;
-            409) st=busy ;;
-            503) st=busy ;;
+            400|401|403|404|405|413|416|422) st=denied ;;
+            409|423|429|503) st=busy ;;
             504) st=timeout ;;
             *) st=error ;;
         esac
     fi
     size=$(printf '%s' "$body" | wc -c)
-    printf 'HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %s\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-E1-Status: %s\r\nConnection: close\r\n\r\n%s' \
+    printf 'HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %s\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-E1-Status: %s\r\nX-E1-Contract: 1\r\nConnection: close\r\n\r\n%s' \
         "$code" "$type" "$size" "$st" "$body"
 }
 
@@ -299,7 +298,16 @@ has_cookie() {
 
 is_authed() {
     has_query_token "$1" && return 0
-    has_cookie
+    has_cookie && return 0
+    # Header form for tools that must not put the token in a process list
+    # (selfcheck: wget --header 'X-E1-Token: ...').
+    if [ -n "$token_hdr" ]; then
+        [ "$token_hdr" = "$TOKEN" ] && return 0
+        if drum_token_ok && [ "$token_hdr" = "$DTOKEN" ]; then
+            return 0
+        fi
+    fi
+    return 1
 }
 
 # ---- engine launcher -----------------------------------------------------
@@ -503,6 +511,7 @@ launch_unlock() {
 }
 
 cookie_hdr=
+token_hdr=
 
 IFS= read -r -t 3 -n 1024 line || exit 0
 line=${line%"$cr"}
@@ -527,6 +536,9 @@ while [ "$count" -lt 24 ]; do
         cookie:*)
             cookie_hdr=$(printf '%s' "$header" | cut -d: -f2-)
             ;;
+        x-e1-token:*)
+            token_hdr=$(printf '%s' "$header" | cut -d: -f2- | tr -d ' \r')
+            ;;
     esac
     count=$((count + 1))
 done
@@ -548,7 +560,7 @@ if [ -n "$TOKEN" ] && { [ "$path" = "/$TOKEN" ] || [ "${path#/$TOKEN/}" != "$pat
             exit 0
             ;;
     esac
-    printf 'HTTP/1.1 302 Found\r\nSet-Cookie: e1tok=%s; Path=/; Max-Age=2592000; SameSite=Lax\r\nLocation: %s\r\nConnection: close\r\n\r\n' "$TOKEN" "$subpath"
+    printf 'HTTP/1.1 302 Found\r\nSet-Cookie: e1tok=%s; Path=/; Max-Age=2592000; SameSite=Lax\r\nX-E1-Status: ok\r\nX-E1-Contract: 1\r\nLocation: %s\r\nConnection: close\r\n\r\n' "$TOKEN" "$subpath"
     exit 0
 fi
 
@@ -557,7 +569,7 @@ fi
 if [ -n "$TOKEN" ] && ! has_cookie && has_query_token "$query"; then
     case "$path" in
         /|/launch|/tone|/map)
-            printf 'HTTP/1.1 302 Found\r\nSet-Cookie: e1tok=%s; Path=/; Max-Age=2592000; SameSite=Lax\r\nLocation: %s\r\nConnection: close\r\n\r\n' "$TOKEN" "$path"
+            printf 'HTTP/1.1 302 Found\r\nSet-Cookie: e1tok=%s; Path=/; Max-Age=2592000; SameSite=Lax\r\nX-E1-Status: ok\r\nX-E1-Contract: 1\r\nLocation: %s\r\nConnection: close\r\n\r\n' "$TOKEN" "$path"
             exit 0
             ;;
     esac
@@ -574,13 +586,13 @@ if drum_token_ok && { [ "$path" = "/$DTOKEN" ] || [ "${path#/$DTOKEN/}" != "$pat
             exit 0
             ;;
     esac
-    printf 'HTTP/1.1 302 Found\r\nSet-Cookie: e1dtok=%s; Path=/; Max-Age=86400; SameSite=Lax\r\nLocation: %s\r\nConnection: close\r\n\r\n' "$DTOKEN" "$subpath"
+    printf 'HTTP/1.1 302 Found\r\nSet-Cookie: e1dtok=%s; Path=/; Max-Age=86400; SameSite=Lax\r\nX-E1-Status: ok\r\nX-E1-Contract: 1\r\nLocation: %s\r\nConnection: close\r\n\r\n' "$DTOKEN" "$subpath"
     exit 0
 fi
 
 # ?token=<drum> on the drum page: promote to e1dtok and drop the query.
 if drum_token_ok && ! has_cookie && [ "$path" = "/drum" ] && has_query_token "$query"; then
-    printf 'HTTP/1.1 302 Found\r\nSet-Cookie: e1dtok=%s; Path=/; Max-Age=86400; SameSite=Lax\r\nLocation: /drum\r\nConnection: close\r\n\r\n' "$DTOKEN"
+    printf 'HTTP/1.1 302 Found\r\nSet-Cookie: e1dtok=%s; Path=/; Max-Age=86400; SameSite=Lax\r\nX-E1-Status: ok\r\nX-E1-Contract: 1\r\nLocation: /drum\r\nConnection: close\r\n\r\n' "$DTOKEN"
     exit 0
 fi
 
@@ -598,7 +610,7 @@ case "$path" in
         ;;
     /api/control)
         [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
-        has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+        has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
         ;;
     /tone)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
@@ -610,9 +622,9 @@ case "$path" in
         ;;
     /api/tone|/api/map)
         if [ "$method" = GET ]; then
-            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
         elif [ "$method" = POST ]; then
-            has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+            has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
         else
             reply '405' 'text/plain' 'method not allowed'
             exit 0
@@ -620,29 +632,29 @@ case "$path" in
         ;;
     /api/state)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
-        is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+        is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
         ;;
     /api/bt|/api/bt/devices)
         if [ "$method" = GET ]; then
-            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
         elif [ "$method" = POST ]; then
-            has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+            has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
         else
             reply '405' 'text/plain' 'method not allowed'; exit 0
         fi
         ;;
     /api/presets)
         if [ "$method" = GET ]; then
-            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
         elif [ "$method" = POST ]; then
-            has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+            has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
         else
             reply '405' 'text/plain' 'method not allowed'; exit 0
         fi
         ;;
     /api/cmd)
         [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
-        has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+        has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
         ;;
     /drum)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
@@ -654,11 +666,11 @@ case "$path" in
         ;;
     /api/drum/state|/api/drum/files)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
-        is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+        is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
         ;;
     /api/drum)
         [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
-        has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+        has_csrf "$query" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
         ;;
     /launch)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
@@ -670,37 +682,37 @@ case "$path" in
         ;;
     /api/launch)
         [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
-        has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+        has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
         ;;
     /api/launch/qr)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
-        is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+        is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
         ;;
     /api/ftp)
         if [ "$method" = GET ]; then
-            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
         elif [ "$method" = POST ]; then
-            has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+            has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
         else
             reply '405' 'text/plain' 'method not allowed'; exit 0
         fi
         ;;
     /api/shuffle)
         if [ "$method" = GET ]; then
-            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
         elif [ "$method" = POST ]; then
-            has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+            has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
         else
             reply '405' 'text/plain' 'method not allowed'; exit 0
         fi
         ;;
     /api/shuffle/qr)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
-        is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"error":"bad_token"}'; exit 0; }
+        is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
         ;;
     /api/shuffle/ticket)
         [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
-        has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"error":"bad_csrf"}'; exit 0; }
+        has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
         ;;
     /map)
         [ "$method" = GET ] || { reply '405' 'text/plain' 'method not allowed'; exit 0; }
@@ -1504,10 +1516,10 @@ EOF
         # Mint a one-time ticket for this QR.  The old persistent-token URL is
         # deliberately gone: a copied QR must not stay valid forever.
         tst=0
-        tout=$(E1_SHUFFLE_TOKEN_FILE="$BASE/token" sh "$BASE/shufflectl.sh" ticket 2>&1) || tst=$?
+        tout=$(E1_SHUFFLE_TOKEN_FILE="$BASE/token" sh "$BASE/shufflectl.sh" ticket --reuse 2>&1) || tst=$?
         ticket=$(printf '%s\n' "$tout" | sed -n 's/^ticket=//p' | head -1 | tr -d '\r')
         case "$ticket" in
-            ''|*[!0-9a-fA-F]*) reply '500' 'application/json; charset=utf-8' '{"error":"ticket_failed"}'; exit 0 ;;
+            ''|*[!0-9a-fA-F]*) reply '500' 'application/json; charset=utf-8' '{"ok":false,"status":"error","error":"ticket_failed"}'; exit 0 ;;
         esac
         squrl="http://$sqhost:$sport/t/$ticket/"
         sqtmp="/tmp/e1qr.$$.pbm"
@@ -1533,12 +1545,12 @@ EOF
             | sed -n 's/^port=//p' | head -1 | tr -d '\r')
         case "$tport" in ''|*[!0-9]*) tport=18090 ;; esac
         ttst=0
-        ttout=$(E1_SHUFFLE_TOKEN_FILE="$BASE/token" sh "$BASE/shufflectl.sh" ticket 2>&1) || ttst=$?
+        ttout=$(E1_SHUFFLE_TOKEN_FILE="$BASE/token" sh "$BASE/shufflectl.sh" ticket --reuse 2>&1) || ttst=$?
         tticket=$(printf '%s\n' "$ttout" | sed -n 's/^ticket=//p' | head -1 | tr -d '\r')
         texp=$(printf '%s\n' "$ttout" | sed -n 's/^exp=//p' | head -1 | tr -d '\r')
         tttl=$(printf '%s\n' "$ttout" | sed -n 's/^ttl=//p' | head -1 | tr -d '\r')
         case "$tticket" in
-            ''|*[!0-9a-fA-F]*) reply '500' 'application/json; charset=utf-8' '{"ok":false,"error":"ticket_failed"}'; exit 0 ;;
+            ''|*[!0-9a-fA-F]*) reply '500' 'application/json; charset=utf-8' '{"ok":false,"status":"error","error":"ticket_failed"}'; exit 0 ;;
         esac
         case "$texp" in ''|*[!0-9]*) texp=0 ;; esac
         case "$tttl" in ''|*[!0-9]*) tttl=300 ;; esac
@@ -1830,7 +1842,7 @@ EOF
             cmd_wait=$((cmd_wait + 1))
         done
         if wait "$cmd_writer" 2>/dev/null; then
-            reply '200' 'application/json; charset=utf-8' '{"ok":true}' ok
+            reply '200' 'application/json; charset=utf-8' '{"ok":true,"status":"ok"}' ok
         else
             reply '503' 'application/json; charset=utf-8' \
                 '{"ok":false,"status":"busy","error":"engine_not_running"}' busy

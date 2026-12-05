@@ -232,6 +232,25 @@ Window {
         }
     }
 
+    // Control contract v1 (docs/control-contract.md): read X-E1-Status, fall
+    // back to the HTTP code for services that predate the header.  Keeping
+    // the mapping in one place stops each caller inventing its own wording.
+    function rpcStatus(x) {
+        var st = "";
+        try { st = x.getResponseHeader("X-E1-Status") || ""; } catch (e) {}
+        if (!st) {
+            if (x.status >= 200 && x.status < 400) st = "ok";
+            else if (x.status === 504) st = "timeout";
+            else if (x.status === 409 || x.status === 423 || x.status === 429 || x.status === 503) st = "busy";
+            else if (x.status >= 400 && x.status < 500) st = "denied";
+            else st = "error";
+        }
+        var cn = { ok: "正常", busy: "忙（稍后重试）", timeout: "超时（未响应）",
+                   denied: "被拒绝", error: "服务错误" };
+        var kd = (st === "ok") ? "ok" : (st === "busy" ? "busy" : "err");
+        return { code: st, text: cn[st] || cn.error, kind: kd };
+    }
+
     function post(action, m, tries) {
         if (busy || netWaiting) return;
         busy = true;
@@ -241,7 +260,17 @@ Window {
             setStatus(m === "drum" ? "状态：鼓机启动中…（3–5 秒）"
                                    : "状态：PicoLoop 启动中…（3–5 秒）", "busy");
         var x = new XMLHttpRequest();
+        var timedOut = false;
+        // Server-side deadline is 70 s (E1_CMD_DEADLINE); 75 s leaves room for
+        // the response to arrive instead of aborting at the same instant.
+        x.timeout = 75000;
+        x.ontimeout = function () {
+            timedOut = true;
+            busy = false;
+            setStatus("控制口 75 秒未响应（超时），请稍后重试", "err");
+        };
         x.onreadystatechange = function () {
+            if (timedOut) return;
             if (x.readyState !== XMLHttpRequest.DONE) return;
             busy = false;
             if (x.status === 503) {
@@ -266,8 +295,9 @@ Window {
                 setStatus("WiFi 未启动（" + win.whyText(dt) + "）：请先进入「E1 原生系统」联网后再回启动器", "err");
                 return;
             }
-            if (x.status !== 200) {
-                setStatus("失败 HTTP " + x.status, "err");
+            var rs = rpcStatus(x);
+            if (x.status !== 200 || rs.code !== "ok") {
+                setStatus("控制口 " + rs.text + "（HTTP " + x.status + "/" + rs.code + "）", rs.kind);
                 return;
             }
             var j;
