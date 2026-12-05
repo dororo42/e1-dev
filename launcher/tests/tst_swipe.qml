@@ -81,17 +81,12 @@ Item {
         }
         function test_overlay_press_crosses_deadline_data() {
             return [
-                { tag: "qr-back", view: "qr", x: 35, y: 14 },
-                { tag: "qr-refresh", view: "qr", x: 280, y: 14 },
-                { tag: "qr-background", view: "qr", x: 160, y: 150 },
-                { tag: "radio-bt", view: "main", x: 287, y: 12 },
-                { tag: "radio-wifi", view: "main", x: 309, y: 12 }
+                { tag: "radio-bt", x: 287, y: 12 },
+                { tag: "radio-wifi", x: 309, y: 12 }
             ]
         }
         function test_overlay_press_crosses_deadline(data) {
             createApp()
-            app.view = data.view
-            app.qrMode = data.view === "qr" ? "shuffle" : ""
             app.idleLimit = 1
             app.idleOn = true
             mousePress(app.contentItem, data.x, data.y)
@@ -113,48 +108,43 @@ Item {
             compare(app.idleLeft, 1)
             app.idleOn = false
         }
-        function test_back_preserves_source_and_engine() {
+        function test_page_switch_preserves_engine() {
             createApp()
             app.mode = "synth"
+            compare(app.toolStatus("picoloop"), "运行中")
             app.page = 1
-            app.view = "qr"
-            app.qrMode = "shuffle"
-            app.backToMenu()
             compare(app.mode, "synth")
             compare(app.toolStatus("picoloop"), "运行中")
-            compare(app.page, 1)
-            compare(findChild(app.contentItem, "pageFlickable").contentX, 0)
+            app.page = 0
+            compare(app.mode, "synth")
+            compare(app.page, 0)
         }
-        function test_late_refresh_never_reopens_qr() {
+        function test_late_refresh_never_overwrites_newer_state() {
             createApp()
             app.mode = "drum"
-            app.qrMode = "drum"
-            app.view = "qr"
             var epoch = app.navigationEpoch
-            app.backToMenu()
+            app.navigationEpoch++
             compare(app.acceptLaunch({mode:"drum", url:"", exp:0}, "refresh", epoch), false)
-            compare(app.view, "main")
+            compare(app.mode, "drum")
+            // A refresh for a different engine than the current one is stale.
+            compare(app.acceptLaunch({mode:"drum", url:"", exp:0}, "refresh",
+                                     app.navigationEpoch, "synth"), false)
             compare(app.mode, "drum")
         }
-        function test_refresh_accepts_real_engine_but_rejects_new_view() {
+        function test_refresh_accepts_real_engine_but_rejects_stale_mode() {
             createApp()
             app.mode = "drum"
-            app.qrMode = "drum"
-            app.view = "qr"
             var epoch = app.navigationEpoch
             verify(app.acceptLaunch({mode:"synth", url:"", exp:0}, "refresh", epoch, "drum"))
-            compare(app.qrMode, "synth")
             compare(app.mode, "synth")
             compare(app.acceptLaunch({mode:"drum", url:"", exp:0}, "refresh", epoch, "drum"), false)
-            compare(app.qrMode, "synth")
+            compare(app.mode, "synth")
         }
         function test_start_stop_and_refresh_state() {
             createApp()
             verify(app.acceptLaunch({mode:"synth", url:"", exp:0}, "start", app.navigationEpoch))
-            compare(app.qrMode, "synth")
             compare(app.mode, "synth")
             verify(app.acceptLaunch({mode:"synth", url:"", exp:0}, "refresh", app.navigationEpoch))
-            app.backToMenu()
             compare(app.acceptLaunch({mode:"idle"}, "stop", app.navigationEpoch), false)
             compare(app.toolStatus("picoloop"), "未启动")
         }
@@ -368,10 +358,8 @@ Item {
             for (var n = 0; n < 5; ++n) {
                 swipe(app.contentItem, 45, 260, 275)
                 compare(app.page, 1, "right swipe opens tools")
-                compare(app.view, "main")
                 swipe(app.contentItem, 275, 80, 45)
                 compare(app.page, 0, "left swipe over native row returns home")
-                compare(app.view, "main")
             }
         }
     }

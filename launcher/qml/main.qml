@@ -7,11 +7,10 @@ import "components"
 // E1 320x320 launcher.
 //   page 1 - 启动器: [Drummer] / [ShuffleDrummer] (two full rows) / hint + status
 //   page 2 - 工具:   [E1 原生系统] + FTP + PicoLoop (same row layout)
-//   qr     - full-width QR for the current LAN URL (drum / synth / shuffle)
 // Swipe right on 启动器 to enter 工具; swipe left on 工具 to return.  The page
 // order in the Flickable is therefore 工具 (x=0) then home (x=320), and the
-// initial contentX is 320.  The QR view is opened by a successful launch and
-// leaves with 返回.
+// initial contentX is 320.  Launches stay on the pages: drum/shuffle links are
+// token-free LAN addresses shown on the row itself, so no QR view is generated.
 Window {
     id: win
     width: 320
@@ -21,9 +20,7 @@ Window {
     flags: Qt.FramelessWindowHint
 
     property int page: 0              // 0 = 启动器, 1 = 工具（FTP / PicoLoop）
-    property string view: "main"      // main | qr
     property string mode: ""          // engine state: drum | synth | idle
-    property string qrMode: ""        // QR navigation does not change engine state
     property int navigationEpoch: 0
     property bool touchHeld: false
     property bool exitRequested: false
@@ -32,9 +29,6 @@ Window {
     property string statusKind: "idle" // idle | busy | ok | err
     property string urlHost: ""
     property string urlPath: ""
-    property double tokenExp: 0
-    property string qrBits: ""
-    property int qrSize: 0
     property bool busy: false
 
     // ---- idle auto-return to native ----
@@ -73,7 +67,7 @@ Window {
 
     // ---- ShuffleDrummer state (home page) ----
     // e1rs, a LAN web server on a fixed port.  Same retry-on-no-IP rule as
-    // FTP; the button toggles start/stop and opens the QR on a fresh start.
+    // FTP; the button toggles start/stop and the row shows the LAN address.
     property bool shuffleRunning: false
     property bool shuffleBusy: false
     property bool shuffleGetting: false
@@ -354,40 +348,27 @@ Window {
 
     function requestNative(reason) {
         if (win.exitRequested) return;
-        if (reason === "button" && (win.view !== "main" || win.page !== 1 || !win.pageSettled)) return;
+        if (reason === "button" && (win.page !== 1 || !win.pageSettled)) return;
         if (reason === "idle" && (win.touchHeld || !win.pageSettled)) return;
         win.exitRequested = true;
         console.log("[exit] native reason=" + reason + " page=" + win.page);
         Qt.exit(42);
     }
 
-    function backToMenu() {
-        win.navigationEpoch++;
-        win.view = "main";
-        win.qrMode = "";
-        win.tokenExp = 0;
-        win.touchHeld = false;
-        fl.contentX = win.page === 0 ? 320 : 0;
-        resetIdle();
-    }
-
     function acceptLaunch(j, action, requestEpoch, requestMode) {
-        win.mode = (j.mode === "drum" || j.mode === "synth") ? j.mode : "";
+        var newMode = (j.mode === "drum" || j.mode === "synth") ? j.mode : "";
         if (action === "stop") {
-            win.tokenExp = 0;
+            win.mode = newMode;
             setStatus("状态：已停止", "idle");
             return false;
         }
-        // A late refresh must not undo Back or change a newer QR view.
+        // A late refresh must not overwrite a newer engine state.  Compare
+        // against the CURRENT mode before adopting the reply's mode.
         if (requestEpoch !== win.navigationEpoch ||
-            (action === "refresh" && (win.view !== "qr" || win.qrMode !== (requestMode || j.mode)))) return false;
-        win.qrMode = j.mode;
+            (action === "refresh" && win.mode !== (requestMode || j.mode))) return false;
+        win.mode = newMode;
         splitUrl(j.url || "");
-        win.tokenExp = j.exp || 0;
         setStatus(j.mode === "drum" ? "状态：鼓机运行中" : "状态：PicoLoop 运行中", "ok");
-        win.view = "qr";
-        win.qrBits = "";
-        win.qrSize = 0;
         return true;
     }
 
@@ -460,10 +441,13 @@ Window {
         if (action === "stop")
             setStatus(m === "drum" ? "状态：鼓机停止中…" : "状态：PicoLoop 停止中…", "busy");
         else if (action === "refresh")
-            setStatus("状态：正在重新生成链接…", "busy");
+            setStatus("状态：正在刷新运行状态…", "busy");
         else
             setStatus(m === "drum" ? "状态：鼓机启动中…（3–5 秒）"
                                    : "状态：PicoLoop 启动中…（3–5 秒）", "busy");
+        // Every user-initiated control request advances the epoch so a late
+        // reply from an older request can never overwrite the newer state.
+        win.navigationEpoch++;
         var requestEpoch = win.navigationEpoch;
         var x = new XMLHttpRequest();
         var timedOut = false;
@@ -515,55 +499,13 @@ Window {
             if (!j.ok) { launchError(action, m, errText(j.error)); return; }
             win.netWaiting = false;
             win.netTries = 0;
-            if (acceptLaunch(j, action, requestEpoch, m)) loadQr(j.mode, false);
+            acceptLaunch(j, action, requestEpoch, m);
         };
         var u = "http://127.0.0.1:18080/api/launch";
         x.open("POST", u, true);
         x.setRequestHeader("X-E1-Request", "1");
         x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
         x.send("action=" + action + (m ? ("&mode=" + m) : ""));
-    }
-
-    function loadQr(m, retried) {
-        var requestEpoch = win.navigationEpoch;
-        var x = new XMLHttpRequest();
-        x.onreadystatechange = function () {
-            if (x.readyState !== XMLHttpRequest.DONE) return;
-            if (requestEpoch !== win.navigationEpoch || win.view !== "qr" || win.qrMode !== m) return;
-            if (x.status === 409 && m === "shuffle") {
-                // Preserve the authenticated ShuffleDrummer retry path.
-                // Drum/synth links no longer use expiring tokens.
-                if (!retried) {
-                    setStatus("链接已过期，正在重新生成…", "busy");
-                    post("refresh", m);
-                } else {
-                    setStatus("链接已过期，请点「刷新」", "err");
-                }
-                return;
-            }
-            if (x.status === 503) {
-                var je = null;
-                try { je = JSON.parse(x.responseText); } catch (et) {}
-                setStatus("网络未就绪（" + win.whyText((je && je.detail) || "") + "）", "err");
-                return;
-            }
-            if (x.status !== 200) {
-                setStatus("二维码生成失败（HTTP " + x.status + "）", "err");
-                return;
-            }
-            var a = x.responseText.split(/\s+/);
-            if (a.length < 3 || a[0] !== "P1") { setStatus("二维码格式错误", "err"); return; }
-            var n = parseInt(a[1], 10);
-            if (!(n > 0 && n < 200)) { setStatus("二维码尺寸异常", "err"); return; }
-            win.qrSize = n;
-            win.qrBits = a.slice(3).join("");
-        };
-        var u = (m === "shuffle")
-            ? ("http://127.0.0.1:18080/api/shuffle/qr?token=" + T.TOK + "&t=" + Date.now())
-            : ("http://127.0.0.1:18080/api/launch/qr?mode=" + m +
-               "&t=" + Date.now());
-        x.open("GET", u, true);
-        x.send();
     }
 
     function ftpApply(j) {
@@ -835,6 +777,7 @@ Window {
 
     function shuffleToggle() {
         if (shuffleBusy || shuffleWaiting) return;
+        win.navigationEpoch++;
         var requestEpoch = win.navigationEpoch;
         shuffleBusy = true;
         shuffleErr = "";
@@ -880,16 +823,9 @@ Window {
             }
             if (act === "start" && j.running) {
                 if (requestEpoch !== win.navigationEpoch) return;
-                win.qrMode = "shuffle";
                 splitUrl(j.url || "");
-                win.tokenExp = 0;
-                win.view = "qr";
-                win.qrBits = "";
-                win.qrSize = 0;
                 setStatus("状态：ShuffleDrummer 运行中", "ok");
-                loadQr("shuffle", false);
             } else if (act === "stop") {
-                if (win.qrMode === "shuffle") win.backToMenu();
                 setStatus("状态：ShuffleDrummer 已停止", "idle");
             } else {
                 setStatus("状态：ShuffleDrummer 运行中", "ok");
@@ -900,48 +836,15 @@ Window {
         x.send("action=" + act);
     }
 
-    // QR refresh: re-query engine address/state; the ShuffleDrummer link
-    // is a stable address, so it only needs re-rendering.
-    function refreshQr() {
-        if (win.qrMode === "shuffle") {
-            win.qrBits = "";
-            win.qrSize = 0;
-            loadQr("shuffle", false);
-        } else {
-            win.post("refresh", win.qrMode);
-        }
-    }
-
-    function qrTitle() {
-        if (win.qrMode === "drum") return "扫码打开 鼓机";
-        if (win.qrMode === "synth") return "扫码打开 PicoLoop";
-        if (win.qrMode === "shuffle") return "扫码打开 ShuffleDrummer";
-        return "扫码打开";
-    }
-
     onPageChanged: {
-        if (view !== "main") return;
         if (page === 1 && !ftpBusy && !ftpWaiting) ftpGet();
         if (page === 1 && !readerBusy && !readerWaiting) readerGet();
         if (page === 0 && !shuffleBusy && !shuffleWaiting) shuffleGet();
     }
 
-    // Keep renewal support for responses with an explicit expiry.
-    // Public drum/synth links return exp: 0, so this timer stays stopped.
-    Timer {
-        interval: 30000
-        repeat: true
-        running: win.view === "qr" && win.tokenExp > 0
-        onTriggered: {
-            var now = Math.floor(Date.now() / 1000);
-            if (!win.busy && now >= win.tokenExp - 90)
-                win.post("refresh", win.qrMode);
-        }
-    }
-
-    // Poll FTP and ShuffleDrummer status in every view: besides the page
-    // state, the replies carry "activity" for the idle timer, so the QR view
-    // must keep polling too (a phone playing on the drum page stays alive).
+    // Poll FTP / Reader / ShuffleDrummer status: besides the page state, the
+    // replies carry "activity" for the idle timer, so a phone playing on the
+    // drum page keeps the launcher alive.
     Timer {
         interval: 8000
         repeat: true
@@ -1049,8 +952,6 @@ Window {
         contentWidth: 640; contentHeight: 320
         flickableDirection: Flickable.HorizontalFlick
         boundsBehavior: Flickable.StopAtBounds
-        interactive: win.view === "main"
-        visible: win.view === "main"
         property real startCX: 0
         Component.onCompleted: contentX = 320   // start on the home page
 
@@ -1083,7 +984,7 @@ Window {
 
         HomePage {
             x: 320; y: 0
-            actionsEnabled: win.view === "main" && win.page === 0 && win.pageSettled && Math.abs(fl.contentX - 320) < 1
+            actionsEnabled: win.page === 0 && win.pageSettled && Math.abs(fl.contentX - 320) < 1
             onContact: win.noteContact(down)
             idleOn: win.idleOn
             idleText: win.idleText()
@@ -1102,7 +1003,7 @@ Window {
 
         ToolsPage {
             x: 0; y: 0
-            actionsEnabled: win.view === "main" && win.page === 1 && win.pageSettled && Math.abs(fl.contentX) < 1
+            actionsEnabled: win.page === 1 && win.pageSettled && Math.abs(fl.contentX) < 1
             onContact: win.noteContact(down)
             toolsModel: toolModel
             titleText: win.toolsTitle
@@ -1129,7 +1030,6 @@ Window {
     // ---------- page dots ----------
     Item {
         z: 5
-        visible: win.view === "main"
         width: 320; height: 320
         Rectangle {
             x: 151; y: 313; width: 6; height: 6; radius: 3
@@ -1143,11 +1043,10 @@ Window {
 
     // ---------- WiFi / Bluetooth flags (fixed overlay, both pages) ----------
     // Kept outside the Flickable so it never slides with the pages and sits
-    // above the page content but below the QR overlay.  The header band of
-    // both pages is empty in the top-right corner at 320x320.
+    // above the page content.  The header band of both pages is empty in the
+    // top-right corner at 320x320.
     RadioIcons {
         z: 4
-        visible: win.view === "main"
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.rightMargin: 2
@@ -1155,19 +1054,6 @@ Window {
         wifiState: win.wifiState
         btState: win.btState
         onTapped: win.radioTap(kind)
-        onActivity: win.resetIdle()
-        onContact: win.noteContact(down)
-    }
-
-    // ---------- QR view (loaded as its own component) ----------
-    QrOverlay {
-        z: 10
-        visible: win.view === "qr"
-        titleText: win.qrTitle()
-        bits: win.qrBits
-        gridSize: win.qrSize
-        onBackClicked: win.backToMenu()
-        onRefreshClicked: win.refreshQr()
         onActivity: win.resetIdle()
         onContact: win.noteContact(down)
     }

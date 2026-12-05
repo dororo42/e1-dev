@@ -712,7 +712,12 @@ launch_url() {
 
 launch_save_kit() {
     [ -f /tmp/e1-drum-state.json ] || return 0
-    k=$(sed -n 's/.*"kit":"\([a-z0-9_]*\)".*/\1/p' /tmp/e1-drum-state.json 2>/dev/null | head -1 || :)
+    # Take the FIRST "kit" field: that is the running kit.  The old greedy
+    # `sed 's/.*"kit":"\([a-z0-9_]*\)".*/\1/'` matched the LAST one, which lives
+    # in the presets array (every kit is listed there), so stop/start silently
+    # restored the alphabetically last kit instead of the user's choice.
+    k=$(grep -o '"kit":"[a-z0-9_]*"' /tmp/e1-drum-state.json 2>/dev/null | head -1 \
+        | sed 's/^"kit":"//; s/"$//' || :)
     case "$k" in ''|*[!a-z0-9_]*) return 0 ;; esac
     printf '%s\n' "$k" > "$BASE/drum-kit.last" 2>/dev/null || :
 }

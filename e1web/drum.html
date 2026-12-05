@@ -98,8 +98,13 @@
  .sndbox input{flex:1}
  .sndbox .btn{font-size:11px;padding:4px 8px}
  .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:6px 0}
- .big{font-size:20px;color:var(--acc)}
- #events{max-height:150px;overflow:auto;font-size:11px;line-height:1.5}
+ /* status region follows the shared web UI scale: .sec header, 10px labels,
+    15px accent values, pre styled by /style.css — no local enlargement. */
+ .statusgroup .lbl{color:var(--dim);font-size:10px;letter-spacing:1px}
+ .statusgroup .val{color:var(--acc2);font-size:15px}
+ .volnum input{width:72px;text-align:center}
+ .volnum .spinbtn{padding:5px 10px;font-size:12px}
+ .volrow .themegroup{margin-left:auto}
  .warn{color:var(--acc2)}
  /* Persistent banner: the page outlived the device-side service. */
  #linkdown{display:none;position:sticky;top:0;z-index:20;background:#7f1d1d;
@@ -109,10 +114,18 @@
  .btn:active{background:var(--acc);color:var(--ink);border-color:var(--acc)}
  html[data-theme=pix] .btn,html[data-theme=pix] .learnbtn{border-width:2px;box-shadow:2px 2px 0 #000}
 
- /* ---- layout + theme row: left aligned, wraps on narrow screens ---- */
- .themebar{display:flex;align-items:center;justify-content:flex-start;gap:8px;
-      flex-wrap:wrap;padding:4px 0;margin:8px 0 2px}
- .themebar .tlabel{font-size:11px;color:var(--dim);white-space:nowrap}
+ /* ---- compact controls, using the existing theme tokens ---- */
+ [hidden]{display:none!important}
+ button:focus-visible,summary:focus-visible,select:focus-visible,input:focus-visible,.pad:focus-visible{
+      outline:2px solid var(--acc);outline-offset:3px}
+ button:disabled{opacity:.5;cursor:not-allowed}
+ .row>select{min-width:0;max-width:100%}
+ .warn,.tip,#btinfo{overflow-wrap:anywhere}
+ .learnrow{align-items:flex-start}
+ #learnhelp{flex:1;min-width:120px}
+ #learnhelp summary{cursor:pointer;margin-top:8px}
+ .themegroup{display:flex;align-items:center;gap:6px}
+ .tlabel{font-size:11px;color:var(--dim);white-space:nowrap}
  .chips{display:flex;gap:6px;flex-wrap:nowrap}
  .chip{flex:0 0 auto;font-size:11px;line-height:1;padding:4px 8px;border-radius:999px;
       border:1px solid var(--line2);background:var(--panel);color:var(--dim);cursor:pointer}
@@ -139,19 +152,28 @@
  .mv button{font:inherit;font-size:12px;line-height:1;padding:2px 7px;border-radius:6px;
       background:var(--btnbg);color:var(--btntxt);border:1px solid var(--btnline);cursor:pointer}
  .mv button:active{background:var(--acc);color:var(--ink);border-color:var(--acc)}
- #themebtn{min-width:76px;text-align:center;margin-left:auto}
-
- /* ---- user pad-layout presets: wraps cleanly on a 320px screen ------ */
- #presetbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;
-      padding:4px 0;margin:0 0 4px}
- #presetbar .btn{flex:0 0 auto}
- #presetbar select{flex:1 1 110px;min-width:0;font:inherit;font-size:11px;
-      padding:4px 6px;background:var(--panel);color:var(--txt);
-      border:1px solid var(--line2);border-radius:6px;box-sizing:border-box}
- #psavename{display:none;flex:1 1 100%;gap:6px;align-items:center;flex-wrap:wrap}
- #psavename input{flex:1 1 90px;min-width:0;font:inherit;font-size:11px;
-      padding:4px 6px;background:var(--panel);color:var(--txt);
-      border:1px solid var(--line2);border-radius:6px;box-sizing:border-box}
+ #themebtn{min-width:76px;text-align:center}
+ .layout-status{display:flex;align-items:flex-start;justify-content:space-between;gap:20px}
+ .layoutgroup{flex:0 1 340px;min-width:0}
+ .statusgroup{flex:1 1 240px;min-width:0}
+ #events{max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
+ .layoutactions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:8px 0}
+ .layoutactions .chip{min-width:0;white-space:normal;line-height:1.3;padding:6px}
+ #layouthelp{line-height:1.6}
+ #dialoglayer{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.6);
+      display:flex;align-items:center;justify-content:center;padding:12px;box-sizing:border-box}
+ .presetdialog{background:var(--panel);color:var(--txt);border:1px solid var(--line);
+      border-radius:var(--radius);padding:16px;width:100%;max-width:380px;max-height:90vh;
+      overflow:auto;box-sizing:border-box;overflow-wrap:anywhere;box-shadow:var(--shadow)}
+ .presetdialog h2{margin:0 0 10px;font-size:16px;color:var(--acc)}
+ .presetdialog label{display:block;margin:10px 0 4px}
+ .presetdialog input,.presetdialog select{width:100%;min-width:0;box-sizing:border-box;
+      font:inherit;padding:8px;background:var(--deep);color:var(--txt);border:1px solid var(--line)}
+ .dialogactions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:14px}
+ @media(max-width:600px){
+  .layout-status{flex-direction:column;gap:12px}
+  .layoutgroup,.statusgroup{flex:auto;width:100%;box-sizing:border-box}
+ }
 
  /* ---- 320px handheld: 40px targets, no horizontal scroll ---------- */
  @media(max-width:360px){
@@ -159,8 +181,9 @@
   h1{font-size:13px;letter-spacing:2px}
   .btn,.chip{min-height:40px;padding:8px 12px}
   select{min-height:40px;max-width:100%}
-  input[type=range]{width:100%;height:40px}
-  #psavename input{min-height:40px;font-size:12px}
+  .volnum input{min-height:40px;width:64px;font-size:13px}
+  .volnum .spinbtn{min-height:40px;min-width:40px}
+  .presetdialog input{min-height:40px;font-size:12px}
   .learnbtn{min-width:40px;min-height:40px;font-size:13px;top:2px;right:2px}
   .pad{min-height:92px;padding:16px 2px 3px}
   .pad b{font-size:12px;letter-spacing:0}
@@ -174,7 +197,8 @@
 </style>
 </head>
 <body>
-<div id="linkdown">连接已断开：E1 可能已回到原生界面，或 drumd 已停止。<br>请从启动器重新打开鼓机页面。</div>
+<div id="page">
+<div id="linkdown" role="alert">连接已断开：E1 可能已回到原生界面，或 drumd 已停止。<br>请从启动器重新打开鼓机页面。</div>
 <header>
   <h1>E1 <b>DRUM</b></h1>
   <span id="st" class="st">offline</span>
@@ -182,16 +206,17 @@
 
 <div class="sec">MIDI 输入源
   <div class="row">
-    <select id="src"></select>
+    <select id="src" aria-label="MIDI 输入设备"></select>
     <button id="conn" type="button" class="btn">连接</button>
     <button id="scan" type="button" class="btn">扫描</button>
     <span id="btinfo" class="st"></span>
-    <span id="btmsg" class="warn"></span>
+    <span id="btmsg" class="warn" role="status"></span>
+    <span id="btpollmsg" class="warn" role="alert"></span>
   </div>
 </div>
 
 <div class="sec">KIT / 音量
-  <div class="row">
+  <div class="row volrow">
     <select id="kit">
       <option value="r808">r808</option>
       <option value="r909">r909</option>
@@ -211,8 +236,14 @@
       <option value="tom">tom</option>
       <option value="ext">ext (perc)</option>
     </select>
-    <input id="vol" type="range" min="0" max="127" value="110">
-    <span id="volv" class="big">110</span>
+    <span class="bpmnum volnum">
+      <button id="volup" type="button" class="btn spinbtn" aria-label="音量加">+</button>
+      <input id="vol" type="number" min="0" max="127" step="1" value="110" inputmode="numeric" aria-label="音量">
+      <button id="voldn" type="button" class="btn spinbtn" aria-label="音量减">-</button>
+    </span>
+    <span class="themegroup"><span class="tlabel">主题</span>
+      <button id="themebtn" type="button" class="chip on" aria-label="切换主题">深色</button>
+    </span>
   </div>
   <div id="hint" class="warn"></div>
   <div id="err" class="warn"></div>
@@ -240,17 +271,19 @@
 <div id="sndmsg" class="warn"></div>
 
 <div class="sec">
-  <div class="row">
-    <button id="learnoff" type="button" class="btn">学习映射</button>
+  <div class="row learnrow">
+    <button id="learnoff" type="button" class="btn" aria-pressed="false">学习映射</button>
+    <details id="learnhelp">
+      <summary class="tip">学习映射说明</summary>
+      <div class="tip" style="line-height:1.6">
+        点“学习映射”后点该 pad 的 <b>L</b>，再敲硬件 MIDI 键；点 pad 本体始终试音，不会进入学习。<br>
+        设备收到输入后绑定并保存，学习态自动结束；可继续点下一个 L。页面打开时若设备残留学习态会自动关闭。<br>
+        点“结束学习”发送 learn=off，不清除映射。解绑请用“手动映射”的“清除”。
+      </div>
+    </details>
   </div>
-  <details id="learnhelp">
-    <summary class="tip">学习映射说明</summary>
-    <div class="tip" style="line-height:1.6">
-      学习：点某个 pad 的 <b>L</b>，再敲 MIDI 键，会自动绑定并保存。<br>
-      <b>学习映射</b>：只退出学习状态并保存当前映射，不会取消已绑定键、不会清空映射。<br>
-      要取消某个绑定：到“手动映射”区点该 pad 的“清除”。
-    </div>
-  </details>
+  <div id="learnmsg" class="tip" role="status"></div>
+  <div id="inputmsg" class="tip" role="status">尚未观察到新的 MIDI 输入（以设备事件为准）。</div>
   <details id="mapedit">
     <summary>手动映射（note / CC）</summary>
     <div id="maprows" class="mapgrid"></div>
@@ -258,95 +291,174 @@
   </details>
 </div>
 
-<div class="themebar">
-  <button id="layoutbtn" type="button" class="chip">Pad Layout</button>
-  <span class="tlabel">主题</span>
-  <button id="themebtn" type="button" class="chip on">深色</button>
-  <span id="layoutops" style="display:none">
-    <button id="layoutsave" type="button" class="btn">保存布局</button>
-    <button id="layoutdef" type="button" class="btn">恢复默认</button>
-    <button id="layoutcancel" type="button" class="btn">取消</button>
-  </span>
+<div class="layout-status">
+  <section class="layoutgroup" aria-label="Pad Layout">
+    <button id="layoutbtn" type="button" class="chip" aria-expanded="false" aria-controls="layoutops">Pad Layout</button>
+    <div id="layoutops" hidden>
+      <div id="layouthelp" class="tip">用 pad 的箭头换位。恢复默认、取消只修改草稿；保存布局仅保存本机排布。预设包含排布、映射及 KIT。载入预设前自动备份当前映射，可点“恢复上一映射”回滚；空映射预设禁止保存/载入。</div>
+      <div class="layoutactions">
+        <button id="layoutsave" type="button" class="chip">保存布局</button>
+        <button id="layoutdef" type="button" class="chip">恢复默认</button>
+        <button id="layoutcancel" type="button" class="chip">取消</button>
+      </div>
+      <div class="layoutactions">
+        <button id="psave" type="button" class="chip" disabled>存为预设</button>
+        <button id="pload" type="button" class="chip">载入预设</button>
+        <button id="pdel" type="button" class="chip">删除</button>
+      </div>
+      <div class="layoutactions">
+        <button id="restoremap" type="button" class="chip" disabled>恢复上一映射</button>
+      </div>
+    </div>
+    <div id="layoutmsg" class="tip" role="status"></div>
+    <div id="pmsg" class="tip" role="status"></div>
+  </section>
+  <section class="statusgroup" aria-label="状态及 events">
+    <div class="sec">状态</div>
+    <div class="row"><span class="lbl">LAST</span><span id="last" class="val">–</span>
+      <span class="lbl">HITS</span><span id="hits" class="val">0</span></div>
+    <pre id="events">–</pre>
+  </section>
 </div>
-<div id="layoutmsg" class="tip" style="margin-top:0"></div>
-
-<div id="presetbar">
-  <button id="psave" type="button" class="btn">存为预设</button>
-  <select id="plist"><option value="">— 载入布局 —</option></select>
-  <button id="pload" type="button" class="btn">载入</button>
-  <button id="pdel" type="button" class="btn">删除</button>
-  <span id="psavename">
-    <input id="pname" placeholder="预设名" maxlength="20" spellcheck="false" autocomplete="off">
-    <button id="psaveok" type="button" class="btn">保存</button>
-    <button id="psavecancel" type="button" class="btn">取消</button>
-  </span>
 </div>
-<div id="pmsg" class="tip" style="margin-top:0"></div>
-
-<div class="sec">状态
-  <div class="row"><span>LAST</span><span id="last" class="big">–</span>
-    <span>HITS</span><span id="hits" class="big">0</span>
-    <span id="learnmsg"></span></div>
-  <pre id="events">–</pre>
+<div id="dialoglayer" hidden>
+  <section id="presetdialog" class="presetdialog" role="dialog" aria-modal="true" aria-labelledby="dialogtitle" aria-describedby="dialogdesc" tabindex="-1">
+    <h2 id="dialogtitle">预设</h2>
+    <p id="dialogdesc" class="tip"></p>
+    <form id="presetform">
+      <div id="namefield" hidden><label for="pname">预设名称</label>
+        <input id="pname" value="Preset-00" maxlength="20" required spellcheck="false" autocomplete="off">
+      </div>
+      <div id="selectfield" hidden><label for="plist">用户预设</label>
+        <select id="plist"><option value="">请选择预设</option></select>
+      </div>
+      <p id="dialogerr" class="warn" role="alert"></p>
+      <div class="dialogactions">
+        <button id="dialogcancel" type="button" class="chip">取消</button>
+        <button id="dialogok" type="submit" class="chip on">确定</button>
+      </div>
+    </form>
+  </section>
 </div>
 
 <script>
-var TOK="__TOKEN__";
 var PADN=["KICK","SNARE","CLAP","CH","OH","CRASH","RIM","TOM",
           "PERC1","PERC2","PERC3","PERC4","PERC5","PERC6","PERC7","PERC8"];
 var THEMES=[["dark","深色"],["light","浅色"],["cyber","赛博"],["matrix","矩阵"],["neon","霓虹"],["pix","8bit"]];
-var pads=[], lastSeq=-1, lastPad=-1, learning=-1, mapNow=[], flashUntil=[];
-var LAYOUT_KEY='e1drum-layout';
+var pads=[], lastSeq=-1, lastPad=-1, learning=-1, mapNow=null, flashUntil=[];
+var stateReady=false, learnMode=false, learnArmed=false, learnBusy=false, lastInputSeq=null;
+var LAYOUT_KEY='e1drum-layout', PRESET_ACTIVE_KEY='e1drum-active-preset';
 var layout=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15], draft=[], editing=false;
+var hasLocalLayout=false, layoutTouched=false, presetBusy=false;
 
 function el(id){return document.getElementById(id)}
 function showErr(t){var e=el('err');if(e)e.textContent=t||''}
 
 function req(url,opt){
-  if(window.fetch)return fetch(url,opt||{});
-  // Legacy WebView/WebKit path: callers use ok/status/json() from fetch(),
-  // which a bare XMLHttpRequest does not have (poll() and srcPoll() would
-  // otherwise treat every reply as an error).  Normalise the response.
+  // Only root-relative API URLs: never send write credentials/headers cross-origin.
+  if(url.indexOf('/api/')!==0||url.indexOf('\\')>=0)return Promise.reject(new Error('仅允许同源 API 请求'));
+  opt=opt||{}; opt.method=opt.method||'GET'; opt.headers=opt.headers||{};
+  opt.mode='same-origin'; opt.credentials='same-origin'; opt.cache='no-store'; opt.redirect='error';
+  if(opt.method==='POST'){
+    opt.headers['X-E1-Request']='1';
+    opt.headers['Content-Type']='application/x-www-form-urlencoded; charset=UTF-8';
+  }
+  var timeoutMs=(url==='/api/bt'&&opt.method==='POST')?30000:12000;
+  if(window.fetch){
+    var controller=window.AbortController?new AbortController():null;
+    var timer=controller?setTimeout(function(){controller.abort()},timeoutMs):null;
+    if(controller)opt.signal=controller.signal;
+    return fetch(url,opt).then(function(r){if(timer)clearTimeout(timer);return r},function(e){
+      if(timer)clearTimeout(timer);
+      if(e.name==='AbortError')throw new Error('请求超时，执行结果未知，请读取状态后重试');
+      throw e;
+    });
+  }
   return new Promise(function(res,rej){
-    var x=new XMLHttpRequest();x.open((opt&&opt.method)||'GET',url);
+    var x=new XMLHttpRequest();x.open(opt.method,url);x.timeout=timeoutMs;
+    Object.keys(opt.headers).forEach(function(k){x.setRequestHeader(k,opt.headers[k])});
     x.onload=function(){
+      if(x.responseURL){
+        var a=document.createElement('a');a.href=x.responseURL;
+        if(a.protocol!==location.protocol||a.host!==location.host){rej(new Error('拒绝跨源响应'));return}
+      }
       res({ok:x.status>=200&&x.status<300,status:x.status,
-           json:function(){return Promise.resolve(JSON.parse(x.responseText))},
+           json:function(){return Promise.resolve().then(function(){return JSON.parse(x.responseText)})},
            text:function(){return Promise.resolve(x.responseText)}});
     };
-    x.onerror=function(){rej(new Error('xhr'))};
-    x.send((opt&&opt.body)||null);
+    x.onerror=function(){rej(new Error('网络错误：请求未送达'))};
+    x.ontimeout=function(){rej(new Error('请求超时，执行结果未知，请读取状态后重试'))};
+    x.send(opt.body==null?null:opt.body);
   });
 }
-
-/* POST with explicit empty body so every browser sends Content-Length: 0,
- * and surface failures instead of swallowing them. */
+function apiJSON(url,opt,ack){
+  return req(url,opt).then(function(r){return r.text().then(function(body){
+    var j=null;try{j=JSON.parse(body)}catch(e){}
+    if(!r.ok||!j||typeof j!=='object'||j.ok===false||j.error||(ack&&j.ok!==true)){
+      throw new Error('HTTP '+r.status+'：'+(body||'空响应，无法确认成功'));
+    }
+    return j;
+  })});
+}
+function drumWrite(q){return apiJSON('/api/drum?'+q,{method:'POST',body:''},true)}
 function post(q){
-  return req('/api/drum?csrf='+TOK+'&'+q,{method:'POST',body:'',cache:'no-store'})
-    .then(function(r){
-      if(!r.ok){showErr('操作失败 HTTP '+r.status+(r.status===403?'（token 过期，请重新打开带 token 的链接）':''));return false}
-      showErr('');return true;
-    }).catch(function(){showErr('网络错误：操作未送达，请重试');return false});
+  if(presetBusy||learnBusy){showErr('操作正在执行，请稍候');return Promise.resolve(false)}
+  return drumWrite(q).then(function(){showErr('');return true})
+    .catch(function(e){showErr('操作失败：'+e.message);return false});
+}
+function validMap(a){
+  return Array.isArray(a)&&a.length===16&&a.every(function(v){return typeof v==='string'});
+}
+function readState(){
+  return apiJSON('/api/drum/state').then(function(s){
+    if(!s.running||!validMap(s.map)||typeof s.kit!=='string'||!s.kit)throw new Error('设备状态未就绪或缺少完整的 16 pad 映射 / KIT');
+    return s;
+  });
+}
+function delay(ms){return new Promise(function(resolve){setTimeout(resolve,ms)})}
+function volNow(){
+  var v=lastState&&lastState.vol!=null?lastState.vol:Number(el('vol').value);
+  return isFinite(v)?v:110;
+}
+function setVol(v){
+  v=Math.round(Number(v));
+  if(!isFinite(v))return;
+  v=Math.max(0,Math.min(127,v));
+  el('vol').value=v;
+  post('vol='+v);
+}
+function waitState(test,label){
+  var tries=0;
+  function check(){return readState().then(function(s){
+    applyState(s);
+    if(test(s))return s;
+    if(++tries>=12)throw new Error(label+'：设备状态未确认，已停止后续操作');
+    return delay(250).then(check);
+  })}
+  return check();
 }
 
 /* ---- pad layout: visual slot order, persisted locally --------------- */
 function identityLayout(){return [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]}
+function validLayout(a){
+  if(!Array.isArray(a)||a.length!==16)return false;
+  var seen={};
+  return a.every(function(n){
+    if(typeof n!=='number'||n<0||n>15||n%1!==0||seen[n])return false;
+    seen[n]=true;return true;
+  });
+}
 function loadLayout(){
   var a=null;
   try{a=JSON.parse(localStorage.getItem(LAYOUT_KEY)||'null')}catch(e){}
-  if(a&&a.length===16){
-    var seen={},ok=true;
-    for(var i=0;i<16;i++){
-      var n=a[i];
-      if(typeof n!=='number'||n<0||n>15||n%1!==0||seen[n]){ok=false;break}
-      seen[n]=1;
-    }
-    if(ok)return a;
-  }
-  return identityLayout();
+  hasLocalLayout=validLayout(a);
+  return hasLocalLayout?a:identityLayout();
 }
-function saveLayout(){
-  try{localStorage.setItem(LAYOUT_KEY,JSON.stringify(layout))}catch(e){}
+function saveLayout(L){
+  // Local layout always wins over server active.conf on the next page open.
+  localStorage.setItem(LAYOUT_KEY,JSON.stringify(L));
+  hasLocalLayout=true;layoutTouched=true;
+  try{localStorage.removeItem(PRESET_ACTIVE_KEY)}catch(e){}
 }
 function shownLayout(){return editing?draft:layout}
 function colsNow(){return 4}
@@ -363,7 +475,7 @@ function applyOrder(){
   buildMapRows();
 }
 function movePad(pad,dir){
-  if(!editing)return;
+  if(!editing||presetBusy)return;
   var L=draft,s=L.indexOf(pad);
   if(s<0)return;
   var c=colsNow(),t=-1;
@@ -388,9 +500,10 @@ function renderPads(){
       var snd=document.createElement('span'); snd.id='snd'+i; snd.className='snd'; snd.textContent='—';
       var s=document.createElement('span'); s.id='map'+i; s.textContent='—';
       var l=document.createElement('button'); l.type='button'; l.className='learnbtn'; l.textContent='L';
+      l.setAttribute('aria-label','学习 '+PADN[i]+' 映射');
       l.onclick=function(ev){ev.stopPropagation();setLearn(i)};
       l.onpointerdown=function(ev){ev.stopPropagation()};
-      var sb=document.createElement('button'); sb.type='button'; sb.className='sndbtn'; sb.textContent='♪';
+      var sb=document.createElement('button'); sb.type='button'; sb.className='sndbtn'; sb.textContent='音';
       sb.title='设置这个 pad 的音色';
       sb.onclick=function(ev){ev.stopPropagation();openSnd(i)};
       sb.onpointerdown=function(ev){ev.stopPropagation()};
@@ -407,11 +520,17 @@ function renderPads(){
         })(dirs[k][0],dirs[k][1],dirs[k][2]);
       }
       d.appendChild(mv);
-      d.onpointerdown=function(){if(editing)return;flash(i)};
-      d.onclick=function(){if(editing)return;post('hit='+i+'&vel=110')};
-      d.onkeydown=function(ev){
+      function activatePad(){
+        if(presetBusy||learnBusy)return;
         if(editing)return;
-        if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();post('hit='+i+'&vel=110');flash(i)}
+        // Pad body always auditions. Learning is entered only via the L button
+        // or the explicit 学习映射 toggle, never by a plain pad strike.
+        post('hit='+i+'&vel=110');flash(i);
+      }
+      d.onclick=activatePad;
+      d.onkeydown=function(ev){
+        if(ev.target!==d)return;
+        if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();activatePad()}
       };
       box.appendChild(d); pads.push(d);
     })(i);
@@ -427,8 +546,70 @@ function flash(i){
   },140);
 }
 
+function renderLearn(){
+  var active=learnMode||learning>=0;
+  el('learnoff').textContent=active?'结束学习':'学习映射';
+  el('learnoff').setAttribute('aria-pressed',String(active));
+  el('learnoff').disabled=learnBusy||presetBusy;
+  pads.forEach(function(d){var l=d.querySelector('.learnbtn');if(l)l.disabled=learnBusy||presetBusy});
+  el('learnmsg').textContent=learnBusy?'正在向设备确认学习状态…':learning>=0
+    ?('learning：PAD '+(learning+1)+' / '+PADN[learning]+'，请敲硬件 MIDI 键（再点“结束学习”取消）。')
+    :learnMode?'学习模式：点 pad 右上角 L 选择要学习的 pad，再敲硬件 MIDI 键；点 pad 本体仍试音。点“结束学习”退出。':'学习模式已关闭。';
+}
+function observeInput(s){
+  var seq=typeof s.midi_seq==='number'?s.midi_seq:null;
+  if(seq==null){el('inputmsg').textContent='设备未提供 MIDI 输入计数，无法确认新输入。';return}
+  if(lastInputSeq!=null&&seq>=lastInputSeq){
+    var events=s.events||[], newest='', newestKey=null;
+    for(var i=0;i<events.length;i++){
+      var m=/^(\d+):(note|cc|learn)\s+(.+)$/.exec(events[i]);
+      if(m&&Number(m[1])>lastInputSeq){newest=m[2]+' '+m[3];newestKey=m[2]+':'+m[3].split(/\s+/)[0]}
+    }
+    if(newest){
+      // Resolve the struck key to its pad so the status names the key, not just numbers.
+      var pi=-1;
+      if(newestKey&&mapNow)for(var p=0;p<16;p++){if((mapNow[p]||'').split(',').indexOf(newestKey)>=0){pi=p;break}}
+      el('inputmsg').textContent='设备上报 MIDI 输入：'+newest+(pi>=0?(' → PAD '+(pi+1)+' '+PADN[pi]):'（未绑定 pad）');
+    }
+  }else if(lastInputSeq!=null){el('inputmsg').textContent='设备输入计数已重置，等待新的 MIDI 输入。'}
+  lastInputSeq=seq;
+}
+function eventSeqBaseline(){
+  var b=null, ev=(lastState&&lastState.events)||[];
+  for(var i=0;i<ev.length;i++){
+    var m=/^(\d+):/.exec(ev[i]);
+    if(m&&(b==null||Number(m[1])>b))b=Number(m[1]);
+  }
+  return b;
+}
 function setLearn(i){
-  post('learn='+((learning===i)?'off':String(i)));
+  if(presetBusy||learnBusy)return;
+  operationEpoch++;learnArmed=true;learnMode=true;learnBusy=true;renderLearn();
+  // Event numbers share the seq scale, not midi_seq; compare like with like.
+  var baseline=eventSeqBaseline();
+  el('inputmsg').textContent='等待设备上报 MIDI 输入；网页选 pad 不代表已收到输入。';
+  drumWrite('learn='+i).then(function(){return waitState(function(s){
+    return s.learning===i||(baseline!=null&&(s.events||[]).some(function(v){
+      var m=/^(\d+):learn\s/.exec(v);return m&&Number(m[1])>baseline;
+    }));
+  },'学习 PAD '+(i+1))}).then(function(){showErr('')})
+    .catch(function(e){
+      showErr('学习请求未确认：'+e.message);
+      if(!(lastState&&lastState.learning===i)){learnArmed=false;learnMode=false}
+    })
+    .then(function(){learnBusy=false;renderLearn()});
+}
+function toggleLearn(){
+  if(presetBusy||learnBusy)return;
+  if(!learnMode&&learning<0){
+    learnArmed=true;learnMode=true;renderLearn();
+    el('inputmsg').textContent='等待硬件输入：点 pad 右上角 L 选择要学习的 pad。';return;
+  }
+  operationEpoch++;learnBusy=true;renderLearn();
+  drumWrite('learn=off').then(function(){return waitState(function(s){return s.learning===-1},'结束学习')})
+    .then(function(){learnArmed=false;learnMode=false;showErr('')})
+    .catch(function(e){showErr('结束学习失败：'+e.message)})
+    .then(function(){learnBusy=false;renderLearn()});
 }
 
 function applyState(s){
@@ -437,36 +618,35 @@ function applyState(s){
   el('st').className='st'+(run?' on':'');
   el('hint').textContent=run?'':'drumd 未运行，请先执行 start-drum.sh';
   if(s.kit&&el('kit').value!==s.kit)el('kit').value=s.kit;
-  if(s.vol!=null){el('vol').value=s.vol;el('volv').textContent=s.vol}
-  learning=(s.learning==null)?-1:s.learning;
-  mapNow=s.map||[];
-  if(bootPreset&&!bootApplied){
-    bootApplied=true;
-    var bp=bootPreset; bootPreset=null; applyPreset(bp,true);
-  }
+  if(s.vol!=null&&document.activeElement!==el('vol'))el('vol').value=s.vol;
+  var prevLearning=learning;
+  learning=(typeof s.learning==='number'&&s.learning>=0&&s.learning<16)?s.learning:-1;
+  if(learning>=0)learnArmed=true;
+  else if(prevLearning>=0){learnArmed=false;learnBusy=false}
+  learnMode=learnArmed;
+  stateReady=run&&validMap(s.map)&&typeof s.kit==='string'&&!!s.kit;
+  mapNow=validMap(s.map)?s.map.slice():null;
   lastState=s;
+  observeInput(s);renderLearn();updatePresetControls();
   sndPresets=(s.presets||[]).slice();
   sndErrAll=[]; var sndErrN=0;
   for(var i=0;i<16;i++){
-    var m=el('map'+i); if(m)m.textContent=mapNow[i]||'—';
+    var m=el('map'+i); if(m)m.textContent=(mapNow&&mapNow[i])||'—';
     var sn=el('snd'+i);
     if(sn){sn.textContent=(s.sounds&&s.sounds[i])?s.sounds[i]:'—';
            sn.title=(s.sound_err&&s.sound_err[i])?s.sound_err[i]:sn.textContent}
     if(s.sound_err&&s.sound_err[i]){sndErrAll[i]=s.sound_err[i];sndErrN++;}
     var inp=el('mi'+i);
-    if(inp&&document.activeElement!==inp)inp.value=mapNow[i]||'';
+    if(inp&&document.activeElement!==inp)inp.value=(mapNow&&mapNow[i])||'';
     var d=el('pad'+i);
     if(d&&Date.now()>=flashUntil[i])d.className='pad'+(editing?' edit':'')+(learning===i?' learn':'');
     var lb=d?d.querySelector('.learnbtn'):null;
-    if(lb){lb.className='learnbtn'+(learning===i?' on':'');lb.textContent=learning===i?'✓':'L'}
+    if(lb){lb.className='learnbtn'+(learning===i?' on':'');lb.setAttribute('aria-pressed',String(learning===i));lb.disabled=learnBusy||presetBusy}
   }
-  el('learnmsg').textContent=learning>=0
-    ?('学习 PAD '+(learning+1)+'：请敲击要绑定的 MIDI 键；触发后自动保存并退出。')
-    :'';
   el('last').textContent=s.last||'–';
   el('hits').textContent=(s.hits!=null?s.hits:0);
   el('events').textContent=(s.events||[]).join('\n')||'–';
-  sndMsg(sndErrN?('音色错误：'+sndErrN+' 个 pad 读取失败，点该 pad 的 ♪ 查看'):'');
+  sndMsg(sndErrN?('音色错误：'+sndErrN+' 个 pad 读取失败，点该 pad 的“音”查看'):'');
   if(s.seq!==lastSeq){
     lastSeq=s.seq;
     if(s.last_pad!=null&&s.last_pad>=0&&s.last_pad!==lastPad)flash(s.last_pad);
@@ -498,9 +678,7 @@ function closeSnd(){el('sndedit').style.display='none';sndPad=-1}
 function browseSnd(){
   var path=(el('sndpath').value||'').replace(/\s+$/,'');
   if(!path){path='/mnt/sdcard'}
-  req('/api/drum/files?token='+TOK+'&path='+encodeURIComponent(path)).then(function(r){
-    if(!r.ok)throw new Error('http '+r.status); return r.json();
-  }).then(function(j){
+  apiJSON('/api/drum/files?path='+encodeURIComponent(path)).then(function(j){
     var sel=el('sndlist'); sel.innerHTML='';
     var put=function(kind,p,label){
       var o=document.createElement('option'); o.value=kind+'|'+p; o.textContent=label; sel.appendChild(o);
@@ -528,64 +706,73 @@ function applySnd(){
     if(ok){el('snderr').textContent='已应用，等待 drumd 读取…';setTimeout(function(){if(sndPad>=0)el('sndcur').textContent=(lastState&&lastState.sounds&&lastState.sounds[sndPad])||spec},700)}
   });
 }
-/* Three consecutive failed polls mean the UI is dead, not a blip: say so
-   instead of leaving the pads looking usable.  A 401/403 is the drum token
-   expiring (device went back to native or the drum was restarted). */
-var pollFails=0;
+/* Polling is read-only. Never let a late background response undo a write check. */
+var pollFails=0, pollBusy=false, operationEpoch=0;
 function setLinkDown(msg,show){
-  var e=el('linkdown'); if(!e)return;
-  if(show){
-    if(msg)e.innerHTML=msg;
-    e.style.display='block';
-  }else{
-    e.style.display='none';
-  }
+  var e=el('linkdown');
+  if(msg)e.textContent=msg;
+  e.style.display=show?'block':'none';
 }
 function poll(){
-  req('/api/drum/state?token='+TOK).then(function(r){
-    if(!r.ok)throw new Error('http '+r.status);
-    return r.json();
-  }).then(function(s){
-    pollFails=0;setLinkDown('',false);showErr('');applyState(s);
+  if(pollBusy||presetBusy||learnBusy)return;
+  pollBusy=true;var epoch=operationEpoch;
+  readState().then(function(s){
+    if(epoch!==operationEpoch||presetBusy||learnBusy)return;
+    pollFails=0;setLinkDown('',false);applyState(s);
   }).catch(function(e){
-    pollFails++;
-    if(pollFails===3){
-      var m=String((e&&e.message)||'');
-      if(m.indexOf('401')>=0||m.indexOf('403')>=0)
-        setLinkDown('页面会话已过期：请从启动器重新打开鼓机页面。',true);
-      else
-        setLinkDown('',true);
-    }
-    showErr('无法获取状态：drumd 未运行或 token 已过期');
+    if(epoch!==operationEpoch)return;
+    stateReady=false;updatePresetControls();pollFails++;
+    el('st').textContent='offline';el('st').className='st';
+    setLinkDown('无法获取设备状态：'+e.message,pollFails>=3);
+    el('hint').textContent='无法获取设备状态：'+e.message;
+  }).then(function(){pollBusy=false});
+}
+
+var srcPromise=null, scanBusy=false, scanPending=false, connectBusy=false, scanTimer=null;
+function btYes(v){return v===true||v===1||v==='yes'}
+function btControls(){
+  el('scan').disabled=scanBusy||connectBusy;el('scan').setAttribute('aria-busy',String(scanBusy));
+  el('conn').disabled=connectBusy||scanBusy||!el('src').value;
+  el('conn').setAttribute('aria-busy',String(connectBusy));
+  el('src').disabled=connectBusy;
+}
+function srcRender(b,status){
+  var sel=el('src'),cur=sel.value,list=b.devices;
+  if(!Array.isArray(list))throw new Error('蓝牙设备列表格式不正确');
+  while(sel.firstChild)sel.removeChild(sel.firstChild);
+  var found=false,selected=false;
+  list.forEach(function(d){
+    if(typeof d.mac!=='string')return;
+    var o=document.createElement('option');o.value=d.mac;
+    o.textContent=(d.name||d.mac)+(btYes(d.connected)?' · 已连接':'');sel.appendChild(o);
+    if(d.mac===cur)found=true;
+    if(d.mac===b.selected)selected=true;
   });
-}
-
-function srcRender(b){
-  var sel=el('src'); var cur=sel.value;
-  var list=(b&&b.devices)||[]; var html='';
-  for(var i=0;i<list.length;i++){
-    var d=list[i];
-    html+='<option value="'+d.mac+'">'+(d.name||d.mac)+(d.connected==='yes'?' ✓':'')+'</option>';
+  if(found)sel.value=cur;
+  else if(!cur&&selected)sel.value=b.selected;
+  else if(cur||!sel.options.length){
+    var empty=document.createElement('option');empty.value='';
+    empty.textContent=cur?'原设备不在列表，请重新选择':'未发现设备';
+    sel.insertBefore(empty,sel.firstChild);sel.value='';
   }
-  sel.innerHTML=html||'<option value="">(no device)</option>';
-  if(cur)sel.value=cur;
-  if(b.selected&&!sel.value)sel.value=b.selected;
-  var c=b.selected||sel.value;
-  for(var j=0;j<list.length;j++)if(list[j].mac===c){
-    var d=list[j];
-    el('btinfo').textContent=(d.name||d.mac)+' · '+(d.connected==='yes'?'connected':'offline');
-    el('btinfo').className='st'+(d.connected==='yes'?' on':'');
-  }
-  // Devices trickle in during the 10 s scan; poll a little faster while it runs.
-  if(b&&b.scanning)setTimeout(srcPoll,2000);
+  var chosen=list.filter(function(d){return d.mac===sel.value})[0];
+  var connected=chosen&&(status.mac===chosen.mac?btYes(status.connected):btYes(chosen.connected));
+  var scanning=btYes(b.scanning)||btYes(status.scanning);
+  el('btinfo').textContent=(chosen?(chosen.name||chosen.mac)+' · '+(connected?'connected':'未连接'):'未选择设备')+(scanning?' · 扫描中':'');
+  el('btinfo').className='st'+(connected?' on':'');
+  el('btpollmsg').textContent=status.last_error?'蓝牙错误：'+status.last_error:'';
+  if(!scanPending)scanBusy=scanning;
+  btControls();
+  if(scanTimer)clearTimeout(scanTimer);
+  scanTimer=scanning?setTimeout(srcPoll,1500):null;
 }
-
-var srcBusy=false;
 function srcPoll(){
-  if(srcBusy)return;
-  srcBusy=true;
-  req('/api/bt/devices?token='+TOK).then(function(r){return r.json()})
-    .then(srcRender).catch(function(){}).then(function(){srcBusy=false});
+  if(srcPromise)return srcPromise;
+  srcPromise=Promise.all([apiJSON('/api/bt/devices'),apiJSON('/api/bt')])
+    .then(function(values){srcRender(values[0],values[1]);return {devices:values[0],status:values[1]}})
+    .catch(function(e){el('btpollmsg').textContent='蓝牙状态读取失败：'+e.message;return null})
+    .then(function(result){srcPromise=null;return result});
+  return srcPromise;
 }
 
 /* ---- manual map rows: same order as the pad grid, 4x2 (2x4 narrow) ---- */
@@ -605,11 +792,12 @@ function buildMapRows(){
       var set=document.createElement('button'); set.type='button'; set.className='btn'; set.textContent='设置';
       var clr=document.createElement('button'); clr.type='button'; clr.className='btn'; clr.textContent='清除';
       set.onclick=function(){
+        if(presetBusy||learnBusy)return;
         var v=(inp.value||'').replace(/\s+/g,'');
         if(!v){showErr('请输入 note:NN 或 cc:NN');return}
         post('map='+pad+'&keys='+encodeURIComponent(v));
       };
-      clr.onclick=function(){inp.value='';mapVals['mi'+pad]='';post('map='+pad+'&keys=-')};
+      clr.onclick=function(){if(presetBusy||learnBusy)return;inp.value='';mapVals['mi'+pad]='';post('map='+pad+'&keys=-')};
       cell.appendChild(b);cell.appendChild(inp);cell.appendChild(set);cell.appendChild(clr);
       box.appendChild(cell);
     })(L[slot]);
@@ -633,179 +821,313 @@ function themeNext(){
   themeApply(THEMES[(themeIndex(cur)+1)%THEMES.length][0]);
 }
 
-/* ---- layout edit mode ---- */
+/* ---- layout drafts: no device writes, including default and cancel ---- */
 function layoutEnter(){
-  if(editing)return;
-  draft=layout.slice(); editing=true;
-  el('layoutops').style.display=''; el('layoutbtn').className='chip on';
-  applyOrder(); setLayoutMsg('用每个 pad 的箭头换位，完成后保存');
+  if(presetBusy)return;
+  if(editing){layoutExit();setLayoutMsg('已取消未保存的草稿');return}
+  layoutTouched=true;draft=layout.slice();editing=true;
+  el('layoutops').hidden=false;el('layoutbtn').className='chip on';
+  el('layoutbtn').setAttribute('aria-expanded','true');
+  applyOrder();setLayoutMsg('用每个 pad 的箭头换位，完成后保存');
 }
 function layoutExit(){
-  editing=false; el('layoutops').style.display='none'; el('layoutbtn').className='chip';
-  applyOrder();
+  editing=false;draft=[];el('layoutops').hidden=true;el('layoutbtn').className='chip';
+  el('layoutbtn').setAttribute('aria-expanded','false');applyOrder();
 }
 function layoutSave(){
-  layout=draft.slice(); saveLayout();
-  editing=false; el('layoutops').style.display='none'; el('layoutbtn').className='chip';
-  applyOrder(); setLayoutMsg('布局已保存');
+  if(!editing||presetBusy)return;
+  try{saveLayout(draft)}catch(e){setLayoutMsg('本机布局保存失败：'+e.message);return}
+  layout=draft.slice();layoutExit();setLayoutMsg('布局已保存到本机，不会被服务器 active 布局覆盖');
+  el('layoutbtn').focus();
 }
 function layoutDefault(){
-  layout=identityLayout(); saveLayout();
-  draft=layout.slice();
-  applyOrder(); setLayoutMsg('已恢复默认布局');
+  if(!editing||presetBusy)return;
+  draft=identityLayout();applyOrder();setLayoutMsg('草稿已恢复默认；保存后生效，取消可放弃');
 }
 
-/* ---- user pad-layout presets (stored on the E1 SD card by api.sh) ----
-   A preset keeps: slot order (layout), per-pad MIDI map (m0..m15) and the
-   current kit.  Sound-file specs are not part of it.  active.conf on the
-   card is re-applied when the page opens, so a drumd restart keeps it. */
-var PRESET_ACTIVE_KEY='e1drum-active-preset';
-var presetsCache=[], bootPreset=null, bootApplied=false;
-function pMsg(t){var e=el('pmsg');if(e)e.textContent=t||''}
-function presetErrText(err,status){
-  var m={bad_name:'预设名不合法',bad_layout:'排布数据不合法',bad_map:'映射数据不合法',
-         bad_kit:'KIT 数据不合法',bad_id:'预设编号不合法',no_preset:'预设不存在（可能已被删除）',
-         bad_action:'操作类型不正确',bad_csrf:'登录已过期，请重新打开带 token 的链接',
-         bad_token:'token 无效，请重新打开带 token 的链接',write_failed:'写入失败，请检查 SD 卡'};
-  return m[err]||('请求失败（HTTP '+status+'）');
+/* Presets retain the existing API shape: layout / map array / kit.
+   Startup may restore visual order only. Device writes require explicit load. */
+var presetsCache=[], dialogMode='', dialogStep='', preparedPreset=null, dialogReturn=null, dialogVersion=0;
+function pMsg(t){el('pmsg').textContent=t||''}
+function presetName(p){try{return decodeURIComponent(p.name||p.id||'')}catch(e){return p.name||p.id||''}}
+function updatePresetControls(){
+  el('psave').disabled=presetBusy||!stateReady;
+  ['pload','pdel','layoutbtn','layoutsave','layoutdef','layoutcancel','kit','vol','volup','voldn','sndapply'].forEach(function(id){el(id).disabled=presetBusy});
+  el('dialogok').disabled=presetBusy||(dialogMode==='save'&&!stateReady);
+  el('pname').disabled=dialogMode!=='save'||presetBusy;
+  el('plist').disabled=dialogMode==='save'||dialogStep==='confirm'||presetBusy;
+  el('presetdialog').setAttribute('aria-busy',String(presetBusy));
+  updateRestoreBtn();
 }
-function presetBody(){
-  var L=shownLayout();
-  var a=mapNow||[], parts=[];
-  for(var i=0;i<16;i++)parts.push(encodeURIComponent(a[i]||''));
-  return 'layout='+L.join(',')+'&kit='+encodeURIComponent(curKit())+
-         '&map='+parts.join('|');
+function setPresetBusy(b){presetBusy=b;if(b)operationEpoch++;updatePresetControls();renderLearn()}
+function presetBody(s){
+  if(!stateReady||!validMap(s.map)||!s.kit)throw new Error('尚未读取真实的完整设备状态，不能保存预设');
+  return 'layout='+shownLayout().join(',')+'&kit='+encodeURIComponent(s.kit)+
+    '&map='+s.map.map(function(v){return encodeURIComponent(v)}).join('|');
 }
-function presetPost(body,action,okText){
-  pMsg('');
-  req('/api/layout?csrf='+TOK,{method:'POST',body:body,cache:'no-store'})
-    .then(function(r){
-      var jp=r.json?r.json().catch(function(){return{}}):new Promise(function(res){res({})});
-      return jp.then(function(j){return {ok:r.ok,status:r.status,j:j||{}}});
-    })
-    .then(function(o){
-      if(!o.ok||!o.j.ok){pMsg(presetErrText(o.j.error,o.status));return}
-      pMsg(okText||'完成');
-      if(action==='load')applyPreset(o.j,false);
-      refreshPresets(action==='delete'?'':(o.j.id||''));
-    })
-    .catch(function(){pMsg('网络错误：请求未送达，请重试')});
-}
-function curKit(){return el('kit')?(el('kit').value||''):''}
-function refreshPresets(selId){
-  req('/api/layout?token='+TOK).then(function(r){return r.json()}).then(function(j){
-    presetsCache=(j&&j.presets)||[];
-    var active=(j&&j.active&&j.active.id)||'';
-    var sel=el('plist'); if(!sel)return;
-    sel.innerHTML='<option value="">— 载入布局 —</option>';
-    var want=selId||active;
-    for(var i=0;i<presetsCache.length;i++){
-      var p=presetsCache[i];
-      var o=document.createElement('option'); o.value=p.id;
-      var nm='';
-      try{nm=decodeURIComponent(p.name||'')}catch(e){nm=p.name||''}
-      o.textContent=(p.id===active?'● ':'')+nm;
-      sel.appendChild(o);
-    }
-    sel.value=(want&&sel.querySelector('option[value="'+want+'"]'))?want:'';
-  }).catch(function(){});
-}
-function applyPreset(p,quiet){
-  var L=(p.layout||[]).map(function(x){return parseInt(x,10)});
-  if(L.length===16){
-    layout=L; saveLayout();
-    draft=layout.slice(); editing=false;
-    if(el('layoutops'))el('layoutops').style.display='none';
-    if(el('layoutbtn'))el('layoutbtn').className='chip';
-    applyOrder();
-  }
-  for(var i=0;i<16;i++){
-    var want='';
-    try{want=(p.map&&p.map[i])?decodeURIComponent(p.map[i]):''}catch(e){}
-    var cur=(mapNow&&mapNow[i])?mapNow[i]:'';
-    if(want!==cur)post('map='+i+'&keys='+encodeURIComponent(want||'-'));
-  }
-  if(p.kit&&curKit()!==p.kit){el('kit').value=p.kit;post('kit='+encodeURIComponent(p.kit))}
-  try{localStorage.setItem(PRESET_ACTIVE_KEY,p.id||'')}catch(e){}
-  if(!quiet){
-    var nm='';
-    try{nm=decodeURIComponent(p.name||'')}catch(e){nm=p.name||''}
-    pMsg('已载入：'+nm);
-  }
-}
-function presetSave(){
-  var v=(el('pname').value||'').replace(/^\s+|\s+$/g,'');
-  if(!v){pMsg('请输入预设名');return}
-  presetPost('action=save&name='+encodeURIComponent(v)+'&'+presetBody(),
-             'save','已保存：'+v);
-  el('psavename').style.display='none';
-}
-function presetLoad(){
-  var id=el('plist').value;
-  if(!id){pMsg('请先在列表里选一个预设');return}
-  presetPost('action=load&id='+encodeURIComponent(id),'load','');
-}
-function presetDelete(){
-  var id=el('plist').value;
-  if(!id){pMsg('请先在列表里选一个预设');return}
-  var sel=el('plist'), nm=sel.options[sel.selectedIndex].textContent.replace(/^● /,'');
-  if(window.confirm&&!window.confirm('删除预设「'+nm+'」？'))return;
-  presetPost('action=delete&id='+encodeURIComponent(id),'delete','已删除：'+nm);
-}
-function presetInit(){
-  req('/api/layout?token='+TOK).then(function(r){return r.json()}).then(function(j){
-    presetsCache=(j&&j.presets)||[];
-    var active=(j&&j.active)||null;
-    if(active)bootPreset=active;
-    refreshPresets(active?active.id:'');
-  }).catch(function(){});
-}
-
-/* BT POSTs must look at the HTTP status: fetch resolves on 503 too, so the
-   old code silently swallowed bt_off / bt_scan_failed and the scan button
-   looked dead on the panel and on the phone. */
-function btMsg(t){var e=el('btmsg');if(e)e.textContent=t||''}
-function btPost(body,label){
-  var btn=el('scan');
-  if(btn)btn.disabled=true;
-  btMsg('');
-  req('/api/bt?csrf='+TOK,{method:'POST',body:body}).then(function(r){
-    var ok=(typeof r.ok==='boolean')?r.ok:(r.status>=200&&r.status<300);
-    if(ok)return null;
-    var jp=r.json?r.json().catch(function(){return{}}):new Promise(function(res){
-      try{res(JSON.parse(r.responseText))}catch(e){res({})}
+function presetPost(body){return apiJSON('/api/layout',{method:'POST',body:body},true)}
+function refreshPresets(){
+  return apiJSON('/api/layout').then(function(j){
+    if(!Array.isArray(j.presets))throw new Error('预设列表格式不正确');
+    presetsCache=j.presets;
+    var sel=el('plist');while(sel.firstChild)sel.removeChild(sel.firstChild);
+    var first=document.createElement('option');first.value='';first.textContent=presetsCache.length?'请选择用户预设':'暂无用户预设';sel.appendChild(first);
+    presetsCache.forEach(function(p){
+      var o=document.createElement('option');o.value=p.id;o.textContent=presetName(p);sel.appendChild(o);
     });
-    return jp.then(function(j){
-      var m={bt_off:'蓝牙未就绪，适配器还在启动，请等 5 秒再试',
-             bt_scan_failed:'扫描启动失败',
-             bad_mac:'MAC 参数无效，请重新选择设备',
-             busy:'另一个蓝牙操作正在进行'};
-      var t=m[j.error]||(label+'失败（HTTP '+r.status+'）');
-      if(j.error==='bt_scan_failed'&&j.detail)t+='：'+j.detail;
-      throw new Error(t);
-    });
-  }).then(function(){
-    btMsg('');
-    setTimeout(srcPoll,1200); setTimeout(srcPoll,4000);
-  }).catch(function(e){
-    btMsg(e&&e.message?e.message:(label+'失败：网络错误'));
-  }).then(function(){
-    if(btn)btn.disabled=false;
+    sel.value='';return j;
   });
 }
-el('conn').onclick=function(){
-  var m=el('src').value; if(!m)return;
-  btPost('action=connect&mac='+encodeURIComponent(m),'连接');
-};
-el('scan').onclick=function(){
-  btPost('action=scan','扫描');
-};
+function normalizePreset(p){
+  if(!p||!Array.isArray(p.layout)||!validMap(p.map)||typeof p.kit!=='string')throw new Error('预设缺少完整排布 / 16 个映射 / KIT，拒绝载入');
+  var L=p.layout.map(function(n){return typeof n==='string'&&/^\d+$/.test(n)?Number(n):n});
+  if(!validLayout(L))throw new Error('预设排布不是 0–15 的完整排列');
+  var maps=p.map.map(function(v){
+    var text;try{text=decodeURIComponent(v)}catch(e){throw new Error('预设映射编码不合法')}
+    if(text==='-')text='';
+    if(text&&(text.length>39||! /^(note|cc):\d+(,(note|cc):\d+)*$/.test(text)||text.split(',').some(function(k){return Number(k.split(':')[1])>127})))throw new Error('预设映射不合法：'+text);
+    return text;
+  });
+  var kit=decodeURIComponent(p.kit);
+  if(kit&&!/^[a-zA-Z0-9_.-]+$/.test(kit))throw new Error('预设 KIT 不合法');
+  if(maps.every(function(v){return !v}))throw new Error('预设 16 个映射全空，禁止应用空映射（这会清空设备映射）');
+  return {id:p.id,name:p.name,layout:L,map:maps,kit:kit};
+}
+function samePreset(a,b){return JSON.stringify([a.layout,a.map,a.kit])===JSON.stringify([b.layout,b.map,b.kit])}
+/* Before any preset/restore write, snapshot the live map+kit+layout so the
+   user can roll back. Persisted locally so it survives a page reopen. */
+var MAP_BACKUP_KEY='e1drum-map-backup', mapBackup=null;
+function loadMapBackup(){
+  try{var b=JSON.parse(localStorage.getItem(MAP_BACKUP_KEY)||'null');
+    if(b&&validMap(b.map)&&typeof b.kit==='string'&&validLayout(b.layout))mapBackup=b;
+  }catch(e){}
+}
+function captureBackup(s,reason){
+  mapBackup={map:s.map.slice(),kit:s.kit,layout:layout.slice(),ts:Date.now(),reason:reason||''};
+  try{localStorage.setItem(MAP_BACKUP_KEY,JSON.stringify(mapBackup))}catch(e){}
+  updateRestoreBtn();
+}
+function updateRestoreBtn(){
+  var b=el('restoremap');if(!b)return;
+  b.disabled=presetBusy||!mapBackup||!stateReady;
+  b.title=mapBackup?('恢复到 '+(mapBackup.reason||'上一映射')+'（'+new Date(mapBackup.ts).toLocaleString()+'）'):'尚无载入前备份';
+}
+/* Sequential, read-back-confirmed map+kit write shared by load and restore. */
+function commitSnapshot(target,progress){
+  var confirmed=0,kitDone=false,current;
+  function next(i){
+    if(i===16)return Promise.resolve();
+    var write=current.map[i]===target.map[i]?Promise.resolve(current):
+      drumWrite('map='+i+'&keys='+encodeURIComponent(target.map[i]||'-')).then(function(){
+        return waitState(function(s){return s.map[i]===target.map[i]},'PAD '+(i+1)+' 映射');
+      });
+    // Await both acknowledgement and device state before the next map write.
+    return write.then(function(s){current=s;confirmed++;if(progress)progress(confirmed);return next(i+1)});
+  }
+  return readState().then(function(s){
+    if(s.learning>=0||learnMode)throw new Error('请先结束学习模式，再写入映射');
+    current=s;return next(0);
+  }).then(function(){
+    if(target.kit&&current.kit!==target.kit)return drumWrite('kit='+encodeURIComponent(target.kit)).then(function(){
+      return waitState(function(s){return s.kit===target.kit},'KIT');
+    });
+  }).then(function(){return readState()}).then(function(s){
+    if(!target.map.every(function(v,i){return s.map[i]===v})||(target.kit&&s.kit!==target.kit))
+      throw new Error('最终状态不一致，可能有其它客户端同时修改');
+    kitDone=true;applyState(s);return s;
+  }).catch(function(e){
+    throw new Error('写入未完成（已确认 '+confirmed+'/16 映射，KIT '+(kitDone?'已确认':'未完成')+'）：'+e.message+'。可点“恢复上一映射”回滚到写入前。');
+  });
+}
+function applyPreset(p){
+  if(!presetBusy||dialogMode!=='load')return Promise.reject(new Error('必须显式选择载入预设'));
+  return readState().then(function(s){
+    if(s.learning>=0||learnMode)throw new Error('请先结束学习模式，再载入预设');
+    captureBackup(s,'载入预设「'+presetName(p)+'」前');
+    return commitSnapshot(p,function(n){pMsg('载入中：已确认 '+n+'/16 映射')});
+  }).then(function(){
+    try{saveLayout(p.layout)}catch(e){throw new Error('映射 / KIT 已确认，但本机排布保存失败：'+e.message)}
+    layout=p.layout.slice();layoutExit();
+  });
+}
+function restoreMap(){
+  if(presetBusy||!mapBackup||!stateReady)return;
+  var bk=mapBackup;
+  setPresetBusy(true);pMsg('正在恢复载入前的映射…');
+  readState().then(function(s){
+    if(s.learning>=0||learnMode)throw new Error('请先结束学习模式，再恢复映射');
+    captureBackup(s,'恢复操作前');
+    return commitSnapshot({map:bk.map,kit:bk.kit},function(n){pMsg('恢复中：已确认 '+n+'/16 映射')});
+  }).then(function(){
+    try{saveLayout(bk.layout)}catch(e){}
+    layout=bk.layout.slice();layoutExit();
+    pMsg('已恢复到「'+(bk.reason||'上一映射')+'」并经设备确认；可再次点按切回');
+  }).catch(function(e){pMsg('恢复失败：'+e.message)})
+  .then(function(){setPresetBusy(false);updateRestoreBtn()});
+}
+function loadSelected(p){
+  return readState().then(function(s){
+    if(s.learning>=0||learnMode)throw new Error('请先结束学习模式，再载入预设');
+    return presetPost('action=load&id='+encodeURIComponent(p.id));
+  }).then(function(raw){
+    var actual=normalizePreset(raw);
+    if(actual.id!==p.id||!samePreset(actual,p))throw new Error('预设在选择后发生变化，请重新选择并确认；未写入映射 / KIT');
+    return applyPreset(actual);
+  }).then(function(){pMsg('已载入并经设备确认：'+presetName(p));closePresetDialog(true)});
+}
+function focusDialog(){
+  if(!el('namefield').hidden&&!el('pname').disabled){el('pname').focus();el('pname').select()}
+  else if(!el('selectfield').hidden&&!el('plist').disabled)el('plist').focus();
+  else el('dialogcancel').focus();
+}
+function closePresetDialog(completed){
+  if(completed===true)setPresetBusy(false);
+  if(el('dialoglayer').hidden)return;
+  el('dialoglayer').hidden=true;el('page').removeAttribute('inert');el('page').removeAttribute('aria-hidden');
+  var target=dialogReturn,node=target;
+  while(node){if(node.hidden){target=el('layoutbtn');break}node=node.parentElement}
+  if(!target||target.disabled)target=el('layoutbtn');
+  if(target.disabled)target=el('themebtn');target.focus();
+  if(presetBusy)pMsg('操作仍在执行，关闭弹窗不会撤销已发送的请求；请查看此处结果。');
+}
+function runDialog(work){
+  if(presetBusy)return;
+  var version=dialogVersion;el('dialogerr').textContent='';setPresetBusy(true);
+  return Promise.resolve().then(work).catch(function(e){
+    pMsg(e.message);
+    if(!el('dialoglayer').hidden&&version===dialogVersion)el('dialogerr').textContent=e.message;
+  }).then(function(){setPresetBusy(false)});
+}
+function openPresetDialog(mode){
+  if(presetBusy)return;
+  if(mode==='save'&&!stateReady){pMsg('请先等待真实设备状态读取成功');return}
+  dialogReturn=el(mode==='save'?'psave':mode==='load'?'pload':'pdel');dialogMode=mode;dialogStep='select';preparedPreset=null;dialogVersion++;
+  el('dialogtitle').textContent=mode==='save'?'存为预设':mode==='load'?'载入预设':'删除预设';
+  el('dialogdesc').textContent=mode==='save'?'保存当前草稿排布、实时设备映射和 KIT；同名预设将被覆盖。':mode==='load'?'请选择用户预设。载入将替换设备映射及 KIT。':'先选择要删除的用户预设，下一步确认。';
+  el('namefield').hidden=mode!=='save';el('selectfield').hidden=mode==='save';
+  el('pname').value='Preset-00';el('dialogerr').textContent='';
+  el('dialogok').textContent=mode==='save'?'保存':mode==='load'?'载入':'下一步';
+  el('dialoglayer').hidden=false;updatePresetControls();focusDialog();
+  el('page').setAttribute('inert','');el('page').setAttribute('aria-hidden','true');
+  if(mode!=='save')runDialog(refreshPresets).then(function(){if(!el('dialoglayer').hidden)focusDialog()});
+}
+function confirmPreset(p,empty){
+  preparedPreset=p;dialogStep='confirm';el('selectfield').hidden=true;
+  el('dialogdesc').textContent=empty?'预设「'+presetName(p)+'」的 16 个映射全空。继续将清除设备全部映射，是否仍然载入？':'确认删除用户预设「'+presetName(p)+'」？此操作不可撤销。';
+  el('dialogok').textContent=empty?'确认清空并载入':'确认删除';
+  el('dialogcancel').focus();
+}
+function submitPreset(ev){
+  ev.preventDefault();if(presetBusy)return;
+  if(dialogMode==='save'){
+    var name=el('pname').value.replace(/^\s+|\s+$/g,'');
+    if(!name){el('dialogerr').textContent='请输入预设名';el('pname').focus();return}
+    if(!stateReady){el('dialogerr').textContent='尚未读取真实设备状态，不能保存';return}
+    return runDialog(function(){return readState().then(function(s){
+      if(s.learning>=0||learnMode)throw new Error('请先结束学习模式，再保存预设');
+      if(s.map.every(function(v){return !v}))throw new Error('当前 16 个映射全空，禁止保存空映射预设');
+      applyState(s);return presetPost('action=save&name='+encodeURIComponent(name)+'&'+presetBody(s));
+    }).then(function(){pMsg('已保存：'+name);closePresetDialog(true)})});
+  }
+  if(dialogStep==='confirm'){
+    var chosen=preparedPreset;
+    return runDialog(function(){
+      if(dialogMode==='load')return loadSelected(chosen);
+      return presetPost('action=delete&id='+encodeURIComponent(chosen.id)).then(function(){
+        pMsg('已删除：'+presetName(chosen));closePresetDialog(true);
+      });
+    });
+  }
+  var id=el('plist').value,p=presetsCache.filter(function(v){return v.id===id})[0];
+  if(!p){el('dialogerr').textContent='请先选择一个用户预设';el('plist').focus();return}
+  if(dialogMode==='delete'){confirmPreset(p,false);updatePresetControls();return}
+  return runDialog(function(){return apiJSON('/api/layout?id='+encodeURIComponent(id)).then(function(raw){
+    var selected=normalizePreset(raw);
+    if(selected.id!==id)throw new Error('返回的预设编号不一致');
+    return loadSelected(selected);
+  })});
+}
+function presetInit(){
+  // No POST, no applyPreset, no map/kit replay under any startup condition.
+  return apiJSON('/api/layout').then(function(j){
+    if(hasLocalLayout||layoutTouched||editing||!j.active)return;
+    // The API returns layout as a string array; coerce to numbers before
+    // validating, exactly like normalizePreset, so a legitimate server
+    // layout is not rejected when there is no local cache.
+    var L=(j.active.layout||[]).map(function(n){return typeof n==='string'&&/^\d+$/.test(n)?Number(n):n});
+    if(!validLayout(L))throw new Error('服务器 active 排布不合法，保留本机默认排布');
+    layout=L.slice();applyOrder();setLayoutMsg('已恢复服务器视觉排布；未载入映射或 KIT');
+  }).catch(function(e){pMsg('预设初始化读取失败：'+e.message)});
+}
+// Focus trap also supports WebViews without native dialog/inert support.
+document.addEventListener('keydown',function(ev){
+  if(el('dialoglayer').hidden)return;
+  if(ev.key==='Escape'){ev.preventDefault();closePresetDialog();return}
+  if(ev.key!=='Tab')return;
+  var fields=[el('dialogcancel'),el('dialogok')];
+  if(!el('namefield').hidden)fields.unshift(el('pname'));
+  if(!el('selectfield').hidden)fields.unshift(el('plist'));
+  fields=fields.filter(function(n){return !n.disabled});
+  var first=fields[0],last=fields[fields.length-1],cur=document.activeElement;
+  if(ev.shiftKey&&(cur===first||fields.indexOf(cur)<0)){ev.preventDefault();last.focus()}
+  else if(!ev.shiftKey&&(cur===last||fields.indexOf(cur)<0)){ev.preventDefault();first.focus()}
+});
+document.addEventListener('focusin',function(ev){
+  if(!el('dialoglayer').hidden&&!el('presetdialog').contains(ev.target))focusDialog();
+});
+
+/* HTTP 200 is only an acknowledgement, not proof of a Bluetooth connection. */
+function btMsg(t){el('btmsg').textContent=t||''}
+function freshSrcPoll(){
+  return srcPromise?srcPromise.then(function(){return srcPoll()}):srcPoll();
+}
+function waitConnected(mac){
+  var tries=0;
+  function check(){return freshSrcPoll().then(function(result){
+    if(!result)throw new Error('无法读取蓝牙实际状态，不能确认连接');
+    var s=result.status;
+    if(s.last_error)throw new Error(s.last_error);
+    var d=result.devices.devices.filter(function(v){return v.mac===mac})[0];
+    if(s.mac===mac?btYes(s.connected):d&&btYes(d.connected))return;
+    if(++tries>=8)throw new Error('设备仍报告未连接：'+mac);
+    return delay(750).then(check);
+  })}
+  return check();
+}
+function btPost(action,mac){
+  var scan=action==='scan';
+  if(scan?scanBusy:connectBusy)return Promise.resolve();
+  if(!scan&&!mac){btMsg('请先选择设备');return Promise.resolve()}
+  if(scan){scanBusy=true;scanPending=true}else connectBusy=true;
+  btControls();btMsg(scan?'正在请求扫描…':'正在连接，等待设备状态确认…');
+  var body='action='+action+(mac?'&mac='+encodeURIComponent(mac):'');
+  return apiJSON('/api/bt',{method:'POST',body:body},true).then(function(j){
+    if(j.last_error)throw new Error(j.last_error);
+    if(!scan&&j.connected!=null&&!btYes(j.connected))throw new Error('设备报告未连接：'+JSON.stringify(j));
+    if(!scan)return waitConnected(mac).then(function(){btMsg('设备已确认连接：'+mac)});
+    return freshSrcPoll().then(function(result){
+      if(!result)throw new Error('扫描请求已接受，但无法确认蓝牙状态');
+      if(result.status.last_error)throw new Error(result.status.last_error);
+      scanBusy=btYes(result.devices.scanning)||btYes(result.status.scanning);
+      btMsg(scanBusy?'设备正在扫描…':'扫描请求已接受；设备当前未在扫描');
+    });
+  }).catch(function(e){
+    if(scan)scanBusy=false;
+    btMsg((scan?'扫描':'连接')+'失败：'+e.message);
+  }).then(function(){
+    if(scan)scanPending=false;else connectBusy=false;
+    btControls();
+  });
+}
+el('conn').onclick=function(){btPost('connect',el('src').value)};
+el('scan').onclick=function(){btPost('scan')};
+el('src').onchange=function(){btControls();srcPoll()};
 el('kit').onchange=function(){post('kit='+this.value)};
-el('vol').oninput=function(){
-  el('volv').textContent=this.value;
-  post('vol='+this.value);
-};
-el('learnoff').onclick=function(){post('learn=off')};
+el('vol').onchange=function(){setVol(this.value)};
+el('vol').onkeydown=function(ev){if(ev.key==='Enter'){ev.preventDefault();setVol(this.value)}};
+el('volup').onclick=function(){setVol(volNow()+1)};
+el('voldn').onclick=function(){setVol(volNow()-1)};
+el('learnoff').onclick=toggleLearn;
 el('sndbrowse').onclick=browseSnd;
 el('sndapply').onclick=applySnd;
 el('sndclose').onclick=closeSnd;
@@ -814,27 +1136,34 @@ el('sndpath').oninput=function(){if(this.value)el('sndpreset').value=''};
 el('layoutbtn').onclick=layoutEnter;
 el('layoutsave').onclick=layoutSave;
 el('layoutdef').onclick=layoutDefault;
-el('layoutcancel').onclick=function(){draft=[];layoutExit();setLayoutMsg('')};
+el('layoutcancel').onclick=function(){if(presetBusy)return;layoutExit();setLayoutMsg('已取消草稿');el('layoutbtn').focus()};
 el('themebtn').onclick=themeNext;
-el('psave').onclick=function(){
-  var b=el('psavename');
-  b.style.display=(b.style.display==='flex')?'none':'flex';
-  if(b.style.display==='flex'){el('pname').value='';if(el('pname').focus)el('pname').focus();}
-  pMsg('');
-};
-el('psavecancel').onclick=function(){el('psavename').style.display='none';pMsg('')};
-el('psaveok').onclick=presetSave;
-el('pname').onkeydown=function(ev){if(ev.key==='Enter'){ev.preventDefault();presetSave()}};
-el('pload').onclick=presetLoad;
-el('pdel').onclick=presetDelete;
+el('psave').onclick=function(){openPresetDialog('save')};
+el('pload').onclick=function(){openPresetDialog('load')};
+el('pdel').onclick=function(){openPresetDialog('delete')};
+el('restoremap').onclick=restoreMap;
+el('dialogcancel').onclick=function(){closePresetDialog()};
+el('presetform').onsubmit=submitPreset;
 if(window.addEventListener)window.addEventListener('resize',function(){if(editing)applyOrder()});
 
 layout=loadLayout();
+loadMapBackup();
 renderPads();
-applyOrder();
+applyOrder();renderLearn();updatePresetControls();btControls();
 themeApply(document.documentElement.getAttribute('data-theme')||'dark',false);
 presetInit();
-poll();setInterval(poll,350);
+// A learn state left armed in drumd from an earlier session would grab the next
+// hardware strike without the user enabling it. Clear it once on page open.
+function clearResidualLearn(){
+  return readState().then(function(s){
+    if(typeof s.learning==='number'&&s.learning>=0&&s.learning<16){
+      return drumWrite('learn=off').then(function(){
+        el('inputmsg').textContent='检测到设备残留学习状态（PAD '+(s.learning+1)+'），已自动关闭；学习需手动开启。';
+      });
+    }
+  }).catch(function(){});
+}
+clearResidualLearn().then(function(){poll();setInterval(poll,350)});
 srcPoll();setInterval(srcPoll,5000);
 </script>
 </body>

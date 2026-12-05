@@ -704,3 +704,178 @@ bash /home/doro/reader-deploy/b-batch-verify.sh   # 内含 live-contract 18/18
 `api.sh.bak-reader-20261205-190509`、`shufflectl.sh.bak-scope-20261205-192550`
 即回到本轮前；reader 静态站与 readerctl 为新增，移除即下线 ReaderServer，
 不影响 drum/shuffle/ftp。回滚 shufflectl 会重新引入跨实例误杀，不建议。
+## 12. 鼓机 UI/学习闭环修复、启动器去 QR、sd-auth2 复核、声卡互斥核实（2026-12-05 21:20）
+
+### 12.1 drum.html：学习抢占 / 音量输入 / 状态区风格（已部署已实测）
+
+- 备份：`/mnt/sdcard/e1-linux/e1web/drum.html.bak-ui-20261205-204910`
+- md5：`c55b799be6dede8e937210558a5f8387` → `5535cf899fbc03682d991b09aea7488e`
+- 改动：pad 本体永远试音（`activatePad` 只发 `hit`），学习只由右上角 L 或
+  【学习映射】开关进入；`learnArmed`（用户意图）与 `learning`（设备态）分离，
+  设备完成绑定后自动 disarm；开页时一次性清掉设备残留 learn；音量改数字输入
+  （左 + 右 −），主题 chip 移到同一行右侧；状态区改用网页端 `.sec/.lbl/.val/pre`
+  字号（10/10/15/11px，pre 最高 130px）。
+- 实测（浏览器 iframe + 接口）：残留 `learning=3` 开页自动关闭并提示；pad0 本体
+  点击 `hits 2→3`、`last="hit 0 110"`、`learnMode=false`；L pad3 → `learning=3`；
+  设备绑定 `map=3&keys=note:52` 后自动关闭学习；音量 110→111（+）、键入 60、
+  59（−）、复原 110；console 0 错误；320px 下 `scrollWidth==clientWidth==310`。
+
+### 12.2 启动器：彻底移除生成 QR 动作（已部署已实测）
+
+- 备份：`main.qml.bak-qr-20261205-205601`、`main.qml.bak-qr-20261205-205743`
+- md5：`c2f7ddf2…` → `905202e4…` → `9f1a0f3a31be2f13177db2dbb954b175`
+  （BASE 与运行态 `/tmp/e1launcher/main.qml` 一致）
+- 删除：`view/qrMode/qrBits/qrSize/tokenExp`、`backToMenu/loadQr/refreshQr/qrTitle`、
+  30s 续期 Timer、`QrOverlay{}` 实例与全部 `win.view` 闸门。`QrOverlay.qml` 文件
+  保留为惰性组件（install/targets.conf 与 install.sh 仍引用）。
+- 因删除 `backToMenu` 后 `navigationEpoch` 失去自增点，在 `post()` 与
+  `shuffleToggle()` 各补一次自增，迟到的 refresh 仍被拒。
+- `acceptLaunch` 先算 `newMode` 再比对**当前** mode，修掉 refresh 自我比较的漏判。
+- 测试：`tst_swipe.qml` md5 `b9828bb5…` → `757d39101b73392bbc7df82bd6e18247`；
+  设备离屏套件 **Totals: 20 passed, 0 failed → QML_SUITE_OK**。
+- 重启走 `/tmp/restart-launcher.sh`（只杀 hook→run.sh→qmlscene 链，init 自动重生）：
+  旧 qml 13350 → 新 run 5670 / qml 5739 / sub 5744。未重启设备。
+
+### 12.3 sd-auth2 复核结论：**不部署**（授权仍被绕过，本轮更新只清遥测）
+
+本轮（用户 20:57–21:01 更新后）重新取证的当前状态：
+
+| 项目 | 144 `/home/doro/sd-auth2/shuffledrummer-offline` | 设备 `:18090` webroot |
+|---|---|---|
+| 文件数 | 675 | 637 |
+| `index.html` md5 | `3608182f09a6e9d7c21b33e0e85d2a51` | `2314990043c27a9278ca57e55cef0a1a` |
+| `src/main.js` md5 | `b54e48216609777767f8f22c2c616dea` | `7f6b71a977553bebfb8a603b5e4d8b2e` |
+| `server.py` md5 | `d1bda7fd31df861cd1f6f2cc94eca74b` | 无（设备用 e1rs） |
+| 域名锁 "Unauthorized copy" | **0 处（已删）** | **2 处（完整）** |
+| LICENSE / 授权文件 | **0 个** | 专有声明头（禁止复制/再分发/改编） |
+| 版本 | README 自称 v1.15 镜像 | v1.17 原版 |
+
+- 共有 631 个文件，`index.html + src` 树 **md5 相同数 = 0**（全部不同）。
+- 仅设备有：`beat.html`、`src/persistence/auth.js`、`src/audio/mp3-encode.js`、
+  `src/ui/share-panel.js`、`styles/share-panel.css`、`e1-midi-shim.js`。
+- 仅镜像有：`HANDOFF.md`、`README-离线说明.md`、`src/persistence/offline.js`
+  （账号 no-op shim）、`handoff-backup/`（清理前副本）等 44 个。
+- 镜像自带文档明写：「域名锁已中和…已改为直接放行」「已移除首次免费后需注册门禁」
+  「仅限本地研究练习用途，请勿分发」。本轮新增的第 5b 节只是删除
+  `_asset-check.php` 回传、Cloudflare Insights、Google Fonts 外链、localhost 探针，
+  **没有**恢复任何授权校验，也没有新增许可证。
+- 结论：它仍是绕过授权/付费门禁的专有软件改写副本。按既有约束（不动
+  ShuffleDrummer 原 webroot 与域名校验）与用户「不自行绕过授权逻辑」的要求，
+  **本轮同样不部署、不备份覆盖**；设备 webroot 保持原版未改（md5 见上）。
+- 设备 shuffle 服务本轮实测健康：`:18090/` 200/183013B、`src/main.js`
+  200/152499B、`assets/drums-manifest.json` 200/34909B；stop→start 一次成功
+  （pid 29728 → 25774），reader pid 27903 全程未受影响。
+- 若要在 E1 上跑离线版，需要版权方给出的许可（或原版自带的离线授权方式）；
+  拿到后可按镜像 `server.py`/e1rs 静态站方式部署，届时再备份+md5+实测。
+
+### 12.4 声卡占用核实：drum ↔ shuffle **不共享声卡**；真正互斥的是 drum ↔ picoloop
+
+只读取证（`/proc/*/fd`、`/proc/asound`、二进制符号）：
+
+```
+card0_state=RUNNING  card0_owner=13466
+holder pid=13466 -> /dev/snd/pcmC0D0p cmd=./drumd --device hw:0,0 --base … --kit r808
+e1rs pid=27903 E1RS_BIND=0.0.0.0:18095   # 无任何 /dev/snd fd
+e1rs pid=29728 E1RS_BIND=0.0.0.0:18090   # 无任何 /dev/snd fd
+e1rs 二进制：snd_pcm_* 符号 0、libasound 0、"/dev/snd" 0
+设备 webroot src/main.js：AudioContext 1 处、new WebSocket 0 处
+```
+
+- drumd 以 `--device hw:0,0` 直开硬件（`drum/drumd.c:1020`
+  `snd_pcm_open(&pcm, device, SND_PCM_STREAM_PLAYBACK, 0)`），**独占**、无 dmix。
+- ShuffleDrummer 的声音在**手机/电脑浏览器**里由 WebAudio 渲染；E1 上的 e1rs 只是
+  静态文件服务，不碰 ALSA。因此「drum 与 shuffle 都占音卡」的前提**不成立**，
+  给这两者加互斥会无谓禁掉一个本来可用的组合（手机放 shuffle、E1 打鼓）。
+- 真正共享 codec 的是 **drumd ↔ picoloop**，`api.sh` 注释即写明「Two mutually
+  exclusive engines share the codec」，且**两个方向都已实现先停对方**：
+  - `start-drum.sh` 第 1 步 `control.sh stop`（先停 picoloop）再杀旧 drumd；
+  - `/api/launch action=start mode=synth` 分支若 drumd 在跑 → `launch_save_kit`
+    + `stop-drum.sh` → `control.sh start`；
+  - `launch_lock`（mkdir 原子锁）串行化并发启动，冲突返回 `409 busy`。
+  启动器按钮走的就是 `/api/launch` 与 `/api/shuffle`，UI 与接口天然一致，
+  **本轮无需新增互斥代码**。
+
+实测矩阵（144 curl + 设备 `/proc/asound` 快照，完整输出见会话
+`device/mutex-matrix.out`、`device/verify-kit.out`、`device/final-coexist.out`）：
+
+| 场景 | 接口返回 | 声卡归属 / 进程 |
+|---|---|---|
+| drum + shuffle 同时跑 | launch `changed:false`；shuffle `running:true pid 29728` | card0 owner=drumd；e1rs 无 snd fd |
+| 同时跑时打鼓 | `POST /api/drum?hit=0&vel=110` → `{"ok":true}`，`hits+1`、`peak=24582` | owner 不变；shuffle/reader 全 200 |
+| 重复启动同一边 | launch `changed:false`、shuffle `pid` 不变 | 无重启、无 rebind |
+| stop drum | `{"ok":true,"action":"stop","mode":"idle","changed":true}` | card0 status 空、**无任何 holder**（声卡确实释放） |
+| 再起 synth | `{"ok":true,"mode":"synth","changed":true}` | owner=picoloop 24506（后一轮 9194） |
+| synth→drum | `{"ok":true,"mode":"drum","changed":true}` | picoloop 消失，owner=drumd 28647（后一轮 13231） |
+| shuffle stop→start | stop `running:false`；start try1 `running:true pid 25774` | drum 全程持卡继续出声，reader pid 27903 不变 |
+
+全程 reader `:18095/` 200/36891B、`books.json` 200/1264B、FTP `running:true pid 17131`、
+drum `:18080/` 200/60262B。未重启设备，未动 E1RS_BIND 闸门。
+
+### 12.5 顺带修掉的真实缺陷：切引擎后鼓组被换成 `tom`（api.sh）
+
+- 现象：`launch_save_kit()` 用贪婪 `sed 's/.*"kit":"\([a-z0-9_]*\)".*/\1/p'`
+  取 state JSON 里的 kit，而 `presets` 数组列出了**所有**鼓组，贪婪匹配落到
+  最后一个（字母序最后的 `tom`）。于是 stop/start（含切 synth 再切回）后
+  鼓组被静默换成 tom。
+- 只读证明（当时运行 kit 为 r808）：
+
+```
+running_kit_top_level: "kit":"r808"
+greedy_sed_result:     tom
+first_match_result:    r808
+```
+
+- 修复：取**第一个** `"kit":"…"`（即运行态 kit）。
+- 备份：`/mnt/sdcard/e1-linux/e1web/api.sh.bak-kit-20261205-211857`
+- md5：`705f4a8677af41b5e8ce394d8198b453` → `f4ecbd5c8bd76452869b4ad08bae7563`
+- 实测：修复前 stop 后 `drum-kit.last=tom`；修复后 stop → `r808`，
+  起 synth（picoloop 9194 持卡）→ 再起 drum → `state.kit="r808"`、
+  `drumd.log: kit=r808 loaded 16/16 pads`、`drum-kit.last=r808`；
+  hit 仍 `{"ok":true}`、`peak=24582`；reader/shuffle/ftp 全 200。
+- api.sh 由 inetd 每请求重读，**无需重启服务**；`sh -n` 语法门通过。
+
+### 12.6 push 状态
+
+- 上一轮（commit `e8914bf`）的一次 plain push **失败**：GitHub 出口超时
+  300002ms、`PUSH_RC=128`，本地提交保留，未强推未 rebase。
+- 本轮提交后同样只执行**一次** plain push，结果以会话回报为准。
+
+### 12.7 未验证 / 待确认
+
+- 「同时跑时手机侧 shuffle 与设备鼓声是否互相听感干扰」需要人耳/真机浏览器音频，
+  本轮只证明了设备侧无共享声卡资源、无报错、无抢占；**未**做听感验证。
+- 启动器首页去 QR 后的**真实 DRM 像素截图**仍未取到（离屏 grabWindow 两次挂起，
+  已只杀 cmdline 含 `shot-home-live` 的离屏实例，未碰运行态 UI 链）；
+  现有证据为离屏 QtTest 20/20 + BASE/运行态 md5 一致。
+- drum.html 的可视化截图受 Browser 面板隐藏限制（`NATIVE_BROWSER_VIEWPORT_UNAVAILABLE`），
+  改用 320px iframe 度量与计算样式验证。
+- sd-auth2 镜像**未**在设备上运行过，其「14 项 handoff-verify 全 PASS」是镜像
+  自带文档的声称，本轮未复跑（不部署即不需要）。
+- picoloop 引擎本轮只验证了启停与声卡归属，未验证其音频内容正确性。
+
+### 12.8 可复跑命令（144 上；token 只进变量不回显）
+
+```sh
+TOK=$(adb -s 9bf85236432e9459 shell cat /mnt/sdcard/e1-linux/e1web/token | tr -d '\r\n')
+B=http://192.168.2.194:18080
+# 声卡归属与持有者（只读）
+adb -s 9bf85236432e9459 shell sh /tmp/state-snap.sh
+# 引擎切换（注意 /api/drum 的参数在 query，body 只带 csrf；写接口需 X-E1-Request）
+curl -s -X POST "$B/api/launch" -H 'X-E1-Request: 1' -d "csrf=$TOK&action=start&mode=synth"
+curl -s -X POST "$B/api/launch" -H 'X-E1-Request: 1' -d "csrf=$TOK&action=start&mode=drum"
+curl -s -X POST "$B/api/drum?hit=0&vel=110" -H 'X-E1-Request: 1' -d "csrf=$TOK"
+curl -s "$B/api/drum/state" | head -c 200
+# 本轮矩阵脚本（会话产物，在 144 /home/doro/reader-deploy/，不进 git）
+sh /home/doro/reader-deploy/mutex-drive.sh
+sh /home/doro/reader-deploy/verify-kit.sh
+sh /home/doro/reader-deploy/final-coexist.sh
+sh /home/doro/reader-deploy/sd-auth2-diff.sh
+```
+
+### 12.9 回滚
+
+- api.sh：`cp /mnt/sdcard/e1-linux/e1web/api.sh.bak-kit-20261205-211857 /mnt/sdcard/e1-linux/e1web/api.sh`（回到贪婪 kit 捕获的旧行为）。
+- drum.html：`cp drum.html.bak-ui-20261205-204910 drum.html`。
+- main.qml：`cp main.qml.bak-qr-20261205-205743 main.qml` 后跑
+  `/tmp/restart-launcher.sh`；测试回滚用 `tst_swipe.qml` 的上一版。
+- ShuffleDrummer webroot 本轮**未改动**，无需回滚。
