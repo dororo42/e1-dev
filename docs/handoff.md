@@ -1190,8 +1190,19 @@ sh /tmp/watch-strike.sh
 - 之前两次 plain push 均因 GitHub 出口超时/非快进被拒（本地 ahead 60 / remote ahead 24），
   本地提交 `e8914bf`、`784fafe` 保留，未强推未 rebase。
 - 本轮同步 repo 三个文件（`e1web/api.sh`、`e1web/drum.html`、
-  `picoloop-e1/tools/e1-ble-midi-bridge.sh`）+ 本 handoff， scoped commit 后
-  仍只执行**一次** plain push，结果以会话回报为准。
+  `picoloop-e1/tools/e1-ble-midi-bridge.sh`）+ 本 handoff，scoped commit
+  **`30cc1c0`**（repo md5 与设备逐一相同：397d20d7 / 6d413c19 / 04b9c924，
+  `sh -n` 双过）。
+- 本轮**唯一一次** plain push 结果：**被拒（non-fast-forward）**。
+
+```
+To https://github.com/dororo42/e1-dev.git
+ ! [rejected]        main -> main (non-fast-forward)
+git rev-list --left-right --count origin/main...main → 24  61
+```
+
+  即 remote ahead 24 / local ahead 61。按约束**未** force、**未** rebase、
+  **未** merge，本地提交 `30cc1c0` 完整保留；要上线需用户先决定如何整合远端 24 个提交。
 - 注意：repo worktree 里的 bridge 曾是一份**更旧的 123 行变体**
   （md5 `9a621360b82b49a2c696dcf4d4142e48`，未提交 M），与设备 261→270 行 lineage
   不同源；本轮以**设备上实测可用的 270 行修复版**覆盖，旧变体已另存
