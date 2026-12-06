@@ -118,14 +118,16 @@
       font-variant-numeric:tabular-nums}
  html[data-theme=pix] .volstep{border-radius:0;border-width:2px}
  html[data-theme=pix] .volstep .volbtn{border-radius:0}
- /* Preset transport: < and > flank a width-capped kit list.  The L chip sits
-    OUTSIDE the button, in a reserved lane above its top-right corner, so the
-    button face carries only the arrow and the current key.  List, buttons and
-    volume stepper share one 44px height and one bottom line. */
+ /* Preset transport: < and > flank a narrow kit list.  The L chip sits
+    OUTSIDE the button at its top-right, top edge flush with the button top
+    (never floating above it); 20px of right margin reserves its lane so it
+    can never overlap the list or the volume stepper.  List, buttons and
+    volume stepper share one 44px height and one bottom line; the volume
+    stepper sits immediately after the kit group (no grow, no auto margin). */
  .volrow{align-items:flex-end}
- .kitstep{display:flex;gap:6px;align-items:flex-end;min-width:0;flex:1 1 auto}
- .kitstep select{flex:1 1 auto;min-width:0;max-width:260px;height:44px;box-sizing:border-box}
- .kitnav{position:relative;display:flex;min-width:0;padding-top:20px}
+ .kitstep{display:flex;gap:6px;align-items:flex-end;min-width:0;flex:0 1 auto}
+ .kitstep select{flex:0 0 auto;width:130px;max-width:130px;height:44px;box-sizing:border-box}
+ .kitnav{position:relative;display:flex;min-width:0;margin-right:20px}
  .kitbtn{display:flex;flex-direction:column;align-items:center;justify-content:center;
       gap:1px;min-width:48px;height:44px;box-sizing:border-box;padding:4px 8px;
       line-height:1;touch-action:manipulation}
@@ -138,7 +140,8 @@
  .kitbtn.on{border-color:var(--acc2);box-shadow:0 0 0 1px var(--acc2)}
  .kitbtn.on .ka{color:var(--acc2)}
  .kitnav .learnbtn.kl{min-width:18px;min-height:18px;width:18px;height:18px;
-      font-size:9px;padding:0;top:0;right:0;display:flex;align-items:center;justify-content:center}
+      font-size:9px;padding:0;top:0;left:calc(100% + 2px);right:auto;
+      display:flex;align-items:center;justify-content:center}
  .volstep{height:44px;box-sizing:border-box}
  .kitstep.flash select{border-color:var(--acc2);box-shadow:0 0 0 2px var(--acc2)}
  html[data-theme=pix] .kitbtn{border-width:2px}
@@ -175,7 +178,7 @@
  .helpbody{grid-column:1/-1;grid-row:2;line-height:1.6;
       border:1px solid var(--line2);background:var(--deep);
       border-radius:calc(var(--radius) - 4px);padding:8px}
- .themegroup{display:flex;align-items:center;gap:6px}
+ .themegroup{display:flex;flex-direction:column;align-items:center;gap:4px}
  .tlabel{font-size:11px;color:var(--dim);white-space:nowrap}
  .chips{display:flex;gap:6px;flex-wrap:nowrap}
  .chip{flex:0 0 auto;font-size:11px;line-height:1;padding:4px 8px;border-radius:999px;
@@ -247,7 +250,7 @@
   .volstep .volbtn{min-height:40px}
   .volstep output{min-height:40px}
   .kitbtn{min-height:40px}
-  .kitstep select{max-width:210px}
+  .kitstep select{width:105px;max-width:105px;font-size:12px;padding:4px 2px}
  }
 
  /* ---- 320px handheld: 40px targets, no horizontal scroll ---------- */
@@ -282,7 +285,7 @@
   .kitbtn{min-width:40px;padding:4px 4px}
   .kitbtn .ka{font-size:16px}
   .kitbtn .kv{font-size:8px;max-width:38px}
-  .kitstep select{font-size:12px;padding:4px 2px;max-width:170px}
+  .kitstep select{font-size:11px;padding:4px 2px;width:94px;max-width:94px}
  }
 </style>
 </head>
