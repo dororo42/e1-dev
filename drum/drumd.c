@@ -645,6 +645,9 @@ static int map_valid(const char *s)
     }
 }
 
+static int pad_has_key(const char *map, const char *key);
+static int claim_key_locked(int pad, const char *key);
+
 static void load_map(void)
 {
     char path[512], line[128];
@@ -665,6 +668,38 @@ static void load_map(void)
             snprintf(mapping[pad], sizeof(mapping[pad]), "%s", eq);
     }
     fclose(f);
+}
+
+/* A key may belong to only one pad.  Files written by older builds (or by a
+ * hand edit) can hold the same note on two pads; find_pad() then always picks
+ * the lowest index and the other pad stays silent.  Normalise once at load:
+ * the highest pad index keeps the key, every lower holder is released. */
+static void dedupe_map(void)
+{
+    int i, changed = 0;
+    for (i = MAX_PADS - 1; i >= 0; i--) {
+        char list[40];
+        const char *p;
+        if (!mapping[i][0]) continue;
+        snprintf(list, sizeof(list), "%s", mapping[i]);
+        for (p = list;;) {
+            const char *comma = strchr(p, ',');
+            size_t len = comma ? (size_t)(comma - p) : strlen(p);
+            char one[16];
+            if (len && len < sizeof(one)) {
+                memcpy(one, p, len);
+                one[len] = 0;
+                if (claim_key_locked(i, one)) changed = 1;
+            }
+            if (!comma) break;
+            p = comma + 1;
+        }
+    }
+    if (changed) {
+        save_map();
+        fprintf(stderr, "drumd: released duplicate key holders in drum.map.conf"
+                        " (highest pad index wins)\n");
+    }
 }
 
 /* SMC-PAD's 16 pads report notes 52..67.  The new default maps them 1:1
@@ -750,6 +785,40 @@ static int find_pad(const char *key)
     return -1;
 }
 
+/* Give `key` exclusively to `pad`: strip it from every other pad's comma
+ * list, leaving a pad with no keys unmapped ("").  Caller holds slock.
+ * Returns how many other pads were released. */
+static int claim_key_locked(int pad, const char *key)
+{
+    int i, released = 0;
+    size_t kl = strlen(key);
+    if (!kl || pad < 0 || pad >= MAX_PADS) return 0;
+    for (i = 0; i < MAX_PADS; i++) {
+        char out[40];
+        const char *p;
+        size_t used = 0;
+        if (i == pad || !mapping[i][0] || !pad_has_key(mapping[i], key)) continue;
+        out[0] = 0;
+        for (p = mapping[i];;) {
+            const char *comma = strchr(p, ',');
+            size_t len = comma ? (size_t)(comma - p) : strlen(p);
+            if (!(len == kl && !strncmp(p, key, kl))) {
+                if (used && used + 1 < sizeof(out)) out[used++] = ',';
+                if (used + len < sizeof(out)) {
+                    memcpy(out + used, p, len);
+                    used += len;
+                    out[used] = 0;
+                }
+            }
+            if (!comma) break;
+            p = comma + 1;
+        }
+        snprintf(mapping[i], sizeof(mapping[i]), "%s", out);
+        released++;
+    }
+    return released;
+}
+
 static int last_hit_ms[MAX_PADS];
 
 static void midi_note(int note, int vel, int on)
@@ -761,12 +830,21 @@ static void midi_note(int note, int vel, int on)
         snprintf(msg, sizeof(msg), "%d %d", note, vel);
         pthread_mutex_lock(&slock);
         if (learning >= 0) {
-            snprintf(mapping[learning], sizeof(mapping[learning]), "%s", key);
+            /* Preempt: the struck key belongs to this pad alone.  Any older
+             * holder is released first, so the new binding is never shadowed
+             * by a lower-index pad and never silently ignored. */
+            int lp = learning, rel = claim_key_locked(lp, key);
+            if (rel) {
+                char pm[40];
+                snprintf(pm, sizeof(pm), "%s>%d x%d", key, lp, rel);
+                push_event_locked("preempt", pm);
+            }
+            snprintf(mapping[lp], sizeof(mapping[lp]), "%s", key);
             push_event_locked("learn", msg);
             learning = -1;
             pthread_mutex_unlock(&slock);
             save_map();
-            trigger_pad(find_pad(key), vel);
+            trigger_pad(lp, vel);
             write_state();
             return;
         }
@@ -787,12 +865,18 @@ static void midi_cc(int cc, int val)
     snprintf(msg, sizeof(msg), "%d %d", cc, val);
     pthread_mutex_lock(&slock);
     if (learning >= 0) {
-        snprintf(mapping[learning], sizeof(mapping[learning]), "%s", key);
+        int lp = learning, rel = claim_key_locked(lp, key);
+        if (rel) {
+            char pm[40];
+            snprintf(pm, sizeof(pm), "%s>%d x%d", key, lp, rel);
+            push_event_locked("preempt", pm);
+        }
+        snprintf(mapping[lp], sizeof(mapping[lp]), "%s", key);
         push_event_locked("learn", msg);
         learning = -1;
         pthread_mutex_unlock(&slock);
         save_map();
-        trigger_pad(find_pad(key), 90);
+        trigger_pad(lp, 90);
         write_state();
         return;
     }
@@ -949,7 +1033,31 @@ static void cmd_line(char *line)
         if (strcmp(av[2], "-") && !map_valid(av[2])) return;
         pthread_mutex_lock(&slock);
         if (!strcmp(av[2], "-")) mapping[pad][0] = 0;
-        else snprintf(mapping[pad], sizeof(mapping[pad]), "%s", av[2]);
+        else {
+            /* Same exclusive-ownership rule as learn: release every other
+             * holder of each key before assigning the list to this pad. */
+            char list[40], one[16];
+            const char *p;
+            int rel = 0;
+            snprintf(list, sizeof(list), "%s", av[2]);
+            for (p = list;;) {
+                const char *comma = strchr(p, ',');
+                size_t len = comma ? (size_t)(comma - p) : strlen(p);
+                if (len && len < sizeof(one)) {
+                    memcpy(one, p, len);
+                    one[len] = 0;
+                    rel += claim_key_locked(pad, one);
+                }
+                if (!comma) break;
+                p = comma + 1;
+            }
+            snprintf(mapping[pad], sizeof(mapping[pad]), "%s", av[2]);
+            if (rel) {
+                char pm[40];
+                snprintf(pm, sizeof(pm), "pad%d x%d", pad, rel);
+                push_event_locked("preempt", pm);
+            }
+        }
         learning = -1;
         seq_no++;
         {
@@ -1003,6 +1111,7 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
 
     load_map();
+    dedupe_map();
     seed_default_map();
     load_sound_cfg();
     if (load_kit(kit_name) != 0)
