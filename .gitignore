@@ -18,3 +18,18 @@ __pycache__/
 
 # rust build output
 experiments/e1rs/target/
+
+# device data and large assets - never commit
+readerserver/
+books/
+books.json
+book.json
+shuffle/
+webroot/
+sd-auth/
+sd-auth2/
+tmp/
+*.xapk
+*.epub
+*.mobi
+*.azw3
