@@ -225,6 +225,12 @@ fn handle(
         _ => return,
     };
 
+    // LAN clients of the ShuffleDrummer page are live use of the device; the
+    // launcher's own status polls arrive over loopback and never count.
+    if !peer.ip().is_loopback() {
+        util::touch_activity();
+    }
+
     // Ticket minting must stay reachable from the expired-link page, which
     // has no credential yet.  It is a POST so a page prefetch cannot burn a
     // ticket.
@@ -436,7 +442,7 @@ fn handle(
         return;
     }
 
-    let status = route(&mut stream, &req, &path, cfg, &hub, &midi, start);
+    let status = route(&mut stream, &req, &path, peer, cfg, &hub, &midi, start);
     log::line(&format!("{} {} {} {}", peer, req.method, path, status));
 }
 
@@ -553,6 +559,7 @@ fn route(
     stream: &mut TcpStream,
     req: &Request,
     path: &str,
+    peer: std::net::SocketAddr,
     cfg: &Config,
     hub: &Arc<Hub>,
     midi: &Arc<Midi>,
@@ -565,7 +572,15 @@ fn route(
                     let (id, rx) = hub.subscribe();
                     match stream.try_clone() {
                         Ok(s) => {
-                            let _ = ws::serve(s, hub.clone(), id, rx);
+                            // Frames on the socket are the client heartbeat;
+                            // keep the launcher awake for their lifetime.
+                            let _ = ws::serve(
+                                s,
+                                hub.clone(),
+                                id,
+                                rx,
+                                !peer.ip().is_loopback(),
+                            );
                             101
                         }
                         Err(_) => {

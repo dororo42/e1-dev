@@ -3,8 +3,8 @@
 # (the hook read by /usr/bin/SogouLunch.sh) on every boot by default.
 #
 # Exit-code contract with the hook:
-#   0      user pressed "恢复原生界面"/"退出" -> native for the rest of boot
-#   other  startup failure / crash           -> native, respawn retries later
+#   42     explicit native choice / idle timeout -> native for this boot
+#   other  startup failure / crash              -> hook handles fallback
 BASE=/userdata/system/launcher
 # E1_LAUNCHER_RT lets a test instance use its own runtime dir (token.js) so it
 # never disturbs the launcher that is on screen.
@@ -15,10 +15,40 @@ WEB=/mnt/sdcard/e1-linux/e1web
 PATH=/usr/sbin:/sbin:/usr/bin:/bin:${PATH:-}
 export PATH
 
-mkdir -p "$RT"
-chmod 700 "$RT"
 touch "$LOG"
 chmod 600 "$LOG"
+# A second UI can open card0 and the same evdev devices without owning the
+# display. Never launch behind native or overwrite a live runtime directory.
+for p in $(pidof SogouE1 qmlscene 2>/dev/null); do
+    exe=$(readlink "/proc/$p/exe" 2>/dev/null || :)
+    if [ "$exe" = /usr/bin/SogouE1 ] ||
+       { [ "${exe##*/}" = qmlscene ] &&
+         tr '\0' '\n' < "/proc/$p/cmdline" 2>/dev/null | grep -Fxq "$RT/main.qml"; }; then
+        echo "[run] refuse concurrent UI pid=$p; restart through existing UI hook" >>"$LOG"
+        exit 75
+    fi
+done
+mkdir -p "$RT"
+chmod 700 "$RT"
+QPID=
+KEEP_PID=
+cleanup_ui() {
+    if [ -n "$QPID" ] && kill -0 "$QPID" 2>/dev/null; then
+        kill -TERM "$QPID" 2>/dev/null || :
+        sleep 1
+        kill -0 "$QPID" 2>/dev/null && kill -KILL "$QPID" 2>/dev/null
+        wait "$QPID" 2>/dev/null || :
+    fi
+    if [ -n "$KEEP_PID" ]; then
+        kill "$KEEP_PID" 2>/dev/null || :
+        wait "$KEEP_PID" 2>/dev/null || :
+    fi
+    rm -rf "$RT"
+}
+trap cleanup_ui EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
 TOK=$(cat "$WEB/token" 2>/dev/null || :)
 case "$TOK" in ''|*[!0-9a-fA-F]*) TOK= ;; esac
 IDLE=${E1_LAUNCHER_IDLE:-300}
@@ -290,28 +320,40 @@ ensure_bt >>"$LOG" 2>&1 &
 (
     while kill -0 "$QPID" 2>/dev/null; do
         sleep 30
+        kill -0 "$QPID" 2>/dev/null || break
         ensure_adb
         ensure_bt
     done
 ) >/dev/null 2>&1 &
+KEEP_PID=$!
 
-# Startup watchdog: if the window never takes /dev/dri/card0, kill it so the
-# hook can restore the native UI instead of leaving a black screen.
+# Opening card0 proves nothing: both UIs can hold an fd, only one is master.
+# The table on this kernel is: command pid dev master authenticated uid magic.
+# Fail closed when debugfs is unavailable instead of claiming takeover.
+drm_master() {
+    [ -r "$2" ] || return 1
+    awk -v p="$1" '$2 == p && $4 == "y" { found=1 } END { exit !found }' "$2"
+}
 i=0
 while [ "$i" -lt 15 ]; do
     kill -0 "$QPID" 2>/dev/null || break
-    ls -l "/proc/$QPID/fd" 2>/dev/null | grep -q 'dri/card0' && break
+    drm_master "$QPID" /sys/kernel/debug/dri/0/clients && break
     sleep 1
     i=$((i + 1))
 done
-if kill -0 "$QPID" 2>/dev/null && ! ls -l "/proc/$QPID/fd" 2>/dev/null | grep -q 'dri/card0'; then
-    echo "[run] no DRM takeover after ${i}s, killing launcher" >>"$LOG"
-    kill -TERM "$QPID" 2>/dev/null
-    sleep 1
-    kill -KILL "$QPID" 2>/dev/null
+if kill -0 "$QPID" 2>/dev/null; then
+    if drm_master "$QPID" /sys/kernel/debug/dri/0/clients; then
+        echo "[run] DRM master confirmed pid=$QPID" >>"$LOG"
+    else
+        echo "[run] no DRM master after ${i}s, stopping launcher" >>"$LOG"
+        kill -TERM "$QPID" 2>/dev/null
+        sleep 1
+        kill -0 "$QPID" 2>/dev/null && kill -KILL "$QPID" 2>/dev/null
+    fi
 fi
 
 wait "$QPID"
 rc=$?
-rm -rf "$RT"
+echo "[run] qmlscene pid=$QPID exit=$rc" >>"$LOG"
+QPID=
 exit $rc

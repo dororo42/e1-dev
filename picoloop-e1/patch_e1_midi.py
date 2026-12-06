@@ -35,6 +35,9 @@ static int e1_cmd_fd_global = -1;
 static int e1_midi_status = 0;
 static int e1_midi_state = 0;
 static int e1_midi_note = 0;
+static int e1_midi_data[2] = {0, 0};
+static int e1_midi_data_n = 0;
+static int e1_midi_data_left = 2;
 static FILE *e1_midi_log = NULL;
 static int e1_machine_ready = 0;
 static int e1_poll_ctr = 0;
@@ -45,6 +48,13 @@ static int e1_cmd_len = 0;
 static int e1_cmd_overflow = 0;
 static time_t e1_midi_last_s = 0;
 static unsigned char e1_note_mode[128]; /* 0 off, 1 live, 2 grid */
+/* Watchdog: a live note that never receives its off (lost pointer event,
+   dropped BLE notification) is released after this many seconds.  The pad
+   is a tap device; a legitimate hold longer than this is not expected. */
+#define E1_NOTE_WATCHDOG_SEC 8
+static unsigned char e1_note_held[128];
+static time_t e1_note_since[128];
+static int e1_wd_ctr = 0;
 
 /* ---- live tone tuning -------------------------------------------------
    /tmp/e1-tone.conf holds "key=value" pairs (whitespace/newline
@@ -123,23 +133,27 @@ static int e1_parse_int(const char *s, int lo, int hi, int fallback)
 }
 
 /* ---- midi learn ring -------------------------------------------------
-   last 24 parsed note/cc events, exported in state.json so the web UI can
-   show what the pad actually sends (MIDI learn without the pad nearby). */
-static char e1_ev[24][32];
+   last 64 parsed note/cc events, exported in state.json so the web UI can
+   show what the pad actually sends (MIDI learn without the pad nearby).
+   64 entries keep a CC visible for several UI polls even while the pad
+   streams notes; with 24 the CC35 knob event used to be evicted before
+   the PADMAP page could capture it. */
+#define E1_EV_MAX 64
+static char e1_ev[E1_EV_MAX][32];
 static int e1_ev_n = 0;
 
 static void e1_ev_add(const char *s)
 {
   e1_midi_seq++;
-  if (e1_ev_n < 24)
+  if (e1_ev_n < E1_EV_MAX)
     {
       snprintf(e1_ev[e1_ev_n], sizeof(e1_ev[0]), "%lu:%s", e1_midi_seq, s);
       e1_ev_n++;
     }
   else
     {
-      memmove(e1_ev[0], e1_ev[1], 23 * sizeof(e1_ev[0]));
-      snprintf(e1_ev[23], sizeof(e1_ev[0]), "%lu:%s", e1_midi_seq, s);
+      memmove(e1_ev[0], e1_ev[1], (E1_EV_MAX - 1) * sizeof(e1_ev[0]));
+      snprintf(e1_ev[E1_EV_MAX - 1], sizeof(e1_ev[0]), "%lu:%s", e1_midi_seq, s);
     }
 }
 
@@ -374,6 +388,16 @@ static void e1_trigger_on_track(int t, int note, int velocity, bool note_on)
       m->setI(TRIG_TIME_DURATION, tn->duration);
       m->setI(NOTE_ON, 1);
     }
+  if (note >= 0 && note < 128)
+    {
+      if (note_on)
+        {
+          e1_note_held[note] = 1;
+          e1_note_since[note] = time(NULL);
+        }
+      else
+        e1_note_held[note] = 0;
+    }
 }
 
 static void e1_grid_set(int t, int i, int on)
@@ -397,6 +421,37 @@ static void e1_track_clear(int t)
   if (t < 0 || t >= TRACK_MAX) return;
   std::lock_guard<std::mutex> guard(lock_audiocallback);
   for (i = 0; i < MAX_STEP_PER_TRACK; i++) P[t].getPatternElement(i).set(NOTE_ON, 0);
+}
+
+/* Release every live voice (CC 120/123 and the hard panic command). */
+static void e1_all_notes_off(void)
+{
+  int t, i;
+  std::lock_guard<std::mutex> guard(lock_audiocallback);
+  for (t = 0; t < TRACK_MAX; t++)
+    if (t < (int)M.size() && M[t] != NULL) M[t]->setI(NOTE_ON, 0);
+  for (i = 0; i < 128; i++) e1_note_held[i] = 0;
+}
+
+/* One-key silence: release voices, stop the sequencer and kill any FX
+   feedback tail.  Used by the web PANIC button / "panic" command. */
+static void e1_panic(void)
+{
+  int t, i;
+  std::lock_guard<std::mutex> guard(lock_audiocallback);
+  for (t = 0; t < TRACK_MAX; t++)
+    if (t < (int)M.size() && M[t] != NULL) M[t]->setI(NOTE_ON, 0);
+  for (i = 0; i < 128; i++) e1_note_held[i] = 0;
+  for (t = 0; t < TRACK_MAX && t < (int)FX.size(); t++)
+    if (FX[t] != NULL)
+      {
+        FX[t]->setDepth(0);
+        FX[t]->setSpeed(0);
+      }
+  e1_tone.fx_depth = 0;
+  e1_tone.fx_speed = 0;
+  mmc_stop = 1;
+  e1_ev_add("panic");
 }
 
 static void e1_knob_apply(int param, int val)
@@ -484,6 +539,9 @@ static void e1_midi_cc(int cc, int val)
   snprintf(ev, sizeof(ev), "cc %d %d", cc, val);
   e1_ev_add(ev);
 
+  /* CC 120 (all sound off) / 123 (all notes off). */
+  if (cc == 120 || cc == 123) { e1_all_notes_off(); return; }
+
   /* SMC-PAD function buttons send CC 25..29 as 127/0 pulses. */
   if (val >= 64)
     {
@@ -511,6 +569,27 @@ static void e1_midi_reset_state(void)
   e1_midi_state = 0;
   e1_midi_status = 0;
   e1_midi_note = 0;
+  e1_midi_data_n = 0;
+  e1_midi_data_left = 2;
+}
+
+/* Dispatch one complete channel message.  Program change (0xC0) and channel
+   pressure (0xD0) carry a single data byte; the old parser always waited
+   for two, so a D9 aftertouch packet from the pad left it permanently one
+   byte out of sync and turned later notify bytes into phantom notes. */
+static void e1_midi_dispatch(void)
+{
+  int st = e1_midi_status & 0xF0;
+  if (e1_midi_data_n < 1) return;
+  if (st == 0xB0 && e1_midi_data_n >= 2)
+    e1_midi_cc(e1_midi_data[0], e1_midi_data[1]);
+  else if (st == 0x90 && e1_midi_data_n >= 2)
+    {
+      if (e1_midi_data[1] > 0) e1_handle_note(e1_midi_data[0], e1_midi_data[1], true);
+      else e1_handle_note(e1_midi_data[0], 0, false);
+    }
+  else if (st == 0x80 && e1_midi_data_n >= 2)
+    e1_handle_note(e1_midi_data[0], e1_midi_data[1], false);
 }
 
 static void e1_midi_consume_byte(unsigned char b)
@@ -522,10 +601,7 @@ static void e1_midi_consume_byte(unsigned char b)
 
   /* System real-time (0xF8-0xFF) may interleave anywhere: ignore.
      0xF0 starts a sysex dump (the SMC-PAD sends F0 7F 7F 06 04 F7 device
-     inquiries) — swallow it until 0xF7; treating F0 as a status byte made
-     the parser fire bogus notes from the payload bytes. */
-  /* BLE MIDI header bytes (0x80..0xBF) carry a 6-bit timestamp; they are
-     not 0xF8 system real-time, so the global 0xF8 filter remains valid. */
+     inquiries) — swallow it until 0xF7. */
   if (b >= 0xF8) return;
   if (b == 0xF0) { e1_midi_state = 5; return; }
   if (b == 0xF7) { e1_midi_reset_state(); return; }
@@ -534,28 +610,51 @@ static void e1_midi_consume_byte(unsigned char b)
   switch (e1_midi_state)
     {
     case 0:
-      if (b & 0x80) e1_midi_state = 1;
+      /* BLE MIDI packet header: 0x80..0xBF with the high bit set. */
+      if (b >= 0x80 && b <= 0xBF) e1_midi_state = 1;
       break;
     case 1:
-      e1_midi_state = 2;
+      /* Timestamp: 13-bit, bit6 set means another timestamp byte follows. */
+      if (!(b & 0x40)) e1_midi_state = 2;
       break;
     case 2:
-      if (b & 0x80) { if ((b & 0xf0) <= 0xE0) { e1_midi_status = b; e1_midi_state = 3; } else e1_midi_state = 0; }
-      else if (e1_midi_status) { e1_midi_note = b; e1_midi_state = 4; }
+      if (b >= 0x80 && b <= 0xEF)
+        {
+          e1_midi_status = b;
+          e1_midi_data_left = ((b & 0xF0) == 0xC0 || (b & 0xF0) == 0xD0) ? 1 : 2;
+          e1_midi_data_n = 0;
+          e1_midi_state = 3;
+        }
+      else if (b < 0x80 && e1_midi_status)
+        {
+          /* Running status inside the packet. */
+          e1_midi_data_n = 0;
+          e1_midi_state = 3;
+          e1_midi_data[e1_midi_data_n++] = b;
+          if (e1_midi_data_n >= e1_midi_data_left)
+            {
+              e1_midi_dispatch();
+              e1_midi_state = 0;
+              e1_midi_data_n = 0;
+            }
+        }
+      else e1_midi_state = 0;
       break;
     case 3:
-      if (b & 0x80) { if ((b & 0xf0) <= 0xE0) e1_midi_status = b; else e1_midi_state = 0; }
-      else { e1_midi_note = b; e1_midi_state = 4; }
-      break;
-    case 4:
-      if (b & 0x80) { if ((b & 0xf0) <= 0xE0) { e1_midi_status = b; e1_midi_state = 3; } else e1_midi_state = 0; }
+      if (b & 0x80)
+        {
+          /* Malformed/next packet without a complete message: resync. */
+          e1_midi_reset_state();
+        }
       else
         {
-          int st = e1_midi_status & 0xf0;
-          if (st == 0xB0) e1_midi_cc(e1_midi_note, b);
-          else if (st == 0x90 && b > 0) e1_handle_note(e1_midi_note, b, true);
-          else if (st == 0x80 || (st == 0x90 && b == 0)) e1_handle_note(e1_midi_note, b, false);
-          e1_midi_state = 0;
+          e1_midi_data[e1_midi_data_n++] = b;
+          if (e1_midi_data_n >= e1_midi_data_left)
+            {
+              e1_midi_dispatch();
+              e1_midi_state = 0;
+              e1_midi_data_n = 0;
+            }
         }
       break;
     }
@@ -606,6 +705,8 @@ static void e1_cmd_exec(char *line)
     }
   else if (!strcmp(av[0], "clr") && ac > 1)
     e1_track_clear(atoi(av[1]));
+  else if (!strcmp(av[0], "panic"))
+    e1_panic();
   else if (!strcmp(av[0], "trig") && ac > 3 && (!strcmp(av[3], "on") || !strcmp(av[3], "off")))
     e1_trigger_on_track(e1_parse_int(av[1], 0, TRACK_MAX - 1, 0),
                         e1_parse_int(av[2], 0, 127, 0), 96,
@@ -758,6 +859,25 @@ static void e1_midi_poll(void)
         }
     }
 
+  /* Note-off watchdog: ~200 ms cadence.  A note-on that never gets an off
+     (lost pointerup, slided-off touch, dropped BLE notification, bridge
+     killed mid-note) is released here, so no path can sustain forever. */
+  if (++e1_wd_ctr >= 200)
+    {
+      int i;
+      time_t now = time(NULL);
+      e1_wd_ctr = 0;
+      for (i = 0; i < 128; i++)
+        if (e1_note_held[i] && now - e1_note_since[i] >= E1_NOTE_WATCHDOG_SEC)
+          {
+            char ev[32];
+            e1_trigger_on_track(0, i, 0, false);
+            e1_note_held[i] = 0;
+            snprintf(ev, sizeof(ev), "watchdog %d off", i);
+            e1_ev_add(ev);
+          }
+    }
+
   /* ~200 ms at the 1 ms seq() cadence */
   if (++e1_poll_ctr >= 200)
     {
@@ -769,6 +889,13 @@ static void e1_midi_poll(void)
 
 '''
 src = src.replace(marker, midi_code + marker, 1)
+
+# Headless E1 has no screen: starting the sequencer automatically made the
+# node play the last pattern as soon as the web UI (re)started the engine.
+# Default to stopped; PLAY (web button / pad CC27) starts it explicitly.
+if "int sequencer_playing=1;" not in src:
+    raise SystemExit("sequencer_playing default not found")
+src = src.replace("int sequencer_playing=1;", "int sequencer_playing=0;", 1)
 
 call_anchor = "      handle_key();\n#endif\n      \n      seq_update_multiple_time_by_step();\n"
 if call_anchor not in src:

@@ -25,6 +25,29 @@ pid_valid() {
     return 1
 }
 
+# Kill processes whose /proc/pid/comm starts with $2 and whose cmdline
+# contains $1.  Needed because setsid can detach the real worker from the pid
+# recorded by the shell ($!), and because a bridge/engine can outlive a stale
+# pidfile.  Matching comm (not just cmdline) keeps a caller such as
+# `sh -c '... picoloop_e1_headless ...'` from killing itself.
+kill_strays() {
+    needle=$1
+    prefix=$2
+    for d in /proc/[0-9]*; do
+        [ -d "$d" ] || continue
+        p=${d#/proc/}
+        [ "$p" = "$$" ] && continue
+        c=$(cat "$d/comm" 2>/dev/null || :)
+        case "$c" in
+            "$prefix"*) ;;
+            *) continue ;;
+        esac
+        if tr '\0' ' ' < "$d/cmdline" 2>/dev/null | grep -q "$needle"; then
+            kill -TERM "$p" 2>/dev/null || :
+        fi
+    done
+}
+
 acquire_lock() {
     n=0
     while [ "$n" -lt 3 ]; do
@@ -96,21 +119,34 @@ start_engine() {
     if pid_valid "$BASE/picoloop.pid" 'picoloop_e1_headless'; then
         printf 'picoloop already running\n'
     else
+        # Stale pidfile or an untracked setsid child: clear all of them so
+        # only one engine can own hw:0,0.
+        kill_strays picoloop_e1_headless picoloop_e1_h
+        sleep 1
         (
             cd "$AUDIO"
             exec setsid nohup ./picoloop_e1_headless
         ) >"$BASE/picoloop.log" 2>&1 &
         printf '%s\n' "$!" > "$BASE/picoloop.pid"
+        # A freshly started headless engine must be silent until the user
+        # presses PLAY (web button or pad CC27).  The rebuilt binary already
+        # defaults to stopped; this also covers older binaries.
+        ( sleep 1; printf 'play 0\n' > "$CMD_FIFO" ) </dev/null >/dev/null 2>&1 &
     fi
 
     sleep 2
     if pid_valid "$BASE/bridge.pid" 'e1-ble-midi-bridge.sh'; then
         printf 'bridge already running\n'
     else
+        # One bridge only: drop any untracked instance before starting.
+        kill_strays e1-ble-midi-bridge.sh e1-ble-midi-br
+        sleep 1
         # Run from RAM: busybox ash re-reads the script from disk while the
         # supervisor loop runs, and /mnt/sdcard has logged ext2 read errors.
         cp "$AUDIO/tools/e1-ble-midi-bridge.sh" /tmp/e1-ble-midi-bridge.sh
         chmod 755 /tmp/e1-ble-midi-bridge.sh
+        cp "$AUDIO/tools/e1-ble-midi-filter.awk" /tmp/e1-ble-midi-filter.awk
+        chmod 644 /tmp/e1-ble-midi-filter.awk
         (
             exec setsid nohup /tmp/e1-ble-midi-bridge.sh
         ) >"$BASE/bridge.log" 2>&1 &
@@ -122,6 +158,10 @@ start_engine() {
 stop_engine() {
     kill_pidfile "$BASE/bridge.pid" 'e1-ble-midi-bridge.sh'
     kill_pidfile "$BASE/picoloop.pid" 'picoloop_e1_headless'
+    # Safety net for stale pidfiles: a stop request must always free the
+    # sound card and cut MIDI injection.
+    kill_strays e1-ble-midi-bridge.sh e1-ble-midi-br
+    kill_strays picoloop_e1_headless picoloop_e1_h
     printf 'stopped\n'
 }
 

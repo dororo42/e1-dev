@@ -13,6 +13,7 @@ Item {
     signal backClicked()
     signal refreshClicked()
     signal activity()
+    signal contact(bool down)
 
     onBitsChanged: qrCanvas.requestPaint()
     onGridSizeChanged: qrCanvas.requestPaint()
@@ -32,7 +33,7 @@ Item {
         z: -1
         onClicked: activity()
         property real startX: 0
-        onPressed: { activity(); startX = mouse.x; dragging = true }
+        onPressed: { qrRoot.contact(true); activity(); startX = mouse.x; dragging = true }
         onPositionChanged: {
             if (!dragging) return
             var d = mouse.x - startX
@@ -41,11 +42,13 @@ Item {
             dragX = d
         }
         onReleased: {
+            qrRoot.contact(false)
+            activity()
             dragging = false
             if (dragX > 56) backClicked()
             dragX = 0
         }
-        onCanceled: { dragging = false; dragX = 0 }
+        onCanceled: { qrRoot.contact(false); activity(); dragging = false; dragX = 0 }
     }
 
     Item {
@@ -63,10 +66,12 @@ Item {
                 color: "#e6f0f6"
                 font.pixelSize: 12
             }
-            MouseArea {
+            TapArea {
                 id: maB
                 anchors.fill: parent
-                onClicked: { activity(); backClicked() }
+                onActivity: qrRoot.activity()
+                onContact: qrRoot.contact(down)
+                onTapped: qrRoot.backClicked()
             }
         }
 
@@ -91,10 +96,12 @@ Item {
                 color: "#e6f0f6"
                 font.pixelSize: 12
             }
-            MouseArea {
+            TapArea {
                 id: maR
                 anchors.fill: parent
-                onClicked: { activity(); refreshClicked() }
+                onActivity: qrRoot.activity()
+                onContact: qrRoot.contact(down)
+                onTapped: qrRoot.refreshClicked()
             }
         }
 

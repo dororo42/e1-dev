@@ -970,6 +970,12 @@ case "$path" in
         [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
         has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
         ;;
+    /api/poweroff)
+        # Destructive: stop the web services and power the device off.  Local
+        # writes are already gated by CSRF; the launcher sends the same token.
+        [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
+        has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
+        ;;
     *)
         reply '404' 'text/plain' 'not found'
         exit 0
@@ -2328,6 +2334,19 @@ EOF
         ' "$TMP")
         rm -f "$TMP"
         reply '200' 'application/json; charset=utf-8' "$body"
+        ;;
+    /api/poweroff)
+        # Answer before anything goes down.  The stop+sync+poweroff helper runs
+        # in its own session so an inetd hangup or the service stops cannot
+        # abort it.  It keeps its own log; this request returns immediately.
+        if command -v setsid >/dev/null 2>&1; then
+            setsid sh -c 'sleep 2; exec sh "$0"' "$BASE/poweroff.sh" \
+                </dev/null >>"$BASE/poweroff.log" 2>&1 &
+        else
+            ( sleep 2; exec sh "$BASE/poweroff.sh" ) \
+                </dev/null >>"$BASE/poweroff.log" 2>&1 &
+        fi
+        reply '200' 'application/json; charset=utf-8' '{"ok":true,"action":"poweroff"}'
         ;;
     /api/control)
         case "$body_in" in

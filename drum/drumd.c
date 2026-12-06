@@ -51,6 +51,23 @@
 #define MAX_PRESETS  256
 #define PRESET_JSON_MAX 24576
 
+/* LAN-side activity stamp shared with api.sh/e1rs: the launcher's idle timer
+ * keeps the UI up while a phone is playing.  BLE-MIDI traffic never passes
+ * through the HTTP API, so drumd is the only source for it.  Best effort;
+ * a blocked/full /tmp must never disturb audio. */
+static void note_activity(void)
+{
+    const char *path = getenv("E1_ACTIVITY_FILE");
+    char buf[32];
+    int fd, n;
+    if (!path || !*path) path = "/tmp/e1-activity";
+    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    n = snprintf(buf, sizeof(buf), "%ld\n", (long)time(NULL));
+    if (n > 0) (void)!write(fd, buf, (size_t)n);
+    close(fd);
+}
+
 struct sample {
     int16_t *st;          /* interleaved stereo */
     int      frames;
@@ -810,6 +827,8 @@ static void mdispatch(void)
 {
     int st = mstatus & 0xF0;
     if (mn < 1) return;
+    /* Any well-formed MIDI message from the BLE bridge is live use. */
+    note_activity();
     if (st == 0x90 && mn >= 2)
         midi_note(mdata[0], mdata[1], mdata[1] > 0);
     else if (st == 0xB0 && mn >= 2)

@@ -17,6 +17,7 @@ import unittest
 REPO = pathlib.Path(__file__).resolve().parent.parent
 API_SH = REPO / "e1web" / "api.sh"
 BRIDGE_SH = REPO / "picoloop-e1" / "tools" / "e1-ble-midi-bridge.sh"
+BRIDGE_FILTER = REPO / "picoloop-e1" / "tools" / "e1-ble-midi-filter.awk"
 TOKEN = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
 
 
@@ -414,6 +415,29 @@ class StageApiTests(unittest.TestCase):
             self.assertIn("/style.css", body)
             self.assertIn("e1theme", body)
 
+    def test_home_has_bpm_number_spinner(self):
+        status, _, body = self.api(
+            f"GET / HTTP/1.1\r\nHost: e1\r\nCookie: e1tok={TOKEN}\r\n\r\n".encode()
+        )
+        self.assertEqual(status, 200)
+        self.assertIn('id="bpmn" type="number"', body)
+        self.assertIn('id="bpmup"', body)
+        self.assertIn('id="bpmdn"', body)
+        self.assertIn("bpmCommit", body)
+
+    def test_home_has_bt_dropdown_picker(self):
+        status, _, body = self.api(
+            f"GET / HTTP/1.1\r\nHost: e1\r\nCookie: e1tok={TOKEN}\r\n\r\n".encode()
+        )
+        self.assertEqual(status, 200)
+        self.assertIn('id="btsel"', body)
+        self.assertIn('id="btconn"', body)
+        self.assertIn('id="bttrust"', body)
+        self.assertIn('id="btinfo"', body)
+        self.assertIn("/api/bt/devices", body)
+        self.assertIn("btSelected", body)
+        self.assertIn('id="btscan"', body)
+
     def test_map_page_renders_pad_table(self):
         status, _, body = self.api(
             f"GET /map HTTP/1.1\r\nHost: e1\r\nCookie: e1tok={TOKEN}\r\n\r\n".encode()
@@ -423,6 +447,130 @@ class StageApiTests(unittest.TestCase):
         self.assertIn("Pad notes / tone", body)
         self.assertIn("startLearn", body)
         self.assertIn("renderPads", body)
+        self.assertIn("CAPTURED", body)
+        self.assertIn("learnSeq==null", body)
+        self.assertIn('id="src"', body)
+
+
+class BluetoothDeviceApiTests(unittest.TestCase):
+    """Generic BT flow: scan -> list -> pick a device -> connect that MAC."""
+
+    TARGET = "AA:BB:CC:DD:EE:01"
+    OTHER = "11:22:33:44:55:66"
+
+    def setUp(self):
+        self.base = pathlib.Path(tempfile.mkdtemp(prefix="e1bt-"))
+        (self.base / "token").write_text(TOKEN + "\n")
+        bindir = self.base / "bin"
+        bindir.mkdir()
+        stub = bindir / "bluetoothctl"
+        stub.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in *scan*) sleep 3 ;; esac\n'
+            "cat <<'XEOF'\n"
+            "Agent registered\n"
+            "[X]# devices\n"
+            f"Device {self.TARGET} Test Pad\n"
+            f"Device {self.OTHER} Other Box\n"
+            "[X]#\n"
+            f"Device {self.TARGET} (public)\n"
+            "\tName: Test Pad\n"
+            "\tPaired: yes\n"
+            "\tTrusted: yes\n"
+            "\tConnected: no\n"
+            f"Device {self.OTHER} (public)\n"
+            "\tName: Other Box\n"
+            "\tPaired: no\n"
+            "\tTrusted: no\n"
+            "\tConnected: no\n"
+            "XEOF\n"
+        )
+        stub.chmod(0o755)
+        self.env = dict(os.environ)
+        self.env["PATH"] = f"{bindir}{os.pathsep}{self.env['PATH']}"
+        self.env["E1_BT_MAC"] = self.TARGET
+        self.env["E1_BT_DEVICE_FILE"] = str(self.base / "bt-device.conf")
+        self.env["E1_BT_SCAN_PID"] = str(self.base / "bt-scan.pid")
+        self.env["E1_BT_SCAN_LOG"] = str(self.base / "bt-scan.log")
+
+    def tearDown(self):
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def api(self, request: bytes):
+        return run_api(self.base, request, env=self.env)
+
+    def test_devices_requires_auth(self):
+        status, _, body = self.api(b"GET /api/bt/devices HTTP/1.1\r\n\r\n")
+        self.assertEqual(status, 401)
+        self.assertIn("bad_token", body)
+
+    def test_devices_lists_all_discovered_types(self):
+        status, _, body = self.api(
+            b"GET /api/bt/devices HTTP/1.1\r\nCookie: e1tok=" + TOKEN.encode() + b"\r\n\r\n"
+        )
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertIn("scanning", data)
+        by_mac = {d["mac"]: d for d in data["devices"]}
+        self.assertIn(self.TARGET, by_mac)
+        self.assertIn(self.OTHER, by_mac)
+        self.assertEqual(by_mac[self.TARGET]["name"], "Test Pad")
+        self.assertEqual(by_mac[self.OTHER]["name"], "Other Box")
+        self.assertEqual(by_mac[self.TARGET]["paired"], "yes")
+        self.assertTrue(by_mac[self.TARGET]["selected"])
+
+    def test_status_reports_selected_mac_and_scanning(self):
+        status, _, body = self.api(
+            b"GET /api/bt HTTP/1.1\r\nCookie: e1tok=" + TOKEN.encode() + b"\r\n\r\n"
+        )
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["mac"], self.TARGET)
+        self.assertIn("scanning", data)
+
+    def test_connect_with_mac_persists_target(self):
+        payload = f"action=connect&mac={self.OTHER}".encode()
+        request = (
+            b"POST /api/bt?csrf=" + TOKEN.encode() + b" HTTP/1.1\r\nContent-Length: "
+            + str(len(payload)).encode() + b"\r\n\r\n" + payload
+        )
+        status, _, body = self.api(request)
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["mac"], self.OTHER)
+        conf = (self.base / "bt-device.conf").read_text()
+        self.assertIn(f"mac={self.OTHER}", conf)
+        # status/GET must follow the persisted selection
+        status, _, body = self.api(
+            b"GET /api/bt HTTP/1.1\r\nCookie: e1tok=" + TOKEN.encode() + b"\r\n\r\n"
+        )
+        self.assertEqual(json.loads(body)["mac"], self.OTHER)
+
+    def test_connect_rejects_injected_mac(self):
+        payload = b"action=connect&mac=AA:BB:CC:DD:EE:01;reboot"
+        request = (
+            b"POST /api/bt?csrf=" + TOKEN.encode() + b" HTTP/1.1\r\nContent-Length: "
+            + str(len(payload)).encode() + b"\r\n\r\n" + payload
+        )
+        status, _, body = self.api(request)
+        self.assertEqual(status, 400)
+        self.assertIn("bad_mac", body)
+        self.assertFalse((self.base / "bt-device.conf").exists())
+
+    def test_scan_starts_background_job(self):
+        payload = b"action=scan&seconds=3"
+        request = (
+            b"POST /api/bt?csrf=" + TOKEN.encode() + b" HTTP/1.1\r\nContent-Length: "
+            + str(len(payload)).encode() + b"\r\n\r\n" + payload
+        )
+        status, _, body = self.api(request)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["seconds"], 3)
+        status, _, body = self.api(
+            b"GET /api/bt/devices HTTP/1.1\r\nCookie: e1tok=" + TOKEN.encode() + b"\r\n\r\n"
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["scanning"])
 
 
 class ApiJsonSafetyTests(unittest.TestCase):
@@ -467,6 +615,7 @@ class BridgeReconnectTests(unittest.TestCase):
             env["PATH"] = f"{bindir}{os.pathsep}{env['PATH']}"
             env["E1_BRIDGE_BASE"] = str(work)
             env["E1_MIDI_FIFO"] = str(work / "midi.fifo")
+            env["E1_MIDI_FILTER"] = str(BRIDGE_FILTER)
             proc = subprocess.Popen(
                 ["bash", str(BRIDGE_SH)],
                 env=env,
@@ -493,3 +642,43 @@ class BridgeReconnectTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BleMidiFilterTests(unittest.TestCase):
+    """The bridge filter must demux BLE framing and drop aftertouch."""
+
+    SAMPLE = (
+        "[CHG] Attribute /org/bluez/hci0/dev_57/service0070/char0071 Value:\n"
+        "  80 80 99 3e 7f\n"
+        "[CHG] Attribute /org/bluez/hci0/dev_57/service0070/char0071 Value:\n"
+        "  80 80 89 3e 40\n"
+        "[CHG] Attribute /org/bluez/hci0/dev_57/service0070/char0071 Value:\n"
+        "  80 80 d9 2b\n"
+        "[CHG] Attribute /org/bluez/hci0/dev_57/service0070/char0071 Value:\n"
+        "  80 80 99 3e 7f 89 3e 40\n"
+        "[CHG] Attribute /org/bluez/hci0/dev_57/service0070/char0071 Value:\n"
+        "  80 80 f0 7f 7f 06 04 f7\n"
+        "[CHG] Attribute /org/bluez/hci0/dev_57/service0070/char0071 Value:\n"
+        "  80 80 b0 23 40\n"
+    )
+
+    def test_reframes_messages_and_drops_pressure(self):
+        proc = subprocess.run(
+            ["awk", "-v", "want=/service0070/char0071", "-f", str(BRIDGE_FILTER)],
+            input=self.SAMPLE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            proc.stdout.splitlines(),
+            [
+                "8080993e7f",
+                "8080893e40",
+                "8080993e7f",
+                "8080893e40",
+                "8080b02340",
+            ],
+        )

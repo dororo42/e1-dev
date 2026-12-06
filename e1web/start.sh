@@ -50,7 +50,22 @@ if [ "$inetd_alive" -eq 0 ]; then
     pidof inetd | tr ' ' '\n' | head -1 > "$BASE/inetd.pid"
 fi
 
+# Print only a detected LAN address, never the management token.
+IP=
+for iface in wlan0 p2p0 usb0; do
+    IP=$(ip -4 addr show "$iface" 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1 || :)
+    [ -n "$IP" ] || IP=$(ifconfig "$iface" 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | head -1 || :)
+    [ -n "$IP" ] || IP=$(ifconfig "$iface" 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1 || :)
+    case "$IP" in
+        ''|0.0.0.0|127.*|169.254.*) IP= ;;
+        *) break ;;
+    esac
+done
+
 printf 'e1web started on port %s\n' "$PORT"
-printf 'access token: %s\n' "$TOKEN"
-printf 'open: http://<E1-IP>:%s/?token=%s\n' "$PORT" "$TOKEN"
+if [ -n "$IP" ]; then
+    printf 'open: http://%s:%s/\n' "$IP" "$PORT"
+else
+    printf 'open: unavailable (no LAN IPv4 address; connect WiFi and retry)\n'
+fi
 sh "$BASE/status.sh" | head -20

@@ -15,6 +15,8 @@ Item {
     property string btTip: ""
 
     signal tapped(string kind)
+    signal activity()
+    signal contact(bool down)
 
     // connected=green, enabled but not linked=amber, off/absent=gray, error=red
     function tone(state) {
@@ -34,9 +36,11 @@ Item {
             smooth: true
             fillMode: Image.PreserveAspectFit
             source: "radio/bt-" + radio.tone(radio.btState) + ".png"
-            MouseArea {
+            TapArea {
                 anchors.fill: parent
-                onClicked: radio.tapped("bt")
+                onActivity: radio.activity()
+                onContact: radio.contact(down)
+                onTapped: radio.tapped("bt")
             }
         }
         Image {
@@ -45,9 +49,11 @@ Item {
             smooth: true
             fillMode: Image.PreserveAspectFit
             source: "radio/wifi-" + radio.tone(radio.wifiState) + ".png"
-            MouseArea {
+            TapArea {
                 anchors.fill: parent
-                onClicked: radio.tapped("wifi")
+                onActivity: radio.activity()
+                onContact: radio.contact(down)
+                onTapped: radio.tapped("wifi")
             }
         }
     }

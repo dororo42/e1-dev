@@ -15,3 +15,6 @@ id_rsa*
 __pycache__/
 *.pyc
 *.local.md
+
+# rust build output
+experiments/e1rs/target/

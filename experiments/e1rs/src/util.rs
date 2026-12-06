@@ -2,6 +2,28 @@
 // the cross build never touches crates.io (the design host reaches the
 // network only through a proxy that often fails on registries).
 
+/// Stamp `/tmp/e1-activity` (epoch seconds) for LAN-side use of the E1 web
+/// surface.  The launcher reads it through /api/ftp|/api/shuffle and keeps
+/// the UI up while a browser is active; loopback callers are filtered by the
+/// caller.  Failures are deliberately silent: this is advisory only.
+pub fn touch_activity() {
+    use std::io::Write;
+    let path = std::env::var("E1_ACTIVITY_FILE")
+        .unwrap_or_else(|_| "/tmp/e1-activity".to_string());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&path)
+    {
+        let _ = writeln!(f, "{}", now);
+    }
+}
+
 pub fn base64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((data.len() + 2) / 3 * 4);

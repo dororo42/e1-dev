@@ -86,6 +86,7 @@ pub fn serve(
     hub: Arc<Hub>,
     id: u64,
     rx: Receiver<String>,
+    touch: bool,
 ) -> io::Result<()> {
     stream.set_nodelay(true).ok();
 
@@ -98,7 +99,13 @@ pub fn serve(
     let reader = std::thread::spawn(move || loop {
         match read_frame(&mut rd) {
             Ok(Frame::Close) => break,
-            Ok(_) => {}
+            Ok(_) => {
+                // The browser answers the 15 s server ping with a Pong, so
+                // every frame doubles as a heartbeat for the idle timer.
+                if touch {
+                    crate::util::touch_activity();
+                }
+            }
             Err(_) => break,
         }
     });

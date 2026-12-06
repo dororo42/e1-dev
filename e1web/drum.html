@@ -102,8 +102,22 @@
     15px accent values, pre styled by /style.css — no local enlargement. */
  .statusgroup .lbl{color:var(--dim);font-size:10px;letter-spacing:1px}
  .statusgroup .val{color:var(--acc2);font-size:15px}
- .volnum input{width:72px;text-align:center}
- .volnum .spinbtn{padding:5px 10px;font-size:12px}
+ /* Volume is a segmented − / value / + stepper, deliberately unlike the
+    BPM number field with its stacked spin arrows. */
+ .volstep{display:inline-flex;align-items:stretch;min-width:0;
+      border:1px solid var(--line);border-radius:999px;background:var(--deep);
+      overflow:hidden;box-shadow:var(--shadow)}
+ .volstep .volbtn{border:0;border-radius:0;background:transparent;color:var(--acc);
+      font-size:17px;line-height:1;font-weight:700;padding:5px 13px;min-width:42px;
+      letter-spacing:0;touch-action:manipulation}
+ .volstep .volbtn:hover{background:var(--panel)}
+ .volstep .volbtn:active{background:var(--acc);color:var(--ink)}
+ .volstep output{display:flex;align-items:center;justify-content:center;
+      min-width:54px;padding:2px 8px;font-size:16px;font-weight:700;letter-spacing:1px;
+      color:var(--acc2);border-left:1px solid var(--line2);border-right:1px solid var(--line2);
+      font-variant-numeric:tabular-nums}
+ html[data-theme=pix] .volstep{border-radius:0;border-width:2px}
+ html[data-theme=pix] .volstep .volbtn{border-radius:0}
  .volrow .themegroup{margin-left:auto}
  .warn{color:var(--acc2)}
  /* Persistent banner: the page outlived the device-side service. */
@@ -121,9 +135,22 @@
  button:disabled{opacity:.5;cursor:not-allowed}
  .row>select{min-width:0;max-width:100%}
  .warn,.tip,#btinfo{overflow-wrap:anywhere}
- .learnrow{align-items:flex-start}
- #learnhelp{flex:1;min-width:120px}
- #learnhelp summary{cursor:pointer;margin-top:8px}
+ /* Learn area is ONE row of three columns: button / status / collapsed help.
+    Opening the help spans it across a second grid row instead of pushing the
+    controls onto extra lines. */
+ .learnrow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;
+      gap:8px;align-items:center;margin:6px 0}
+ .learnstatus{min-width:0;display:block}
+ #learnmsg,#inputmsg{font-size:11px;line-height:1.35;color:var(--dim);
+      min-width:0;overflow-wrap:anywhere;letter-spacing:0}
+ #learnmsg.hot{color:var(--acc2)}
+ #learnhelp{min-width:0;justify-self:end}
+ #learnhelp summary{cursor:pointer;margin:0;white-space:nowrap;color:var(--acc)}
+ /* The body is a sibling grid item, so opening it spans the full row instead
+    of squeezing into the narrow third column. */
+ .helpbody{grid-column:1/-1;grid-row:2;line-height:1.6;
+      border:1px solid var(--line2);background:var(--deep);
+      border-radius:calc(var(--radius) - 4px);padding:8px}
  .themegroup{display:flex;align-items:center;gap:6px}
  .tlabel{font-size:11px;color:var(--dim);white-space:nowrap}
  .chips{display:flex;gap:6px;flex-wrap:nowrap}
@@ -132,16 +159,21 @@
  .chip.on{border-color:var(--acc);color:var(--acc);background:var(--deep);box-shadow:var(--glow)}
  html[data-theme=pix] .chip{border-radius:0;border-width:2px}
 
- /* ---- manual map editor: same 2x4 grid as the pads ------------------ */
+ /* ---- manual map editor: always 4x4, each cell is three rows ---------
+    row 1 name / row 2 value / row 3 [设置][删除] */
  #mapedit summary{cursor:pointer;color:var(--acc)}
- #maprows.mapgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:6px 0}
- @media(max-width:560px){#maprows.mapgrid{grid-template-columns:repeat(2,1fr)}}
+ #maprows.mapgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:6px 0}
  .mapcell{border:1px solid var(--line2);background:var(--deep);border-radius:calc(var(--radius) - 4px);
-      padding:6px;display:grid;grid-template-columns:1fr auto auto;gap:4px;align-items:center}
- .mapcell b{grid-column:1/-1;font-size:11px;color:var(--acc);letter-spacing:1px}
- .mapcell input{min-width:0;width:100%;font:inherit;font-size:11px;padding:3px 5px;
+      padding:6px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+      grid-template-rows:auto auto auto;gap:4px;align-items:center;min-width:0}
+ .mapcell b{grid-column:1/-1;grid-row:1;font-size:11px;color:var(--acc);letter-spacing:1px;
+      min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .mapcell input{grid-column:1/-1;grid-row:2;min-width:0;width:100%;font:inherit;font-size:11px;padding:3px 5px;
       background:var(--panel);color:var(--txt);border:1px solid var(--line2);border-radius:5px;box-sizing:border-box}
- .mapcell .btn{font-size:10px;padding:2px 5px;letter-spacing:0}
+ .mapcell .btn{grid-row:3;font-size:10px;padding:2px 4px;letter-spacing:0;min-width:0;
+      overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .mapcell .mset{grid-column:1}
+ .mapcell .mdel{grid-column:2;color:var(--acc2)}
  .tip{font-size:11px;color:var(--dim);margin-top:4px}
 
  /* ---- layout edit mode --------------------------------------------- */
@@ -149,6 +181,18 @@
  .pad.edit .mv{display:flex}
  .pad.edit .learnbtn{display:none}
  .pad.edit{cursor:default}
+ /* ---- drag to reorder ----------------------------------------------
+    Mouse drags any time.  Touch needs Pad Layout open: only then do pads
+    take touch-action:none, so normal page scrolling is never trapped. */
+ body.dragready .pad{touch-action:none;cursor:grab}
+ body.dragready .pad.edit{cursor:grab}
+ body.dragging-now{cursor:grabbing;user-select:none;-webkit-user-select:none}
+ body.dragging-now .pad{transition:none}
+ .pad.dragging{z-index:30;cursor:grabbing;border-color:var(--acc);
+      box-shadow:0 12px 26px rgba(0,0,0,.5);opacity:.94;transition:none}
+ .pad.droptarget{border-color:var(--acc2);background:var(--panel);
+      box-shadow:var(--learnglow,0 0 10px rgba(251,191,36,.45))}
+ .pad.droptarget b{color:var(--acc2)}
  .mv button{font:inherit;font-size:12px;line-height:1;padding:2px 7px;border-radius:6px;
       background:var(--btnbg);color:var(--btntxt);border:1px solid var(--btnline);cursor:pointer}
  .mv button:active{background:var(--acc);color:var(--ink);border-color:var(--acc)}
@@ -173,6 +217,11 @@
  @media(max-width:600px){
   .layout-status{flex-direction:column;gap:12px}
   .layoutgroup,.statusgroup{flex:auto;width:100%;box-sizing:border-box}
+  /* phone browsers: keep 40px touch targets on the map editor and volume */
+  .mapcell input{min-height:40px;font-size:12px}
+  .mapcell .btn{min-height:40px;font-size:11px;padding:4px 0}
+  .volstep .volbtn{min-height:40px}
+  .volstep output{min-height:40px}
  }
 
  /* ---- 320px handheld: 40px targets, no horizontal scroll ---------- */
@@ -181,8 +230,11 @@
   h1{font-size:13px;letter-spacing:2px}
   .btn,.chip{min-height:40px;padding:8px 12px}
   select{min-height:40px;max-width:100%}
-  .volnum input{min-height:40px;width:64px;font-size:13px}
-  .volnum .spinbtn{min-height:40px;min-width:40px}
+  .volstep .volbtn{min-height:40px;min-width:40px;padding:4px 8px;font-size:16px}
+  .volstep output{min-height:40px;min-width:44px;font-size:15px;padding:2px 4px}
+  .learnrow{gap:6px}
+  #learnmsg,#inputmsg{font-size:10px}
+  #learnhelp summary{font-size:10px}
   .presetdialog input{min-height:40px;font-size:12px}
   .learnbtn{min-width:40px;min-height:40px;font-size:13px;top:2px;right:2px}
   .pad{min-height:92px;padding:16px 2px 3px}
@@ -190,9 +242,14 @@
   .pad.edit .mv{display:grid;grid-template-columns:1fr 1fr;gap:6px;width:100%;margin-top:6px}
   .mv button{min-height:40px;padding:4px 0}
   #themebtn{min-height:40px;min-width:96px}
-  .mapcell{grid-template-columns:1fr 1fr;gap:6px;padding:8px}
-  .mapcell input{grid-column:1/-1;min-height:40px;font-size:12px}
-  .mapcell .btn{min-height:40px;font-size:12px;padding:4px 0}
+  #maprows.mapgrid{gap:4px}
+  .mapcell{gap:4px;padding:3px}
+  /* "PERC2 · P10" is the longest label: 66px at 10px mono vs 62px of inner
+     width, so the pad index was ellipsised away.  9.5px + 3px padding fits
+     all 16 names without truncation. */
+  .mapcell b{font-size:9.5px;letter-spacing:0}
+  .mapcell input{min-height:40px;font-size:12px;padding:3px 4px}
+  .mapcell .btn{min-height:40px;font-size:11px;padding:4px 0}
  }
 </style>
 </head>
@@ -236,10 +293,10 @@
       <option value="tom">tom</option>
       <option value="ext">ext (perc)</option>
     </select>
-    <span class="bpmnum volnum">
-      <button id="volup" type="button" class="btn spinbtn" aria-label="音量加">+</button>
-      <input id="vol" type="number" min="0" max="127" step="1" value="110" inputmode="numeric" aria-label="音量">
-      <button id="voldn" type="button" class="btn spinbtn" aria-label="音量减">-</button>
+    <span class="volstep" role="group" aria-label="音量步进" title="音量 0–127，按住可连续调整">
+      <button id="voldn" type="button" class="btn volbtn" aria-label="音量减">&#8722;</button>
+      <output id="vol" for="voldn volup" aria-label="当前音量">110</output>
+      <button id="volup" type="button" class="btn volbtn" aria-label="音量加">+</button>
     </span>
     <span class="themegroup"><span class="tlabel">主题</span>
       <button id="themebtn" type="button" class="chip on" aria-label="切换主题">深色</button>
@@ -271,23 +328,26 @@
 <div id="sndmsg" class="warn"></div>
 
 <div class="sec">
-  <div class="row learnrow">
+  <div class="learnrow">
     <button id="learnoff" type="button" class="btn" aria-pressed="false">学习映射</button>
+    <span class="learnstatus">
+      <span id="learnmsg" role="status"></span>
+      <span id="inputmsg" role="status" hidden>未学习</span>
+    </span>
     <details id="learnhelp">
       <summary class="tip">学习映射说明</summary>
-      <div class="tip" style="line-height:1.6">
-        点“学习映射”后点该 pad 的 <b>L</b>，再敲硬件 MIDI 键；点 pad 本体始终试音，不会进入学习。<br>
-        设备收到输入后绑定并保存，学习态自动结束；可继续点下一个 L。页面打开时若设备残留学习态会自动关闭。<br>
-        点“结束学习”发送 learn=off，不清除映射。解绑请用“手动映射”的“清除”。
-      </div>
     </details>
+    <div id="learnhelpbody" class="tip helpbody" role="region" aria-label="学习映射说明" hidden>
+      点“学习映射”后点该 pad 的 <b>L</b>，再敲硬件 MIDI 键；点 pad 本体始终试音，不会进入学习。<br>
+      设备收到输入后绑定并保存，学习态自动结束；可继续点下一个 L。页面打开时若设备残留学习态会自动关闭。<br>
+      <b>键位唯一</b>：要学习的键若已被别的 pad 占用，确认时自动释放旧持有者（旧 pad 变为未映射），再把键派给当前 pad，不会一键两 pad，也不会静默失败；抢占结果会在状态列提示。<br>
+      点“结束学习”发送 learn=off，不清除映射。解绑请用“手动映射”的“删除”。
+    </div>
   </div>
-  <div id="learnmsg" class="tip" role="status"></div>
-  <div id="inputmsg" class="tip" role="status">尚未观察到新的 MIDI 输入（以设备事件为准）。</div>
   <details id="mapedit">
     <summary>手动映射（note / CC）</summary>
     <div id="maprows" class="mapgrid"></div>
-    <div class="tip">格式：note:36 或 cc:35，多个用英文逗号，如 note:36,cc:35。点“清除”只解绑该 pad 的映射，不影响其它 pad。</div>
+    <div class="tip">格式：note:36 或 cc:35，多个用英文逗号，如 note:36,cc:35。点“删除”只解绑该 pad；把某个键设给新 pad 时，旧 pad 会自动释放该键。</div>
   </details>
 </div>
 
@@ -295,7 +355,7 @@
   <section class="layoutgroup" aria-label="Pad Layout">
     <button id="layoutbtn" type="button" class="chip" aria-expanded="false" aria-controls="layoutops">Pad Layout</button>
     <div id="layoutops" hidden>
-      <div id="layouthelp" class="tip">用 pad 的箭头换位。恢复默认、取消只修改草稿；保存布局仅保存本机排布。预设包含排布、映射及 KIT。载入预设前自动备份当前映射，可点“恢复上一映射”回滚；空映射预设禁止保存/载入。</div>
+      <div id="layouthelp" class="tip"><b>拖动换位</b>：鼠标按住 pad 直接拖到目标格（两个 pad 互换），松手即保存。触摸拖动请先点开 Pad Layout——此时 pad 才捕获手势，页面仍可从空白处滚动。原有箭头微调保留：箭头只改草稿，需点“保存布局”。恢复默认、取消只修改草稿；保存布局仅保存本机排布。预设包含排布、映射及 KIT。载入预设前自动备份当前映射，可点“恢复上一映射”回滚；空映射预设禁止保存/载入。</div>
       <div class="layoutactions">
         <button id="layoutsave" type="button" class="chip">保存布局</button>
         <button id="layoutdef" type="button" class="chip">恢复默认</button>
@@ -350,6 +410,7 @@ var stateReady=false, learnMode=false, learnArmed=false, learnBusy=false, lastIn
 var LAYOUT_KEY='e1drum-layout', PRESET_ACTIVE_KEY='e1drum-active-preset';
 var layout=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15], draft=[], editing=false;
 var hasLocalLayout=false, layoutTouched=false, presetBusy=false;
+var drag=null, suppressClickUntil=0;
 
 function el(id){return document.getElementById(id)}
 function showErr(t){var e=el('err');if(e)e.textContent=t||''}
@@ -416,16 +477,44 @@ function readState(){
   });
 }
 function delay(ms){return new Promise(function(resolve){setTimeout(resolve,ms)})}
+/* Volume stepper: the readout updates optimistically and writes are coalesced,
+   so holding a button never floods the device with one request per step. */
+var volTarget=null, volTimer=null, volWriting=false;
 function volNow(){
-  var v=lastState&&lastState.vol!=null?lastState.vol:Number(el('vol').value);
+  var v=Number(el('vol').value);
+  if(!isFinite(v))v=(lastState&&lastState.vol!=null)?Number(lastState.vol):110;
   return isFinite(v)?v:110;
+}
+function flushVol(){
+  volTimer=null;
+  if(volTarget==null||volWriting)return;
+  var v=volTarget;volWriting=true;
+  post('vol='+v).then(function(){
+    volWriting=false;
+    if(volTarget!=null&&volTarget!==v)volTimer=setTimeout(flushVol,60);
+    else volTarget=null;
+  });
 }
 function setVol(v){
   v=Math.round(Number(v));
   if(!isFinite(v))return;
   v=Math.max(0,Math.min(127,v));
   el('vol').value=v;
-  post('vol='+v);
+  volTarget=v;
+  if(volTimer==null&&!volWriting)volTimer=setTimeout(flushVol,110);
+}
+function volStep(d){setVol(volNow()+d)}
+function bindVol(id,d){
+  var b=el(id),hold=null,rep=null;
+  function stop(){if(hold){clearTimeout(hold);hold=null}if(rep){clearInterval(rep);rep=null}}
+  b.addEventListener('pointerdown',function(ev){
+    if(b.disabled)return;
+    ev.preventDefault();stop();volStep(d);
+    hold=setTimeout(function(){rep=setInterval(function(){volStep(d)},140)},420);
+  });
+  ['pointerup','pointercancel','pointerleave','blur'].forEach(function(n){b.addEventListener(n,stop)});
+  // detail===0 means the click came from the keyboard, not from a pointer.
+  b.addEventListener('click',function(ev){if(ev.detail===0&&!b.disabled)volStep(d)});
 }
 function waitState(test,label){
   var tries=0;
@@ -465,6 +554,7 @@ function colsNow(){return 4}
 function setLayoutMsg(t){var e=el('layoutmsg');if(e)e.textContent=t||''}
 function applyOrder(){
   var L=shownLayout();
+  document.body.classList.toggle('dragready',editing);
   for(var i=0;i<16;i++){
     var d=el('pad'+i);
     if(!d)continue;
@@ -489,6 +579,89 @@ function movePad(pad,dir){
   setLayoutMsg('已移动 '+PADN[pad]+'，点“保存布局”生效');
 }
 
+/* ---- drag to reorder -------------------------------------------------
+   Mouse: press a pad and move >6px, drop on another pad -> the two swap and
+   the layout is saved immediately.  Touch/pen: the same gesture, but only
+   while Pad Layout is open, because that is when pads take touch-action:none
+   (otherwise the browser owns the gesture for page scrolling).
+   A press that never crosses the threshold stays a normal tap/audition. */
+function dragEnabled(ev){
+  if(presetBusy||learnBusy)return false;
+  if(ev.pointerType==='mouse')return ev.button===0;
+  return editing;
+}
+function padAtPoint(x,y,skip){
+  var list=document.elementsFromPoint?document.elementsFromPoint(x,y)
+                                     :[document.elementFromPoint(x,y)];
+  for(var k=0;k<list.length;k++){
+    var n=list[k];
+    if(!n||n===skip)continue;
+    if(n.classList&&n.classList.contains('pad'))return n;
+    if(n.closest){var p=n.closest('.pad');if(p&&p!==skip)return p}
+  }
+  return null;
+}
+function padIndex(d){var m=/^pad(\d+)$/.exec(d.id||'');return m?Number(m[1]):-1}
+function dragMove(ev){
+  if(!drag||ev.pointerId!==drag.id)return;
+  var dx=ev.clientX-drag.x0, dy=ev.clientY-drag.y0;
+  if(!drag.active){
+    if(Math.abs(dx)<6&&Math.abs(dy)<6)return;
+    drag.active=true;
+    drag.el.classList.add('dragging');
+    document.body.classList.add('dragging-now');
+    // Capture only once it really is a drag: a plain press on the arrow / L /
+    // 音 buttons must keep its own click target, otherwise every tap would be
+    // retargeted to the pad body and the micro-adjust buttons would stop working.
+    try{drag.el.setPointerCapture(ev.pointerId);drag.captured=true}catch(e){}
+  }
+  ev.preventDefault();
+  drag.el.style.transform='translate('+dx+'px,'+dy+'px) scale(1.04)';
+  var t=padAtPoint(ev.clientX,ev.clientY,drag.el), ti=t?padIndex(t):-1;
+  if(ti!==drag.target){
+    if(drag.target>=0){var o=el('pad'+drag.target);if(o)o.classList.remove('droptarget')}
+    drag.target=ti;
+    if(t&&ti>=0)t.classList.add('droptarget');
+  }
+}
+function dragEnd(ev){
+  if(!drag||ev.pointerId!==drag.id)return;
+  var g=drag;drag=null;
+  document.removeEventListener('pointermove',dragMove);
+  document.removeEventListener('pointerup',dragEnd);
+  document.removeEventListener('pointercancel',dragEnd);
+  if(g.captured){try{g.el.releasePointerCapture(g.id)}catch(e){}}
+  g.el.style.transform='';
+  g.el.classList.remove('dragging');
+  document.body.classList.remove('dragging-now');
+  if(g.target>=0){var o=el('pad'+g.target);if(o)o.classList.remove('droptarget')}
+  if(!g.active)return;
+  suppressClickUntil=Date.now()+350;
+  if(ev.type==='pointercancel')return;
+  if(g.target<0||g.target===g.pad){setLayoutMsg('拖动已取消：未落在其它 pad 上');return}
+  var L=(editing?draft:layout).slice();
+  var a=L.indexOf(g.pad), b=L.indexOf(g.target);
+  if(a<0||b<0)return;
+  var tmp=L[a];L[a]=L[b];L[b]=tmp;
+  layout=L.slice();
+  if(editing)draft=L.slice();
+  try{saveLayout(L)}catch(e){setLayoutMsg('本机布局保存失败：'+e.message);applyOrder();return}
+  applyOrder();
+  setLayoutMsg('已拖动 '+PADN[g.pad]+' ↔ '+PADN[g.target]+'，布局已保存');
+}
+function dragStart(ev,i){
+  if(drag||!dragEnabled(ev))return;
+  var d=el('pad'+i);
+  if(!d)return;
+  drag={pad:i,el:d,x0:ev.clientX,y0:ev.clientY,active:false,target:-1,id:ev.pointerId,captured:false};
+  // Listen on the document until the gesture proves itself, so a press that
+  // starts on a child button still drags, and a press that never moves still
+  // delivers its click to that button.
+  document.addEventListener('pointermove',dragMove);
+  document.addEventListener('pointerup',dragEnd);
+  document.addEventListener('pointercancel',dragEnd);
+}
+
 function renderPads(){
   var box=el('pads');
   if(pads.length===16)return;
@@ -501,12 +674,10 @@ function renderPads(){
       var s=document.createElement('span'); s.id='map'+i; s.textContent='—';
       var l=document.createElement('button'); l.type='button'; l.className='learnbtn'; l.textContent='L';
       l.setAttribute('aria-label','学习 '+PADN[i]+' 映射');
-      l.onclick=function(ev){ev.stopPropagation();setLearn(i)};
-      l.onpointerdown=function(ev){ev.stopPropagation()};
+      l.onclick=function(ev){ev.stopPropagation();if(Date.now()<suppressClickUntil)return;setLearn(i)};
       var sb=document.createElement('button'); sb.type='button'; sb.className='sndbtn'; sb.textContent='音';
       sb.title='设置这个 pad 的音色';
-      sb.onclick=function(ev){ev.stopPropagation();openSnd(i)};
-      sb.onpointerdown=function(ev){ev.stopPropagation()};
+      sb.onclick=function(ev){ev.stopPropagation();if(Date.now()<suppressClickUntil)return;openSnd(i)};
       d.appendChild(sb); d.appendChild(l); d.appendChild(b); d.appendChild(snd); d.appendChild(s);
       var mv=document.createElement('div'); mv.className='mv';
       var dirs=[['u','↑','上移'],['l','←','左移'],['r','→','右移'],['d','↓','下移']];
@@ -514,8 +685,7 @@ function renderPads(){
         (function(dir,label,title){
           var mb=document.createElement('button'); mb.type='button';
           mb.textContent=label; mb.title=title;
-          mb.onclick=function(ev){ev.stopPropagation();movePad(i,dir)};
-          mb.onpointerdown=function(ev){ev.stopPropagation()};
+          mb.onclick=function(ev){ev.stopPropagation();if(Date.now()<suppressClickUntil)return;movePad(i,dir)};
           mv.appendChild(mb);
         })(dirs[k][0],dirs[k][1],dirs[k][2]);
       }
@@ -523,10 +693,12 @@ function renderPads(){
       function activatePad(){
         if(presetBusy||learnBusy)return;
         if(editing)return;
+        if(Date.now()<suppressClickUntil)return;   // the click that ends a drag
         // Pad body always auditions. Learning is entered only via the L button
         // or the explicit 学习映射 toggle, never by a plain pad strike.
         post('hit='+i+'&vel=110');flash(i);
       }
+      d.onpointerdown=function(ev){dragStart(ev,i)};
       d.onclick=activatePad;
       d.onkeydown=function(ev){
         if(ev.target!==d)return;
@@ -537,41 +709,88 @@ function renderPads(){
   }
 }
 
+/* Class builder shared by flash/poll so a background state refresh can never
+   wipe the drag or drop-target highlight mid-gesture. */
+function padClass(i){
+  var c='pad'+(editing?' edit':'')+(learning===i?' learn':'');
+  if(drag&&drag.active){
+    if(drag.pad===i)c+=' dragging';
+    else if(drag.target===i)c+=' droptarget';
+  }
+  return c;
+}
 function flash(i){
   var d=el('pad'+i); if(!d)return;
-  d.className='pad'+(editing?' edit':'')+' on'+(learning===i?' learn':'');
+  d.className=padClass(i)+' on';
   flashUntil[i]=Date.now()+140;
   setTimeout(function(){
-    if(Date.now()>=flashUntil[i])d.className='pad'+(editing?' edit':'')+(learning===i?' learn':'');
+    if(Date.now()>=(flashUntil[i]||0))d.className=padClass(i);
   },140);
 }
 
+/* One status cell, one line: learn state wins, otherwise the latest input.
+   A preemption notice takes over the cell for a few seconds so the release of
+   an old holder is never silent. */
+var preemptText='', preemptUntil=0, preemptSeq=0;
 function renderLearn(){
   var active=learnMode||learning>=0;
   el('learnoff').textContent=active?'结束学习':'学习映射';
   el('learnoff').setAttribute('aria-pressed',String(active));
   el('learnoff').disabled=learnBusy||presetBusy;
   pads.forEach(function(d){var l=d.querySelector('.learnbtn');if(l)l.disabled=learnBusy||presetBusy});
-  el('learnmsg').textContent=learnBusy?'正在向设备确认学习状态…':learning>=0
-    ?('learning：PAD '+(learning+1)+' / '+PADN[learning]+'，请敲硬件 MIDI 键（再点“结束学习”取消）。')
-    :learnMode?'学习模式：点 pad 右上角 L 选择要学习的 pad，再敲硬件 MIDI 键；点 pad 本体仍试音。点“结束学习”退出。':'学习模式已关闭。';
+  var hot=!!preemptText&&Date.now()<preemptUntil&&learning<0&&!learnBusy;
+  var st=learnBusy?'确认中…':learning>=0
+    ?('P'+(learning+1)+' '+PADN[learning]+' · 等待敲击')
+    :hot?preemptText
+    :learnMode?'点 pad 的 L 选键，再敲硬件键':'';
+  el('learnmsg').textContent=st;
+  el('learnmsg').className=hot?'hot':'';
+  el('learnmsg').hidden=!st;
+  el('inputmsg').hidden=!!st;
+}
+function observePreempt(s){
+  var ev=s.events||[], newest=null, seq=0;
+  for(var i=0;i<ev.length;i++){
+    var m=/^(\d+):preempt\s+(.+)$/.exec(ev[i]);
+    if(m&&Number(m[1])>preemptSeq){seq=Number(m[1]);newest=m[2]}
+  }
+  if(!newest)return;
+  preemptSeq=seq;
+  var t='', a=/^(note|cc):(\d+)>(\d+)\s+x(\d+)$/.exec(newest);
+  if(a)t='抢占 '+a[1]+':'+a[2]+' → P'+(Number(a[3])+1)+'，释放 '+a[4]+' 个旧 pad';
+  else{var b=/^pad(\d+)\s+x(\d+)$/.exec(newest);
+    if(b)t='P'+(Number(b[1])+1)+' 接管键位，释放 '+b[2]+' 个旧 pad'}
+  if(t){preemptText=t;preemptUntil=Date.now()+6000}
 }
 function observeInput(s){
   var seq=typeof s.midi_seq==='number'?s.midi_seq:null;
-  if(seq==null){el('inputmsg').textContent='设备未提供 MIDI 输入计数，无法确认新输入。';return}
+  if(seq==null){el('inputmsg').textContent='设备未提供 MIDI 输入计数';return}
   if(lastInputSeq!=null&&seq>=lastInputSeq){
-    var events=s.events||[], newest='', newestKey=null;
+    var events=s.events||[], newest='', newestKey=null, kind='', num='';
     for(var i=0;i<events.length;i++){
       var m=/^(\d+):(note|cc|learn)\s+(.+)$/.exec(events[i]);
-      if(m&&Number(m[1])>lastInputSeq){newest=m[2]+' '+m[3];newestKey=m[2]+':'+m[3].split(/\s+/)[0]}
+      if(m&&Number(m[1])>lastInputSeq){
+        kind=m[2];newest=m[2]+' '+m[3];num=m[3].split(/\s+/)[0];
+        newestKey=m[2]+':'+num;
+      }
     }
     if(newest){
       // Resolve the struck key to its pad so the status names the key, not just numbers.
-      var pi=-1;
-      if(newestKey&&mapNow)for(var p=0;p<16;p++){if((mapNow[p]||'').split(',').indexOf(newestKey)>=0){pi=p;break}}
-      el('inputmsg').textContent='设备上报 MIDI 输入：'+newest+(pi>=0?(' → PAD '+(pi+1)+' '+PADN[pi]):'（未绑定 pad）');
+      var pi=-1,p;
+      if(kind==='learn'){
+        // A learn commit reports the number without its type; the pad that
+        // just fired is authoritative, then fall back to the map.
+        if(s.last_pad!=null&&s.last_pad>=0&&s.last_pad<16)pi=s.last_pad;
+        else if(mapNow)for(p=0;p<16;p++){
+          var ks=(mapNow[p]||'').split(',');
+          if(ks.indexOf('note:'+num)>=0||ks.indexOf('cc:'+num)>=0){pi=p;break}
+        }
+      }else if(newestKey&&mapNow){
+        for(p=0;p<16;p++){if((mapNow[p]||'').split(',').indexOf(newestKey)>=0){pi=p;break}}
+      }
+      el('inputmsg').textContent='输入 '+newest+(pi>=0?(' → P'+(pi+1)+' '+PADN[pi]):'（未绑定）');
     }
-  }else if(lastInputSeq!=null){el('inputmsg').textContent='设备输入计数已重置，等待新的 MIDI 输入。'}
+  }else if(lastInputSeq!=null){el('inputmsg').textContent='输入计数已重置，等待新输入'}
   lastInputSeq=seq;
 }
 function eventSeqBaseline(){
@@ -587,7 +806,7 @@ function setLearn(i){
   operationEpoch++;learnArmed=true;learnMode=true;learnBusy=true;renderLearn();
   // Event numbers share the seq scale, not midi_seq; compare like with like.
   var baseline=eventSeqBaseline();
-  el('inputmsg').textContent='等待设备上报 MIDI 输入；网页选 pad 不代表已收到输入。';
+  el('inputmsg').textContent='等待设备上报输入（选 pad ≠ 已收到）';
   drumWrite('learn='+i).then(function(){return waitState(function(s){
     return s.learning===i||(baseline!=null&&(s.events||[]).some(function(v){
       var m=/^(\d+):learn\s/.exec(v);return m&&Number(m[1])>baseline;
@@ -603,7 +822,7 @@ function toggleLearn(){
   if(presetBusy||learnBusy)return;
   if(!learnMode&&learning<0){
     learnArmed=true;learnMode=true;renderLearn();
-    el('inputmsg').textContent='等待硬件输入：点 pad 右上角 L 选择要学习的 pad。';return;
+    el('inputmsg').textContent='点 pad 的 L 选键，再敲硬件键';return;
   }
   operationEpoch++;learnBusy=true;renderLearn();
   drumWrite('learn=off').then(function(){return waitState(function(s){return s.learning===-1},'结束学习')})
@@ -618,7 +837,7 @@ function applyState(s){
   el('st').className='st'+(run?' on':'');
   el('hint').textContent=run?'':'drumd 未运行，请先执行 start-drum.sh';
   if(s.kit&&el('kit').value!==s.kit)el('kit').value=s.kit;
-  if(s.vol!=null&&document.activeElement!==el('vol'))el('vol').value=s.vol;
+  if(s.vol!=null&&volTarget==null)el('vol').value=s.vol;
   var prevLearning=learning;
   learning=(typeof s.learning==='number'&&s.learning>=0&&s.learning<16)?s.learning:-1;
   if(learning>=0)learnArmed=true;
@@ -627,7 +846,7 @@ function applyState(s){
   stateReady=run&&validMap(s.map)&&typeof s.kit==='string'&&!!s.kit;
   mapNow=validMap(s.map)?s.map.slice():null;
   lastState=s;
-  observeInput(s);renderLearn();updatePresetControls();
+  observeInput(s);observePreempt(s);renderLearn();updatePresetControls();
   sndPresets=(s.presets||[]).slice();
   sndErrAll=[]; var sndErrN=0;
   for(var i=0;i<16;i++){
@@ -639,7 +858,7 @@ function applyState(s){
     var inp=el('mi'+i);
     if(inp&&document.activeElement!==inp)inp.value=(mapNow&&mapNow[i])||'';
     var d=el('pad'+i);
-    if(d&&Date.now()>=flashUntil[i])d.className='pad'+(editing?' edit':'')+(learning===i?' learn':'');
+    if(d&&Date.now()>=(flashUntil[i]||0))d.className=padClass(i);
     var lb=d?d.querySelector('.learnbtn'):null;
     if(lb){lb.className='learnbtn'+(learning===i?' on':'');lb.setAttribute('aria-pressed',String(learning===i));lb.disabled=learnBusy||presetBusy}
   }
@@ -793,7 +1012,8 @@ function srcPoll(){
   return srcPromise;
 }
 
-/* ---- manual map rows: same order as the pad grid, 4x2 (2x4 narrow) ---- */
+/* ---- manual map rows: same order as the pad grid, always 4x4.
+   Each cell is three rows: name / value / [设置][删除] ---- */
 var mapVals={};
 function buildMapRows(){
   var box=el('maprows');
@@ -805,14 +1025,20 @@ function buildMapRows(){
     (function(pad){
       var cell=document.createElement('div'); cell.className='mapcell';
       var b=document.createElement('b'); b.textContent=PADN[pad]+' · P'+(pad+1);
-      var inp=document.createElement('input'); inp.id='mi'+pad; inp.placeholder='note:36 / cc:35';
+      b.title='PAD '+(pad+1)+' '+PADN[pad];
+      var inp=document.createElement('input'); inp.id='mi'+pad; inp.placeholder='note:36';
       inp.value=mapVals['mi'+pad]||''; inp.spellcheck=false; inp.autocomplete='off';
-      var set=document.createElement('button'); set.type='button'; set.className='btn'; set.textContent='设置';
-      var clr=document.createElement('button'); clr.type='button'; clr.className='btn'; clr.textContent='清除';
+      inp.setAttribute('aria-label',PADN[pad]+' 映射键位');
+      inp.title='note:36 或 cc:35，多个用英文逗号';
+      var set=document.createElement('button'); set.type='button'; set.className='btn mset'; set.textContent='设置';
+      set.setAttribute('aria-label','设置 '+PADN[pad]+' 映射');
+      var clr=document.createElement('button'); clr.type='button'; clr.className='btn mdel'; clr.textContent='删除';
+      clr.setAttribute('aria-label','删除 '+PADN[pad]+' 映射');
       set.onclick=function(){
         if(presetBusy||learnBusy)return;
         var v=(inp.value||'').replace(/\s+/g,'');
         if(!v){showErr('请输入 note:NN 或 cc:NN');return}
+        mapVals['mi'+pad]=v;
         post('map='+pad+'&keys='+encodeURIComponent(v));
       };
       clr.onclick=function(){if(presetBusy||learnBusy)return;inp.value='';mapVals['mi'+pad]='';post('map='+pad+'&keys=-')};
@@ -846,7 +1072,7 @@ function layoutEnter(){
   layoutTouched=true;draft=layout.slice();editing=true;
   el('layoutops').hidden=false;el('layoutbtn').className='chip on';
   el('layoutbtn').setAttribute('aria-expanded','true');
-  applyOrder();setLayoutMsg('用每个 pad 的箭头换位，完成后保存');
+  applyOrder();setLayoutMsg('拖动 pad 换位（松手即保存），或用箭头微调后点“保存布局”');
 }
 function layoutExit(){
   editing=false;draft=[];el('layoutops').hidden=true;el('layoutbtn').className='chip';
@@ -870,7 +1096,7 @@ function pMsg(t){el('pmsg').textContent=t||''}
 function presetName(p){try{return decodeURIComponent(p.name||p.id||'')}catch(e){return p.name||p.id||''}}
 function updatePresetControls(){
   el('psave').disabled=presetBusy||!stateReady;
-  ['pload','pdel','layoutbtn','layoutsave','layoutdef','layoutcancel','kit','vol','volup','voldn','sndapply'].forEach(function(id){el(id).disabled=presetBusy});
+  ['pload','pdel','layoutbtn','layoutsave','layoutdef','layoutcancel','kit','volup','voldn','sndapply'].forEach(function(id){el(id).disabled=presetBusy});
   el('dialogok').disabled=presetBusy||(dialogMode==='save'&&!stateReady);
   el('pname').disabled=dialogMode!=='save'||presetBusy;
   el('plist').disabled=dialogMode==='save'||dialogStep==='confirm'||presetBusy;
@@ -896,6 +1122,24 @@ function refreshPresets(){
     sel.value='';return j;
   });
 }
+/* drumd now enforces one key = one pad.  A preset (or an old backup) written
+   before that rule can hold the same key on two pads; normalise it the same
+   way drumd does — highest pad index keeps the key — so the read-back
+   confirmation compares against a state the device can actually reach. */
+function dedupePresetMap(maps){
+  var owner={}, out=maps.slice(), dropped=[];
+  for(var i=15;i>=0;i--){
+    if(!out[i])continue;
+    var keys=out[i].split(','), keep=[];
+    for(var k=0;k<keys.length;k++){
+      if(!keys[k])continue;
+      if(owner[keys[k]]==null){owner[keys[k]]=i;keep.push(keys[k])}
+      else dropped.push(keys[k]+' 由 P'+(i+1)+' 释放给 P'+(owner[keys[k]]+1));
+    }
+    out[i]=keep.join(',');
+  }
+  return {map:out,note:dropped.length?('重复键已归一：'+dropped.join('；')):''};
+}
 function normalizePreset(p){
   if(!p||!Array.isArray(p.layout)||!validMap(p.map)||typeof p.kit!=='string')throw new Error('预设缺少完整排布 / 16 个映射 / KIT，拒绝载入');
   var L=p.layout.map(function(n){return typeof n==='string'&&/^\d+$/.test(n)?Number(n):n});
@@ -909,7 +1153,8 @@ function normalizePreset(p){
   var kit=decodeURIComponent(p.kit);
   if(kit&&!/^[a-zA-Z0-9_.-]+$/.test(kit))throw new Error('预设 KIT 不合法');
   if(maps.every(function(v){return !v}))throw new Error('预设 16 个映射全空，禁止应用空映射（这会清空设备映射）');
-  return {id:p.id,name:p.name,layout:L,map:maps,kit:kit};
+  var dd=dedupePresetMap(maps);
+  return {id:p.id,name:p.name,layout:L,map:dd.map,kit:kit,dup:dd.note};
 }
 function samePreset(a,b){return JSON.stringify([a.layout,a.map,a.kit])===JSON.stringify([b.layout,b.map,b.kit])}
 /* Before any preset/restore write, snapshot the live map+kit+layout so the
@@ -970,16 +1215,18 @@ function applyPreset(p){
 }
 function restoreMap(){
   if(presetBusy||!mapBackup||!stateReady)return;
-  var bk=mapBackup;
+  var bk=mapBackup, note='';
   setPresetBusy(true);pMsg('正在恢复载入前的映射…');
   readState().then(function(s){
     if(s.learning>=0||learnMode)throw new Error('请先结束学习模式，再恢复映射');
     captureBackup(s,'恢复操作前');
-    return commitSnapshot({map:bk.map,kit:bk.kit},function(n){pMsg('恢复中：已确认 '+n+'/16 映射')});
+    var dd=dedupePresetMap(bk.map);
+    note=dd.note;
+    return commitSnapshot({map:dd.map,kit:bk.kit},function(n){pMsg('恢复中：已确认 '+n+'/16 映射')});
   }).then(function(){
     try{saveLayout(bk.layout)}catch(e){}
     layout=bk.layout.slice();layoutExit();
-    pMsg('已恢复到「'+(bk.reason||'上一映射')+'」并经设备确认；可再次点按切回');
+    pMsg('已恢复到「'+(bk.reason||'上一映射')+'」并经设备确认；可再次点按切回'+(note?('。'+note):''));
   }).catch(function(e){pMsg('恢复失败：'+e.message)})
   .then(function(){setPresetBusy(false);updateRestoreBtn()});
 }
@@ -991,7 +1238,7 @@ function loadSelected(p){
     var actual=normalizePreset(raw);
     if(actual.id!==p.id||!samePreset(actual,p))throw new Error('预设在选择后发生变化，请重新选择并确认；未写入映射 / KIT');
     return applyPreset(actual);
-  }).then(function(){pMsg('已载入并经设备确认：'+presetName(p));closePresetDialog(true)});
+  }).then(function(){pMsg('已载入并经设备确认：'+presetName(p)+(p.dup?('。'+p.dup):''));closePresetDialog(true)});
 }
 function focusDialog(){
   if(!el('namefield').hidden&&!el('pname').disabled){el('pname').focus();el('pname').select()}
@@ -1141,11 +1388,9 @@ el('conn').onclick=function(){btPost('connect',el('src').value)};
 el('scan').onclick=function(){btPost('scan')};
 el('src').onchange=function(){btControls();srcPoll()};
 el('kit').onchange=function(){post('kit='+this.value)};
-el('vol').onchange=function(){setVol(this.value)};
-el('vol').onkeydown=function(ev){if(ev.key==='Enter'){ev.preventDefault();setVol(this.value)}};
-el('volup').onclick=function(){setVol(volNow()+1)};
-el('voldn').onclick=function(){setVol(volNow()-1)};
+bindVol('voldn',-1);bindVol('volup',1);
 el('learnoff').onclick=toggleLearn;
+el('learnhelp').addEventListener('toggle',function(){el('learnhelpbody').hidden=!this.open});
 el('sndbrowse').onclick=browseSnd;
 el('sndapply').onclick=applySnd;
 el('sndclose').onclick=closeSnd;
@@ -1176,7 +1421,7 @@ function clearResidualLearn(){
   return readState().then(function(s){
     if(typeof s.learning==='number'&&s.learning>=0&&s.learning<16){
       return drumWrite('learn=off').then(function(){
-        el('inputmsg').textContent='检测到设备残留学习状态（PAD '+(s.learning+1)+'），已自动关闭；学习需手动开启。';
+        el('inputmsg').textContent='残留学习态（P'+(s.learning+1)+'）已自动关闭';
       });
     }
   }).catch(function(){});
