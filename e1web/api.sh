@@ -2215,6 +2215,7 @@ EOF
         d_kit=$(printf '%s\n' "$dq" | sed -n 's/^kit=//p' | head -1)
         d_vol=$(printf '%s\n' "$dq" | sed -n 's/^vol=//p' | head -1)
         d_learn=$(printf '%s\n' "$dq" | sed -n 's/^learn=//p' | head -1)
+        d_ctrl=$(printf '%s\n' "$dq" | sed -n 's/^ctrl=//p' | head -1)
         d_map=$(printf '%s\n' "$dq" | sed -n 's/^map=//p' | head -1)
         d_keys=$(printf '%s' "$dq" | sed -n 's/^keys=//p' | head -1)
         d_snd=$(printf '%s' "$dq" | sed -n 's/^snd=//p' | head -1)
@@ -2244,10 +2245,25 @@ EOF
             d_line="vol $d_vol"
         elif [ -n "$d_learn" ]; then
             case "$d_learn" in
-                0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|off) ;;
+                0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|off|prev|next) ;;
                 *) reply '400' 'application/json; charset=utf-8' '{"error":"bad_learn"}'; exit 0 ;;
             esac
             d_line="learn $d_learn"
+        elif [ -n "$d_ctrl" ]; then
+            # Transport binding: ctrl=prev|next with keys=<one note:/cc: key>|-
+            case "$d_ctrl" in
+                prev|next) ;;
+                *) reply '400' 'application/json; charset=utf-8' '{"error":"bad_ctrl"}'; exit 0 ;;
+            esac
+            d_ck=$(printf '%s' "$d_keys" | sed 's/^note://; s/^cc://')
+            case "$d_keys" in
+                -) d_ck= ;;
+                note:*|cc:*)
+                    case "$d_ck" in ''|*[!0-9]*) reply '400' 'application/json; charset=utf-8' '{"error":"bad_ctrl_keys"}'; exit 0 ;; esac
+                    ;;
+                *) reply '400' 'application/json; charset=utf-8' '{"error":"bad_ctrl_keys"}'; exit 0 ;;
+            esac
+            d_line="ctrl $d_ctrl $d_keys"
         elif [ -n "$d_src" ]; then
             case "$d_snd" in ''|*[!0-9]*) reply '400' 'application/json; charset=utf-8' '{"error":"bad_snd_pad"}'; exit 0 ;; esac
             [ "$d_snd" -le 15 ] || { reply '400' 'application/json; charset=utf-8' '{"error":"bad_snd_pad"}'; exit 0; }

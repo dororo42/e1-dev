@@ -11,12 +11,14 @@
  *        hit <pad 0-15> [velocity]
  *        kit <name>
  *        vol <0-127>
- *        learn <pad 0-15> | learn off
+ *        learn <pad 0-15> | learn prev | learn next | learn off
+ *        ctrl prev|next <note:N|cc:N|->
  *        snd <pad 0-15> <kit:N|preset:KIT/N|file:/abs/path.wav>
  *        state | quit
  *  - reads canonical BLE-MIDI bytes from /tmp/e1-drum-midi.fifo
  *        (the awk filter re-emits "80 80 <status> <data> [data]" per message)
- *  - persists pad -> "note:N"/"cc:N" bindings in <base>/drum.map.conf
+ *  - persists pad -> "note:N"/"cc:N" bindings in <base>/drum.map.conf, plus
+ *        ctrl.prev / ctrl.next transport keys (default cc:25 / cc:26)
  *  - writes /tmp/e1-drum-state.json for the web UI and headless verification
  *
  * Build with the E1 cross recipe (see build-drumd.sh): non-PIE, no stack
@@ -89,6 +91,13 @@ static char   base_dir[256]  = "/mnt/sdcard/e1-linux/drum";
 static char   device[64]     = "default";
 static int    vol            = 110;
 static int    learning       = -1;
+/* Preset transport: 0 = prev (<), 1 = next (>).  Control keys live in the same
+ * exclusive-key space as pad keys but never trigger a sound: drumd only counts
+ * triggers, and the page turns the counters into kit steps so the ordered kit
+ * list stays in one place (the browser's select). */
+static char   ctrl_key[2][16];
+static unsigned long ctrl_cnt[2];
+static int    learnctl       = -1;
 static char   mapping[MAX_PADS][40];
 static char   snd_spec[MAX_PADS][512];   /* kit:N / preset:KIT/N / file:/abs */
 static char   snd_label[MAX_PADS][160];  /* shown under each pad */
@@ -224,10 +233,14 @@ static void write_state_locked(void)
     json_escape(ek, sizeof(ek), kit_name);
     json_escape(el, sizeof(el), last_ev);
     fprintf(f, "{\"running\":%d,\"seq\":%lu,\"midi_seq\":%lu,\"kit\":\"%s\","
-               "\"vol\":%d,\"learning\":%d,\"last\":\"%s\",\"last_pad\":%d,"
+               "\"vol\":%d,\"learning\":%d,\"learnctl\":\"%s\","
+               "\"ctrl\":{\"prev\":\"%s\",\"next\":\"%s\",\"pn\":%lu,\"nn\":%lu},"
+               "\"last\":\"%s\",\"last_pad\":%d,"
                "\"hits\":%lu,\"peak\":%d,\"map\":[",
-            running, seq_no, midi_seq, ek, vol, learning, el,
-            last_pad, hit_count, peak_now);
+            running, seq_no, midi_seq, ek, vol, learning,
+            learnctl == 0 ? "prev" : (learnctl == 1 ? "next" : ""),
+            ctrl_key[0], ctrl_key[1], ctrl_cnt[0], ctrl_cnt[1],
+            el, last_pad, hit_count, peak_now);
     for (i = 0; i < MAX_PADS; i++)
         fprintf(f, "%s\"%s\"", i ? "," : "", mapping[i]);
     fprintf(f, "],\"sounds\":[");
@@ -614,6 +627,10 @@ static void save_map(void)
     if (!f) return;
     for (i = 0; i < MAX_PADS; i++)
         fprintf(f, "pad%d=%s\n", i, mapping[i]);
+    /* Older drumd builds skip unknown lines, so these two are backward
+     * compatible; a file without them gets the defaults seeded at load. */
+    for (i = 0; i < 2; i++)
+        fprintf(f, "ctrl.%s=%s\n", i ? "next" : "prev", ctrl_key[i]);
     fclose(f);
     rename(tmp, path);
 }
@@ -647,6 +664,7 @@ static int map_valid(const char *s)
 
 static int pad_has_key(const char *map, const char *key);
 static int claim_key_locked(int pad, const char *key);
+static int claim_ctrl_locked(int ci, const char *key);
 
 static void load_map(void)
 {
@@ -654,13 +672,24 @@ static void load_map(void)
     FILE *f;
     int i;
     for (i = 0; i < MAX_PADS; i++) mapping[i][0] = 0;
+    ctrl_key[0][0] = ctrl_key[1][0] = 0;
     snprintf(path, sizeof(path), "%s/drum.map.conf", base_dir);
     f = fopen(path, "r");
     if (!f) return;
     while (fgets(line, sizeof(line), f)) {
         char *eq = strchr(line, '=');
         int pad;
-        if (!eq || sscanf(line, "pad%d=", &pad) != 1) continue;
+        if (!eq) continue;
+        if (!strncmp(line, "ctrl.prev=", 10) || !strncmp(line, "ctrl.next=", 10)) {
+            int ci = line[5] == 'n';
+            eq++;
+            eq[strcspn(eq, "\r\n")] = 0;
+            /* A control holds exactly one key, never a comma list. */
+            if (map_valid(eq) && !strchr(eq, ','))
+                snprintf(ctrl_key[ci], sizeof(ctrl_key[ci]), "%s", eq);
+            continue;
+        }
+        if (sscanf(line, "pad%d=", &pad) != 1) continue;
         if (pad < 0 || pad >= MAX_PADS) continue;
         eq++;
         eq[strcspn(eq, "\r\n")] = 0;
@@ -785,38 +814,89 @@ static int find_pad(const char *key)
     return -1;
 }
 
-/* Give `key` exclusively to `pad`: strip it from every other pad's comma
- * list, leaving a pad with no keys unmapped ("").  Caller holds slock.
- * Returns how many other pads were released. */
+/* Remove `key` from one pad's comma list, keeping its other keys.  A pad left
+ * with no keys becomes unmapped ("").  Caller holds slock.  1 if changed. */
+static int strip_key_locked(int pad, const char *key)
+{
+    char out[40];
+    const char *p;
+    size_t used = 0, kl = strlen(key);
+    if (pad < 0 || pad >= MAX_PADS || !mapping[pad][0] ||
+        !pad_has_key(mapping[pad], key)) return 0;
+    out[0] = 0;
+    for (p = mapping[pad];;) {
+        const char *comma = strchr(p, ',');
+        size_t len = comma ? (size_t)(comma - p) : strlen(p);
+        if (!(len == kl && !strncmp(p, key, kl))) {
+            if (used && used + 1 < sizeof(out)) out[used++] = ',';
+            if (used + len < sizeof(out)) {
+                memcpy(out + used, p, len);
+                used += len;
+                out[used] = 0;
+            }
+        }
+        if (!comma) break;
+        p = comma + 1;
+    }
+    snprintf(mapping[pad], sizeof(mapping[pad]), "%s", out);
+    return 1;
+}
+
+/* Give `key` exclusively to `pad`: strip it from every other pad and from the
+ * two transport controls.  Returns how many holders were released. */
 static int claim_key_locked(int pad, const char *key)
 {
     int i, released = 0;
-    size_t kl = strlen(key);
-    if (!kl || pad < 0 || pad >= MAX_PADS) return 0;
-    for (i = 0; i < MAX_PADS; i++) {
-        char out[40];
-        const char *p;
-        size_t used = 0;
-        if (i == pad || !mapping[i][0] || !pad_has_key(mapping[i], key)) continue;
-        out[0] = 0;
-        for (p = mapping[i];;) {
-            const char *comma = strchr(p, ',');
-            size_t len = comma ? (size_t)(comma - p) : strlen(p);
-            if (!(len == kl && !strncmp(p, key, kl))) {
-                if (used && used + 1 < sizeof(out)) out[used++] = ',';
-                if (used + len < sizeof(out)) {
-                    memcpy(out + used, p, len);
-                    used += len;
-                    out[used] = 0;
-                }
-            }
-            if (!comma) break;
-            p = comma + 1;
-        }
-        snprintf(mapping[i], sizeof(mapping[i]), "%s", out);
-        released++;
-    }
+    if (!key[0] || pad < 0 || pad >= MAX_PADS) return 0;
+    for (i = 0; i < MAX_PADS; i++)
+        if (i != pad) released += strip_key_locked(i, key);
+    for (i = 0; i < 2; i++)
+        if (!strcmp(ctrl_key[i], key)) { ctrl_key[i][0] = 0; released++; }
     return released;
+}
+
+/* Same exclusive-ownership rule for a transport control: the key leaves every
+ * pad and the other control before it is bound here. */
+static int claim_ctrl_locked(int ci, const char *key)
+{
+    int i, released = 0;
+    if (!key[0] || ci < 0 || ci > 1) return 0;
+    for (i = 0; i < MAX_PADS; i++) released += strip_key_locked(i, key);
+    for (i = 0; i < 2; i++)
+        if (i != ci && !strcmp(ctrl_key[i], key)) { ctrl_key[i][0] = 0; released++; }
+    return released;
+}
+
+static int ctrl_match(const char *key)
+{
+    int i;
+    for (i = 0; i < 2; i++)
+        if (ctrl_key[i][0] && !strcmp(ctrl_key[i], key)) return i;
+    return -1;
+}
+
+/* Defaults only when free: a key already held by a pad (or the other control)
+ * is never stolen silently at load — the control stays unmapped and the user
+ * can bind it explicitly with learn, which is a deliberate preemption. */
+static int seed_ctrl(void)
+{
+    static const char *def[2] = { "cc:25", "cc:26" };
+    int i, j, held, changed = 0;
+    for (i = 0; i < 2; i++) {
+        if (ctrl_key[i][0]) continue;
+        held = 0;
+        for (j = 0; j < MAX_PADS; j++)
+            if (pad_has_key(mapping[j], def[i])) held = 1;
+        if (!strcmp(ctrl_key[1 - i], def[i])) held = 1;
+        if (held) {
+            fprintf(stderr, "drumd: ctrl %s default %s already held, left unmapped\n",
+                    i ? "next" : "prev", def[i]);
+            continue;
+        }
+        snprintf(ctrl_key[i], sizeof(ctrl_key[i]), "%s", def[i]);
+        changed = 1;
+    }
+    return changed;
 }
 
 static int last_hit_ms[MAX_PADS];
@@ -829,6 +909,21 @@ static void midi_note(int note, int vel, int on)
         snprintf(key, sizeof(key), "note:%d", note);
         snprintf(msg, sizeof(msg), "%d %d", note, vel);
         pthread_mutex_lock(&slock);
+        if (learnctl >= 0) {
+            int ci = learnctl, rel = claim_ctrl_locked(ci, key);
+            if (rel) {
+                char pm[40];
+                snprintf(pm, sizeof(pm), "%s>ctrl%d x%d", key, ci, rel);
+                push_event_locked("preempt", pm);
+            }
+            snprintf(ctrl_key[ci], sizeof(ctrl_key[ci]), "%s", key);
+            push_event_locked("learn", msg);
+            learnctl = -1;
+            pthread_mutex_unlock(&slock);
+            save_map();
+            write_state();
+            return;
+        }
         if (learning >= 0) {
             /* Preempt: the struck key belongs to this pad alone.  Any older
              * holder is released first, so the new binding is never shadowed
@@ -848,6 +943,16 @@ static void midi_note(int note, int vel, int on)
             write_state();
             return;
         }
+        {
+            int ci = ctrl_match(key);
+            if (ci >= 0) {
+                ctrl_cnt[ci]++;
+                push_event_locked("ctrl", ci ? "next" : "prev");
+                pthread_mutex_unlock(&slock);
+                write_state();
+                return;
+            }
+        }
         pad = find_pad(key);
         push_event_locked("note", msg);
         pthread_mutex_unlock(&slock);
@@ -864,6 +969,21 @@ static void midi_cc(int cc, int val)
     snprintf(key, sizeof(key), "cc:%d", cc);
     snprintf(msg, sizeof(msg), "%d %d", cc, val);
     pthread_mutex_lock(&slock);
+    if (learnctl >= 0) {
+        int ci = learnctl, rel = claim_ctrl_locked(ci, key);
+        if (rel) {
+            char pm[40];
+            snprintf(pm, sizeof(pm), "%s>ctrl%d x%d", key, ci, rel);
+            push_event_locked("preempt", pm);
+        }
+        snprintf(ctrl_key[ci], sizeof(ctrl_key[ci]), "%s", key);
+        push_event_locked("learn", msg);
+        learnctl = -1;
+        pthread_mutex_unlock(&slock);
+        save_map();
+        write_state();
+        return;
+    }
     if (learning >= 0) {
         int lp = learning, rel = claim_key_locked(lp, key);
         if (rel) {
@@ -879,6 +999,16 @@ static void midi_cc(int cc, int val)
         trigger_pad(lp, 90);
         write_state();
         return;
+    }
+    {
+        int ci = ctrl_match(key);
+        if (ci >= 0) {
+            ctrl_cnt[ci]++;
+            push_event_locked("ctrl", ci ? "next" : "prev");
+            pthread_mutex_unlock(&slock);
+            write_state();
+            return;
+        }
     }
     pad = find_pad(key);
     push_event_locked("cc", msg);
@@ -1004,13 +1134,37 @@ static void cmd_line(char *line)
         pthread_mutex_unlock(&slock);
     } else if (!strcmp(av[0], "learn") && ac > 1) {
         int pad = (!strcmp(av[1], "off")) ? -1 : atoi(av[1]);
+        int ci = !strcmp(av[1], "prev") ? 0 : (!strcmp(av[1], "next") ? 1 : -1);
         pthread_mutex_lock(&slock);
-        learning = (pad >= 0 && pad < MAX_PADS) ? pad : -1;
+        if (ci >= 0) { learnctl = ci; learning = -1; }
+        else { learning = (pad >= 0 && pad < MAX_PADS) ? pad : -1; learnctl = -1; }
         seq_no++;
         pthread_mutex_unlock(&slock);
         /* "learn off" only leaves learn mode: it saves the map as-is and
          * never discards keys that were already learned or hand-edited. */
-        if (pad < 0) save_map();
+        if (pad < 0 && ci < 0) save_map();
+    } else if (!strcmp(av[0], "ctrl") && ac > 2) {
+        /* Manual transport binding: "ctrl prev|next <key>|-", one key only. */
+        int ci = !strcmp(av[1], "prev") ? 0 : (!strcmp(av[1], "next") ? 1 : -1);
+        if (ci < 0) return;
+        if (strcmp(av[2], "-") && (!map_valid(av[2]) || strchr(av[2], ','))) return;
+        pthread_mutex_lock(&slock);
+        if (!strcmp(av[2], "-")) ctrl_key[ci][0] = 0;
+        else {
+            int rel = claim_ctrl_locked(ci, av[2]);
+            snprintf(ctrl_key[ci], sizeof(ctrl_key[ci]), "%s", av[2]);
+            if (rel) {
+                char pm[40];
+                snprintf(pm, sizeof(pm), "ctrl%d x%d", ci, rel);
+                push_event_locked("preempt", pm);
+            }
+        }
+        learnctl = -1;
+        seq_no++;
+        pthread_mutex_unlock(&slock);
+        save_map();
+        write_state();
+        return;
     } else if (!strcmp(av[0], "snd") && ac > 2) {
         /* Per-pad source: kit:N | preset:KIT/N | file:/abs/x.wav.  The value
          * is URL-encoded because FIFO fields are space separated. */
@@ -1113,6 +1267,7 @@ int main(int argc, char **argv)
     load_map();
     dedupe_map();
     seed_default_map();
+    if (seed_ctrl()) save_map();
     load_sound_cfg();
     if (load_kit(kit_name) != 0)
         fprintf(stderr, "drumd: starting without samples (kit %s)\n", kit_name);

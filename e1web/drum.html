@@ -118,6 +118,30 @@
       font-variant-numeric:tabular-nums}
  html[data-theme=pix] .volstep{border-radius:0;border-width:2px}
  html[data-theme=pix] .volstep .volbtn{border-radius:0}
+ /* Preset transport: < and > flank a width-capped kit list.  The L chip sits
+    OUTSIDE the button, in a reserved lane above its top-right corner, so the
+    button face carries only the arrow and the current key.  List, buttons and
+    volume stepper share one 44px height and one bottom line. */
+ .volrow{align-items:flex-end}
+ .kitstep{display:flex;gap:6px;align-items:flex-end;min-width:0;flex:1 1 auto}
+ .kitstep select{flex:1 1 auto;min-width:0;max-width:260px;height:44px;box-sizing:border-box}
+ .kitnav{position:relative;display:flex;min-width:0;padding-top:20px}
+ .kitbtn{display:flex;flex-direction:column;align-items:center;justify-content:center;
+      gap:1px;min-width:48px;height:44px;box-sizing:border-box;padding:4px 8px;
+      line-height:1;touch-action:manipulation}
+ .kitbtn .ka{font-size:18px;font-weight:700;color:var(--acc);line-height:1}
+ .kitbtn .kv{font-size:9px;letter-spacing:0;color:var(--dim);max-width:56px;
+      overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+ .kitbtn:hover .ka{color:var(--acc2)}
+ .kitbtn:active{background:var(--acc);color:var(--ink)}
+ .kitbtn:active .ka,.kitbtn:active .kv{color:var(--ink)}
+ .kitbtn.on{border-color:var(--acc2);box-shadow:0 0 0 1px var(--acc2)}
+ .kitbtn.on .ka{color:var(--acc2)}
+ .kitnav .learnbtn.kl{min-width:18px;min-height:18px;width:18px;height:18px;
+      font-size:9px;padding:0;top:0;right:0;display:flex;align-items:center;justify-content:center}
+ .volstep{height:44px;box-sizing:border-box}
+ .kitstep.flash select{border-color:var(--acc2);box-shadow:0 0 0 2px var(--acc2)}
+ html[data-theme=pix] .kitbtn{border-width:2px}
  .volrow .themegroup{margin-left:auto}
  .warn{color:var(--acc2)}
  /* Persistent banner: the page outlived the device-side service. */
@@ -222,6 +246,8 @@
   .mapcell .btn{min-height:40px;font-size:11px;padding:4px 0}
   .volstep .volbtn{min-height:40px}
   .volstep output{min-height:40px}
+  .kitbtn{min-height:40px}
+  .kitstep select{max-width:210px}
  }
 
  /* ---- 320px handheld: 40px targets, no horizontal scroll ---------- */
@@ -250,6 +276,13 @@
   .mapcell b{font-size:9.5px;letter-spacing:0}
   .mapcell input{min-height:40px;font-size:12px;padding:3px 4px}
   .mapcell .btn{min-height:40px;font-size:11px;padding:4px 0}
+  /* keep the kit list usable between the two transport buttons */
+  .volrow{gap:6px}
+  .kitstep{gap:4px}
+  .kitbtn{min-width:40px;padding:4px 4px}
+  .kitbtn .ka{font-size:16px}
+  .kitbtn .kv{font-size:8px;max-width:38px}
+  .kitstep select{font-size:12px;padding:4px 2px;max-width:170px}
  }
 </style>
 </head>
@@ -274,7 +307,14 @@
 
 <div class="sec">KIT / 音量
   <div class="row volrow">
-    <select id="kit">
+    <span class="kitstep" role="group" aria-label="鼓组切换">
+      <span class="kitnav">
+        <button id="kitprev" type="button" class="btn kitbtn" aria-label="上一个鼓组" title="上一鼓组（循环）">
+          <span class="ka">&#8249;</span><span class="kv" id="kpkey">cc:25</span>
+        </button>
+        <button id="kitprevlearn" type="button" class="learnbtn kl" aria-label="学习上一鼓组的 MIDI 键" aria-pressed="false" title="学习上一鼓组键位">L</button>
+      </span>
+      <select id="kit" aria-label="鼓组 Preset 列表">
       <option value="r808">r808</option>
       <option value="r909">r909</option>
       <option value="lm1">lm1</option>
@@ -293,6 +333,13 @@
       <option value="tom">tom</option>
       <option value="ext">ext (perc)</option>
     </select>
+      <span class="kitnav">
+        <button id="kitnext" type="button" class="btn kitbtn" aria-label="下一个鼓组" title="下一鼓组（循环）">
+          <span class="ka">&#8250;</span><span class="kv" id="knkey">cc:26</span>
+        </button>
+        <button id="kitnextlearn" type="button" class="learnbtn kl" aria-label="学习下一鼓组的 MIDI 键" aria-pressed="false" title="学习下一鼓组键位">L</button>
+      </span>
+    </span>
     <span class="volstep" role="group" aria-label="音量步进" title="音量 0–127，按住可连续调整">
       <button id="voldn" type="button" class="btn volbtn" aria-label="音量减">&#8722;</button>
       <output id="vol" for="voldn volup" aria-label="当前音量">110</output>
@@ -409,6 +456,7 @@ var pads=[], lastSeq=-1, lastPad=-1, learning=-1, mapNow=null, flashUntil=[];
 var stateReady=false, learnMode=false, learnArmed=false, learnBusy=false, lastInputSeq=null;
 var LAYOUT_KEY='e1drum-layout', PRESET_ACTIVE_KEY='e1drum-active-preset';
 var layout=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15], draft=[], editing=false;
+var learnCtl=-1, ctrlSeen=null, ctrlPending=[0,0];
 var hasLocalLayout=false, layoutTouched=false, presetBusy=false;
 var drag=null, suppressClickUntil=0;
 
@@ -733,20 +781,31 @@ function flash(i){
    an old holder is never silent. */
 var preemptText='', preemptUntil=0, preemptSeq=0;
 function renderLearn(){
-  var active=learnMode||learning>=0;
+  var active=learnMode||learning>=0||learnCtl>=0;
   el('learnoff').textContent=active?'结束学习':'学习映射';
   el('learnoff').setAttribute('aria-pressed',String(active));
   el('learnoff').disabled=learnBusy||presetBusy;
   pads.forEach(function(d){var l=d.querySelector('.learnbtn');if(l)l.disabled=learnBusy||presetBusy});
-  var hot=!!preemptText&&Date.now()<preemptUntil&&learning<0&&!learnBusy;
+  ['kitprevlearn','kitnextlearn'].forEach(function(id){var b=el(id);if(b)b.disabled=learnBusy||presetBusy});
+  var hot=!!preemptText&&Date.now()<preemptUntil&&learning<0&&learnCtl<0&&!learnBusy;
   var st=learnBusy?'确认中…':learning>=0
     ?('P'+(learning+1)+' '+PADN[learning]+' · 等待敲击')
+    :learnCtl>=0?((learnCtl?'› 下一鼓组':'‹ 上一鼓组')+' · 等待敲击')
     :hot?preemptText
     :learnMode?'点 pad 的 L 选键，再敲硬件键':'';
   el('learnmsg').textContent=st;
   el('learnmsg').className=hot?'hot':'';
   el('learnmsg').hidden=!st;
   el('inputmsg').hidden=!!st;
+  // Armed transport control lights up its arrow button and its L chip.
+  el('kitprev').classList.toggle('on',learnCtl===0);
+  el('kitnext').classList.toggle('on',learnCtl===1);
+  ['kitprevlearn','kitnextlearn'].forEach(function(id,i){
+    var b=el(id);if(!b)return;
+    b.classList.toggle('on',learnCtl===i);
+    b.setAttribute('aria-pressed',String(learnCtl===i));
+  });
+  flushCtrl();
 }
 function observePreempt(s){
   var ev=s.events||[], newest=null, seq=0;
@@ -758,8 +817,12 @@ function observePreempt(s){
   preemptSeq=seq;
   var t='', a=/^(note|cc):(\d+)>(\d+)\s+x(\d+)$/.exec(newest);
   if(a)t='抢占 '+a[1]+':'+a[2]+' → P'+(Number(a[3])+1)+'，释放 '+a[4]+' 个旧 pad';
-  else{var b=/^pad(\d+)\s+x(\d+)$/.exec(newest);
-    if(b)t='P'+(Number(b[1])+1)+' 接管键位，释放 '+b[2]+' 个旧 pad'}
+  else{var c=/^(note|cc):(\d+)>ctrl(\d+)\s+x(\d+)$/.exec(newest);
+    if(c)t='抢占 '+c[1]+':'+c[2]+' → '+(Number(c[3])?'› 下一鼓组':'‹ 上一鼓组')+'，释放 '+c[4]+' 个旧持有者';
+    else{var b=/^pad(\d+)\s+x(\d+)$/.exec(newest);
+      if(b)t='P'+(Number(b[1])+1)+' 接管键位，释放 '+b[2]+' 个旧 pad';
+      else{var d=/^ctrl(\d+)\s+x(\d+)$/.exec(newest);
+        if(d)t=(Number(d[1])?'› 下一鼓组':'‹ 上一鼓组')+' 接管键位，释放 '+d[2]+' 个旧持有者'}}}
   if(t){preemptText=t;preemptUntil=Date.now()+6000}
 }
 function observeInput(s){
@@ -768,27 +831,39 @@ function observeInput(s){
   if(lastInputSeq!=null&&seq>=lastInputSeq){
     var events=s.events||[], newest='', newestKey=null, kind='', num='';
     for(var i=0;i<events.length;i++){
-      var m=/^(\d+):(note|cc|learn)\s+(.+)$/.exec(events[i]);
+      var m=/^(\d+):(note|cc|learn|ctrl)\s+(.+)$/.exec(events[i]);
       if(m&&Number(m[1])>lastInputSeq){
         kind=m[2];newest=m[2]+' '+m[3];num=m[3].split(/\s+/)[0];
         newestKey=m[2]+':'+num;
       }
     }
     if(newest){
+      if(kind==='ctrl'){
+        // Transport trigger: name the control, never a pad.
+        el('inputmsg').textContent='输入 '+newest+' → '+(num==='next'?'› 下一鼓组':'‹ 上一鼓组');
+      }else{
       // Resolve the struck key to its pad so the status names the key, not just numbers.
-      var pi=-1,p;
+      var pi=-1,p,ct=-1;
       if(kind==='learn'){
-        // A learn commit reports the number without its type; the pad that
-        // just fired is authoritative, then fall back to the map.
-        if(s.last_pad!=null&&s.last_pad>=0&&s.last_pad<16)pi=s.last_pad;
-        else if(mapNow)for(p=0;p<16;p++){
-          var ks=(mapNow[p]||'').split(',');
-          if(ks.indexOf('note:'+num)>=0||ks.indexOf('cc:'+num)>=0){pi=p;break}
+        // A learn commit reports the number without its type. If the key now
+        // belongs to a transport control it was a ctrl learn, not a pad learn.
+        if(s.ctrl){
+          if(s.ctrl.prev==='cc:'+num||s.ctrl.prev==='note:'+num)ct=0;
+          else if(s.ctrl.next==='cc:'+num||s.ctrl.next==='note:'+num)ct=1;
+        }
+        if(ct<0){
+          // The pad that just fired is authoritative, then fall back to the map.
+          if(s.last_pad!=null&&s.last_pad>=0&&s.last_pad<16)pi=s.last_pad;
+          else if(mapNow)for(p=0;p<16;p++){
+            var ks=(mapNow[p]||'').split(',');
+            if(ks.indexOf('note:'+num)>=0||ks.indexOf('cc:'+num)>=0){pi=p;break}
+          }
         }
       }else if(newestKey&&mapNow){
         for(p=0;p<16;p++){if((mapNow[p]||'').split(',').indexOf(newestKey)>=0){pi=p;break}}
       }
-      el('inputmsg').textContent='输入 '+newest+(pi>=0?(' → P'+(pi+1)+' '+PADN[pi]):'（未绑定）');
+      el('inputmsg').textContent='输入 '+newest+(ct>=0?(' → '+(ct?'› 下一鼓组':'‹ 上一鼓组')):(pi>=0?(' → P'+(pi+1)+' '+PADN[pi]):'（未绑定）'));
+      }
     }
   }else if(lastInputSeq!=null){el('inputmsg').textContent='输入计数已重置，等待新输入'}
   lastInputSeq=seq;
@@ -820,14 +895,60 @@ function setLearn(i){
 }
 function toggleLearn(){
   if(presetBusy||learnBusy)return;
-  if(!learnMode&&learning<0){
+  if(!learnMode&&learning<0&&learnCtl<0){
     learnArmed=true;learnMode=true;renderLearn();
     el('inputmsg').textContent='点 pad 的 L 选键，再敲硬件键';return;
   }
   operationEpoch++;learnBusy=true;renderLearn();
-  drumWrite('learn=off').then(function(){return waitState(function(s){return s.learning===-1},'结束学习')})
+  drumWrite('learn=off').then(function(){return waitState(function(s){return s.learning===-1&&!s.learnctl},'结束学习')})
     .then(function(){learnArmed=false;learnMode=false;showErr('')})
     .catch(function(e){showErr('结束学习失败：'+e.message)})
+    .then(function(){learnBusy=false;renderLearn()});
+}
+
+/* ---- preset transport: ‹ / › step the kit list, wrap at both ends -------
+   drumd only counts MIDI control triggers (state.ctrl.pn/nn); the ordered
+   kit list lives here in the <select>, so the page converts counter deltas
+   into steps and posts the existing kit= command. One source of kit order. */
+var kitTarget=null, kitTargetUntil=0, kitFlashTimer=null;
+function kitOptions(){return [].slice.call(el('kit').options).map(function(o){return o.value})}
+function kitFlash(){
+  var w=el('kit').parentNode;
+  if(!w||!w.classList)return;
+  w.classList.add('flash');
+  if(kitFlashTimer)clearTimeout(kitFlashTimer);
+  kitFlashTimer=setTimeout(function(){kitFlashTimer=null;w.classList.remove('flash')},350);
+}
+function stepKit(dir,steps){
+  var list=kitOptions();if(!list.length)return;
+  var idx=list.indexOf(el('kit').value);if(idx<0)idx=0;
+  var n=list.length, ni=((idx+dir*steps)%n+n)%n, name=list[ni];
+  // Optimistic: show the target kit at once; the poll reconciles if the
+  // device rejects the load (kitTarget expires so a failed write can't stick).
+  kitTarget=name;kitTargetUntil=Date.now()+3000;
+  el('kit').value=name;
+  post('kit='+encodeURIComponent(name));
+  kitFlash();
+}
+function flushCtrl(){
+  if(presetBusy||learnBusy)return;
+  if(ctrlPending[0]){var p=ctrlPending[0];ctrlPending[0]=0;stepKit(-1,p)}
+  if(ctrlPending[1]){var q=ctrlPending[1];ctrlPending[1]=0;stepKit(1,q)}
+}
+function setLearnCtl(ci){
+  if(presetBusy||learnBusy)return;
+  operationEpoch++;learnArmed=true;learnMode=true;learnBusy=true;renderLearn();
+  var baseline=eventSeqBaseline(), tok=ci?'next':'prev';
+  el('inputmsg').textContent='等待设备上报输入（选控制 ≠ 已收到）';
+  drumWrite('learn='+tok).then(function(){return waitState(function(s){
+    return s.learnctl===tok||(baseline!=null&&(s.events||[]).some(function(v){
+      var m=/^(\d+):learn\s/.exec(v);return m&&Number(m[1])>baseline;
+    }));
+  },'学习鼓组切换 '+(ci?'›':'‹'))}).then(function(){showErr('')})
+    .catch(function(e){
+      showErr('学习请求未确认：'+e.message);
+      if(!(lastState&&lastState.learnctl===tok)){learnArmed=false;learnMode=false}
+    })
     .then(function(){learnBusy=false;renderLearn()});
 }
 
@@ -836,16 +957,35 @@ function applyState(s){
   el('st').textContent=run?'running':'offline';
   el('st').className='st'+(run?' on':'');
   el('hint').textContent=run?'':'drumd 未运行，请先执行 start-drum.sh';
-  if(s.kit&&el('kit').value!==s.kit)el('kit').value=s.kit;
+  if(kitTarget!=null&&(s.kit===kitTarget||Date.now()>kitTargetUntil))kitTarget=null;
+  if(s.kit&&el('kit').value!==s.kit&&kitTarget==null)el('kit').value=s.kit;
   if(s.vol!=null&&volTarget==null)el('vol').value=s.vol;
   var prevLearning=learning;
   learning=(typeof s.learning==='number'&&s.learning>=0&&s.learning<16)?s.learning:-1;
   if(learning>=0)learnArmed=true;
   else if(prevLearning>=0){learnArmed=false;learnBusy=false}
+  var prevCtl=learnCtl;
+  learnCtl=(s.learnctl==='prev')?0:(s.learnctl==='next')?1:-1;
+  if(learnCtl>=0)learnArmed=true;
+  else if(prevCtl>=0){learnArmed=false;learnBusy=false}
   learnMode=learnArmed;
   stateReady=run&&validMap(s.map)&&typeof s.kit==='string'&&!!s.kit;
   mapNow=validMap(s.map)?s.map.slice():null;
   lastState=s;
+  // Transport controls: key labels + monotonic trigger counters. Deltas become
+  // kit steps; a counter drop (drumd restart) rebaselines without stepping.
+  var c=s.ctrl||{};
+  el('kpkey').textContent=c.prev||'—';
+  el('knkey').textContent=c.next||'—';
+  el('kitprev').title='上一鼓组（循环）'+(c.prev?' · '+c.prev:' · 未映射');
+  el('kitnext').title='下一鼓组（循环）'+(c.next?' · '+c.next:' · 未映射');
+  var pn=Number(c.pn)||0, nn=Number(c.nn)||0;
+  if(ctrlSeen==null)ctrlSeen={pn:pn,nn:nn};
+  else{
+    if(pn>=ctrlSeen.pn)ctrlPending[0]+=pn-ctrlSeen.pn;
+    if(nn>=ctrlSeen.nn)ctrlPending[1]+=nn-ctrlSeen.nn;
+    ctrlSeen={pn:pn,nn:nn};
+  }
   observeInput(s);observePreempt(s);renderLearn();updatePresetControls();
   sndPresets=(s.presets||[]).slice();
   sndErrAll=[]; var sndErrN=0;
@@ -1096,7 +1236,8 @@ function pMsg(t){el('pmsg').textContent=t||''}
 function presetName(p){try{return decodeURIComponent(p.name||p.id||'')}catch(e){return p.name||p.id||''}}
 function updatePresetControls(){
   el('psave').disabled=presetBusy||!stateReady;
-  ['pload','pdel','layoutbtn','layoutsave','layoutdef','layoutcancel','kit','volup','voldn','sndapply'].forEach(function(id){el(id).disabled=presetBusy});
+  ['pload','pdel','layoutbtn','layoutsave','layoutdef','layoutcancel','kit','volup','voldn','sndapply','kitprev','kitnext'].forEach(function(id){el(id).disabled=presetBusy});
+  ['kitprevlearn','kitnextlearn'].forEach(function(id){el(id).disabled=presetBusy||learnBusy});
   el('dialogok').disabled=presetBusy||(dialogMode==='save'&&!stateReady);
   el('pname').disabled=dialogMode!=='save'||presetBusy;
   el('plist').disabled=dialogMode==='save'||dialogStep==='confirm'||presetBusy;
@@ -1387,7 +1528,11 @@ function btPost(action,mac){
 el('conn').onclick=function(){btPost('connect',el('src').value)};
 el('scan').onclick=function(){btPost('scan')};
 el('src').onchange=function(){btControls();srcPoll()};
-el('kit').onchange=function(){post('kit='+this.value)};
+el('kit').onchange=function(){kitTarget=null;post('kit='+this.value)};
+el('kitprev').onclick=function(){if(presetBusy||learnBusy)return;stepKit(-1,1)};
+el('kitnext').onclick=function(){if(presetBusy||learnBusy)return;stepKit(1,1)};
+el('kitprevlearn').onclick=function(){setLearnCtl(0)};
+el('kitnextlearn').onclick=function(){setLearnCtl(1)};
 bindVol('voldn',-1);bindVol('volup',1);
 el('learnoff').onclick=toggleLearn;
 el('learnhelp').addEventListener('toggle',function(){el('learnhelpbody').hidden=!this.open});
@@ -1419,9 +1564,11 @@ presetInit();
 // hardware strike without the user enabling it. Clear it once on page open.
 function clearResidualLearn(){
   return readState().then(function(s){
-    if(typeof s.learning==='number'&&s.learning>=0&&s.learning<16){
+    var pad=(typeof s.learning==='number'&&s.learning>=0&&s.learning<16)?s.learning:-1;
+    var ctl=(s.learnctl==='prev'||s.learnctl==='next')?s.learnctl:'';
+    if(pad>=0||ctl){
       return drumWrite('learn=off').then(function(){
-        el('inputmsg').textContent='残留学习态（P'+(s.learning+1)+'）已自动关闭';
+        el('inputmsg').textContent='残留学习态（'+(pad>=0?'P'+(pad+1):(ctl==='prev'?'‹ 上一鼓组':'› 下一鼓组'))+'）已自动关闭';
       });
     }
   }).catch(function(){});
