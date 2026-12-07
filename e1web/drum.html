@@ -561,7 +561,12 @@ function bindVol(id,d){
   b.addEventListener('pointerdown',function(ev){
     if(b.disabled)return;
     ev.preventDefault();stop();volStep(d);
-    hold=setTimeout(function(){rep=setInterval(function(){volStep(d)},140)},420);
+    hold=setTimeout(function(){rep=setInterval(function(){
+      // A button disabled mid-hold (preset busy) never receives pointerup,
+      // so the repeat would run forever and rail the volume.
+      if(b.disabled){stop();return}
+      volStep(d);
+    },140)},420);
   });
   ['pointerup','pointercancel','pointerleave','blur'].forEach(function(n){b.addEventListener(n,stop)});
   // detail===0 means the click came from the keyboard, not from a pointer.
@@ -812,6 +817,11 @@ function renderLearn(){
 }
 function observePreempt(s){
   var ev=s.events||[], newest=null, seq=0;
+  // midi_seq restarts at 0 when drumd restarts; rebaseline like observeInput
+  // does, otherwise every later preempt notice stays below the stale seq and
+  // the preemption feedback is suppressed for the life of the page.
+  var top=eventSeqBaseline();
+  if(top!=null&&top<preemptSeq)preemptSeq=0;
   for(var i=0;i<ev.length;i++){
     var m=/^(\d+):preempt\s+(.+)$/.exec(ev[i]);
     if(m&&Number(m[1])>preemptSeq){seq=Number(m[1]);newest=m[2]}
@@ -965,12 +975,15 @@ function applyState(s){
   if(s.vol!=null&&volTarget==null)el('vol').value=s.vol;
   var prevLearning=learning;
   learning=(typeof s.learning==='number'&&s.learning>=0&&s.learning<16)?s.learning:-1;
+  // learnBusy belongs to the write chain that set it (its final .then clears
+  // it). Clearing it here would un-gate poll() mid-operation and let two
+  // state chains rebaseline ctrlSeen out of order (double kit steps).
   if(learning>=0)learnArmed=true;
-  else if(prevLearning>=0){learnArmed=false;learnBusy=false}
+  else if(prevLearning>=0)learnArmed=false;
   var prevCtl=learnCtl;
   learnCtl=(s.learnctl==='prev')?0:(s.learnctl==='next')?1:-1;
   if(learnCtl>=0)learnArmed=true;
-  else if(prevCtl>=0){learnArmed=false;learnBusy=false}
+  else if(prevCtl>=0)learnArmed=false;
   learnMode=learnArmed;
   stateReady=run&&validMap(s.map)&&typeof s.kit==='string'&&!!s.kit;
   mapNow=validMap(s.map)?s.map.slice():null;
