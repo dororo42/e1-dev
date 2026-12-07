@@ -87,6 +87,11 @@ kill_pidfile() {
 }
 
 start_engine() {
+    # drumd opens the same ALSA device.  The API path stops it first, but a
+    # direct `control.sh start` must free the card too, or both engines run.
+    if pidof drumd >/dev/null 2>&1 && [ -x "$BASE/stop-drum.sh" ]; then
+        sh "$BASE/stop-drum.sh" >/dev/null 2>&1 || :
+    fi
     mkdir -p "$BASE" "$AUDIO/tools"
     # /tmp is wiped on reboot; restore the persisted tone/map from sdcard.
     if [ -f "$BASE/tone.conf" ]; then

@@ -20,8 +20,26 @@ if [ -n "$PIDS" ]; then
     kill -KILL $PIDS 2>/dev/null || :
 fi
 
+# Safety net for a setsid-detached bridge that outlived its pidfile: it would
+# keep writing into a FIFO inode the next drumd no longer reads.  Match comm
+# and cmdline like control.sh does so a caller mentioning the script in its
+# own cmdline is never killed.
+for d in /proc/[0-9]*; do
+    [ -d "$d" ] || continue
+    p=${d#/proc/}
+    [ "$p" = "$$" ] && continue
+    c=$(cat "$d/comm" 2>/dev/null || :)
+    case "$c" in
+        e1-ble-midi-br*) ;;
+        *) continue ;;
+    esac
+    if tr '\0' ' ' < "$d/cmdline" 2>/dev/null | grep -q 'e1-ble-midi-bridge.sh'; then
+        kill -TERM "$p" 2>/dev/null || :
+    fi
+done
+
 rm -f "$BASE/drumd.pid" "$BASE/token.drum" "$BASE/token.drum.exp"
-rm -f /tmp/e1-drum-state.json
+rm -f /tmp/e1-drum-state.json /tmp/e1-drum.cmd /tmp/e1-drum-midi.fifo
 
 echo "drum stopped (token invalidated)"
 echo "restore synth: sh $BASE/control.sh start"

@@ -26,7 +26,10 @@ if [ -x "$BASE/control.sh" ]; then
     sh "$BASE/control.sh" stop >/dev/null 2>&1 || :
 fi
 if [ -f "$BASE/drum-bridge.pid" ]; then
-    kill -TERM "$(cat "$BASE/drum-bridge.pid" 2>/dev/null || echo 0)" 2>/dev/null || :
+    BP=$(cat "$BASE/drum-bridge.pid" 2>/dev/null || :)
+    # Never fall back to pid 0: `kill -TERM 0` signals this script's whole
+    # process group, which includes the inetd/api.sh request that called it.
+    [ -n "$BP" ] && kill -TERM "$BP" 2>/dev/null || :
     rm -f "$BASE/drum-bridge.pid"
 fi
 OLD=$(pidof drumd 2>/dev/null || :)
