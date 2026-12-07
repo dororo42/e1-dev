@@ -21,7 +21,9 @@ Item {
             if (app) {
                 app.idleOn = false
                 tryCompare(app, "ftpGetting", false, 5000)
+                tryCompare(app, "webdavGetting", false, 5000)
                 tryCompare(app, "shuffleGetting", false, 5000)
+                tryCompare(app, "vmpcGetting", false, 5000)
                 tryCompare(app, "radioGetting", false, 5000)
                 app.destroy(); app = null; wait(50)
             }
@@ -189,6 +191,28 @@ Item {
             compare(app.toolStatus("reader"), "失败")
             compare(app.toolStatusColor("reader"), "#ff8888")
             app.readerErr = ""
+            // WebDAV: fixed-port service, port only (like ReaderServer).
+            app.webdavRunning = false; app.webdavPort = 0; app.webdavHost = ""; app.webdavErr = ""
+            compare(app.webdavAddr(), ":18096")
+            compare(app.toolAddr("webdav"), ":18096")
+            compare(app.toolStatus("webdav"), "未启动")
+            app.webdavRunning = true; app.webdavPort = 18096
+            compare(app.webdavAddr(), ":18096")
+            compare(app.toolStatus("webdav"), "运行中")
+            compare(app.toolStatusColor("webdav"), "#35e07a")
+            app.webdavRunning = false; app.webdavErr = "ports_busy"
+            compare(app.toolStatus("webdav"), "失败")
+            compare(app.toolStatusColor("webdav"), "#ff8888")
+            app.webdavErr = ""
+            // VMPC: local audio engine, second line is the ALSA device (no port).
+            compare(app.vmpcAddr(), "hw:0,0")
+            app.vmpcRunning = false; app.vmpcErr = ""
+            compare(app.vmpcLabel(), "未启动")
+            app.vmpcRunning = true
+            compare(app.vmpcLabel(), "运行中")
+            app.vmpcRunning = false; app.vmpcErr = "no_server"
+            compare(app.vmpcLabel(), "失败")
+            app.vmpcErr = ""
             // Unknown tool key stays inert.
             compare(app.toolAddr("nope"), "")
         }
@@ -250,6 +274,23 @@ Item {
             app.readerErr = "bind_failed"
             compare(app.toolAddrColor("reader"), "#ff8888")
             app.readerErr = ""
+            // WebDAV row: same rule (live->yellow, idle->gray, fail->red).
+            app.webdavWaiting = false; app.webdavBusy = false
+            app.webdavErr = ""; app.webdavRunning = true
+            compare(app.toolAddrColor("webdav"), "#ffd60a")
+            app.webdavRunning = false
+            compare(app.toolAddrColor("webdav"), "#6b8296")
+            app.webdavErr = "ports_busy"
+            compare(app.toolAddrColor("webdav"), "#ff8888")
+            app.webdavErr = ""
+            // VMPC row: live->yellow, idle->gray, fail->red.
+            app.vmpcBusy = false; app.vmpcErr = ""; app.vmpcRunning = true
+            compare(app.vmpcAddrColor(), "#ffd60a")
+            app.vmpcRunning = false
+            compare(app.vmpcAddrColor(), "#6b8296")
+            app.vmpcErr = "no_server"
+            compare(app.vmpcAddrColor(), "#ff8888")
+            app.vmpcErr = ""
             // ShuffleDrummer row.
             app.shuffleWaiting = false; app.shuffleBusy = false
             app.shuffleErr = ""; app.shuffleRunning = true
@@ -344,6 +385,33 @@ Item {
                    (rn.x + rn.width) + " right_x=" + rr.x)
             verify(rr.height > 20, "reader right block must stack two lines")
             tp.destroy(); m.destroy(); wait(30)
+        }
+        function test_home_vmpc_row() {
+            var c = Qt.createComponent("qml/pages/HomePage.qml")
+            compare(c.status, Component.Ready, c.errorString())
+            var hp = c.createObject(null, {
+                width: 320, height: 320,
+                drumStatus: "运行中", drumAddr: ":18080",
+                vmpcStatus: "运行中", vmpcAddr: "hw:0,0", vmpcAddrColor: "#ffd60a",
+                shuffleStatus: "未启动", shuffleAddr: ":18090"
+            })
+            verify(hp !== null)
+            wait(150)
+            var vn = findChild(hp, "vmpcName"), vr = findChild(hp, "vmpcRight")
+            var dn = findChild(hp, "drumName"), sn = findChild(hp, "shName")
+            verify(vn && vr && dn && sn, "vmpc row name/right-block must exist")
+            // VMPC sits directly below Drummer and above ShuffleDrummer.
+            verify(dn.parent.y < vn.parent.y, "VMPC must be below Drummer")
+            verify(vn.parent.y < sn.parent.y, "VMPC must be above ShuffleDrummer")
+            // Right block stays inside the 296px row; name must not collide.
+            verify(vr.x + vr.width <= 280.5, "vmpc right block overflows row")
+            verify(vn.x + vn.width <= vr.x + 0.5, "vmpc name overlaps address")
+            verify(vr.height > 20, "vmpc right block must stack two lines")
+            var vst = vr.children[0], vad = vr.children[1]
+            verify(vad.font.pixelSize > vst.font.pixelSize, "vmpc address larger than status")
+            verify(vad.font.bold, "vmpc address must be bold")
+            verify(vad.implicitWidth <= vad.width + 0.5, "vmpc address elided")
+            hp.destroy(); wait(30)
         }
         function swipe(item, x1, y, x2) {
             mousePress(item, x1, y)

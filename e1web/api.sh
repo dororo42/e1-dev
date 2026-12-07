@@ -962,6 +962,29 @@ case "$path" in
             reply '405' 'text/plain' 'method not allowed'; exit 0
         fi
         ;;
+    /api/webdav)
+        # Same gate as FTP/Reader: GET status needs the token, POST start/stop
+        # needs csrf.  The WebDAV server itself (e1webd on 18096) is LAN-open
+        # anonymous read-write; only this control route is token-gated.
+        if [ "$method" = GET ]; then
+            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
+        elif [ "$method" = POST ]; then
+            has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
+        else
+            reply '405' 'text/plain' 'method not allowed'; exit 0
+        fi
+        ;;
+    /api/vmpc)
+        # Same gate as FTP/Reader/WebDAV: GET status needs the token, POST
+        # start/stop needs csrf.  VMPC is a local audio engine (no LAN port).
+        if [ "$method" = GET ]; then
+            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
+        elif [ "$method" = POST ]; then
+            has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
+        else
+            reply '405' 'text/plain' 'method not allowed'; exit 0
+        fi
+        ;;
     /api/shuffle)
         if [ "$method" = GET ]; then
             is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
@@ -1799,6 +1822,79 @@ EOF
                 "$rok" "$rrun" "$(json_escape "$rhost")" "$rport" "$rpid" \
                 "$(json_escape "$rurl")" "$(json_escape "$rroot")" "$rreleased" \
                 "$(json_escape "$rerr")" "$rdet" "$(activity_now)")"
+        ;;
+    /api/webdav)
+        # GET = status, POST action=start|stop.  webdavctl.sh owns e1webd
+        # (fixed port 18096, LAN address only, anonymous read-write WebDAV)
+        # and prints key=value lines; this maps them to JSON for the launcher.
+        waction=$(printf '%s' "$body_in&$query" | tr '&' '\n' | sed -n 's/^action=//p' | head -1 | tr -d '\r')
+        case "$waction" in start|stop) ;; *) waction=status ;; esac
+        case "$waction" in
+            start) wip=$(wait_launch_ip) ;;
+            *)     wip=$(launch_ip) ;;
+        esac
+        wstat=0
+        wout=$(sh "$BASE/webdavctl.sh" "$waction" "$wip" 2>&1) || wstat=$?
+        wdav_get() { printf '%s\n' "$wout" | sed -n "s/^$1=//p" | head -1 | tr -d '\r'; }
+        wrun=false
+        [ "$(wdav_get running)" = 1 ] && wrun=true
+        wport=$(wdav_get port)
+        case "$wport" in ''|*[!0-9]*) wport=0 ;; esac
+        wpid=$(wdav_get pid)
+        case "$wpid" in ''|*[!0-9]*) wpid=0 ;; esac
+        whost=$(wdav_get host)
+        wroot=$(wdav_get root)
+        wurl=$(wdav_get url)
+        [ "$wrun" = true ] || wurl=
+        wrw=1
+        [ "$(wdav_get readwrite)" = 0 ] && wrw=0
+        wreleased=$(wdav_get released)
+        case "$wreleased" in 0|1) ;; *) wreleased=0 ;; esac
+        werr=$(wdav_get error)
+        wdet=
+        case "$werr" in
+            no_lan_ip) net_note webdav; wdet=$(net_detail '') ;;
+            bad_host) net_note webdav ;;
+        esac
+        wok=true
+        if [ "$wstat" -ne 0 ]; then
+            wok=false
+            [ -n "$werr" ] || werr=webdav_failed
+        fi
+        reply '200' 'application/json; charset=utf-8' \
+            "$(printf '{"ok":%s,"running":%s,"host":"%s","port":%s,"pid":%s,"url":"%s","root":"%s","readwrite":%s,"released":%s,"error":"%s","detail":"%s","activity":%s}' \
+                "$wok" "$wrun" "$(json_escape "$whost")" "$wport" "$wpid" \
+                "$(json_escape "$wurl")" "$(json_escape "$wroot")" "$wrw" "$wreleased" \
+                "$(json_escape "$werr")" "$wdet" "$(activity_now)")"
+        ;;
+    /api/vmpc)
+        # GET = status, POST action=start|stop.  vmpcctl.sh owns vmpc-headless
+        # (a local ALSA audio engine, no LAN port) and prints key=value lines;
+        # this maps them to JSON for the launcher.  No LAN-IP grace: audio does
+        # not depend on the network.
+        vaction=$(printf '%s' "$body_in&$query" | tr '&' '\n' | sed -n 's/^action=//p' | head -1 | tr -d '\r')
+        case "$vaction" in start|stop) ;; *) vaction=status ;; esac
+        vstat=0
+        vout=$(sh "$BASE/vmpcctl.sh" "$vaction" 2>&1) || vstat=$?
+        vmget() { printf '%s\n' "$vout" | sed -n "s/^$1=//p" | head -1 | tr -d '\r'; }
+        vrun=false
+        [ "$(vmget running)" = 1 ] && vrun=true
+        vpid=$(vmget pid)
+        case "$vpid" in ''|*[!0-9]*) vpid=0 ;; esac
+        valsa=$(vmget alsa)
+        vroot=$(vmget root)
+        vreleased=$(vmget released)
+        case "$vreleased" in 0|1) ;; *) vreleased=0 ;; esac
+        verr=$(vmget error)
+        vok=true
+        if [ "$vstat" -ne 0 ]; then
+            vok=false
+            [ -n "$verr" ] || verr=vmpc_failed
+        fi
+        reply '200' 'application/json; charset=utf-8' \
+            "$(printf '{"ok":%s,"running":%s,"pid":%s,"alsa":"%s","root":"%s","released":%s,"error":"%s","activity":%s}' \
+                "$vok" "$vrun" "$vpid" "$(json_escape "$valsa")" "$(json_escape "$vroot")" \
+                "$vreleased" "$(json_escape "$verr")" "$(activity_now)")"
         ;;
     /api/shuffle)
         # GET = status, POST action=start|stop.  shufflectl.sh owns e1rs

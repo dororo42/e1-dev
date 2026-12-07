@@ -1202,5 +1202,221 @@ class BleMidiFilterTests(unittest.TestCase):
         )
 
 
+class WebdavVmpcApiTests(unittest.TestCase):
+    """/api/webdav and /api/vmpc: same token/csrf gate as FTP/Reader, JSON shape,
+    action routing into the ctl script, and error propagation.  ctl scripts are
+    stubs that record the action they received and print fixed key=value lines,
+    so the test never touches a real server or the device.  FTP is re-checked
+    here too, to prove the new routes did not disturb the existing one."""
+
+    WEBDAV_STUB = r"""#!/bin/sh
+d=$(CDPATH= cd "$(dirname "$0")" && pwd)
+printf '%s|%s\n' "$1" "$2" >> "$d/webdav-action.log"
+case "$1" in
+  stop) printf 'running=0\nroot=/mnt/sdcard\nreadwrite=1\nreleased=1\n' ;;
+  start) printf 'running=1\npid=4321\nhost=%s\nport=18096\nroot=/mnt/sdcard\nreadwrite=1\nurl=http://%s:18096/\n' "$2" "$2" ;;
+  *) printf 'running=1\npid=4321\nhost=192.168.2.194\nport=18096\nroot=/mnt/sdcard\nreadwrite=1\nurl=http://192.168.2.194:18096/\n' ;;
+esac
+"""
+    VMPC_STUB = r"""#!/bin/sh
+d=$(CDPATH= cd "$(dirname "$0")" && pwd)
+printf '%s\n' "$1" >> "$d/vmpc-action.log"
+case "$1" in
+  stop) printf 'running=0\nalsa=hw:0,0\nroot=/mnt/sdcard/e1-linux/vmpc/documents\nreleased=1\n' ;;
+  start) printf 'running=1\npid=8765\nalsa=hw:0,0\nroot=/mnt/sdcard/e1-linux/vmpc/documents\n' ;;
+  *) printf 'running=0\nalsa=hw:0,0\nroot=/mnt/sdcard/e1-linux/vmpc/documents\n' ;;
+esac
+"""
+    FTP_STUB = r"""#!/bin/sh
+d=$(CDPATH= cd "$(dirname "$0")" && pwd)
+printf '%s|%s\n' "$1" "$2" >> "$d/ftp-action.log"
+case "$1" in
+  stop) printf 'running=0\nroot=/mnt/sdcard/e1-linux/drum/samples\nreleased=1\n' ;;
+  start) printf 'running=1\npid=2222\nhost=%s\nport=2121\nroot=/mnt/sdcard/e1-linux/drum/samples\nreadwrite=1\nurl=ftp://%s:2121/\n' "$2" "$2" ;;
+  *) printf 'running=0\nroot=/mnt/sdcard/e1-linux/drum/samples\nreadwrite=1\n' ;;
+esac
+"""
+
+    def setUp(self):
+        self.base = pathlib.Path(tempfile.mkdtemp(prefix="e1wdvm-"))
+        (self.base / "token").write_text(TOKEN + "\n")
+        (self.base / "webdavctl.sh").write_text(self.WEBDAV_STUB)
+        (self.base / "vmpcctl.sh").write_text(self.VMPC_STUB)
+        (self.base / "ftpctl.sh").write_text(self.FTP_STUB)
+        self.env = dict(os.environ)
+        # No DHCP grace in tests: start must not sleep waiting for a LAN address.
+        self.env["E1_LAN_IP_WAIT"] = "0"
+
+    def tearDown(self):
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def api(self, request: bytes):
+        return run_api(self.base, request, env=self.env)
+
+    def log(self, name: str) -> str:
+        p = self.base / name
+        return p.read_text() if p.exists() else ""
+
+    # ---- WebDAV gate (identical to FTP/Reader) ----
+    def test_webdav_get_without_token_is_denied(self):
+        status, _, body = self.api(get(b"/api/webdav"))
+        self.assertEqual(status, 401)
+        self.assertIn("bad_token", body)
+
+    def test_webdav_post_without_csrf_is_denied(self):
+        status, _, body = self.api(post(b"/api/webdav", b"action=start"))
+        self.assertEqual(status, 403)
+        self.assertIn("bad_csrf", body)
+
+    def test_webdav_other_method_is_405(self):
+        status, _, _ = self.api(b"PUT /api/webdav HTTP/1.1\r\nHost: e1\r\n\r\n")
+        self.assertEqual(status, 405)
+
+    # ---- WebDAV JSON shape + routing ----
+    def test_webdav_status_json_shape(self):
+        status, _, body = self.api(get(b"/api/webdav?token=" + TOKEN.encode()))
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(
+            set(data),
+            {"ok", "running", "host", "port", "pid", "url", "root",
+             "readwrite", "released", "error", "detail", "activity"},
+        )
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["running"])
+        self.assertEqual(data["port"], 18096)
+        self.assertEqual(data["readwrite"], 1)
+        self.assertEqual(data["url"], "http://192.168.2.194:18096/")
+
+    def test_webdav_post_start_routes_action(self):
+        status, _, body = self.api(
+            post(b"/api/webdav?csrf=" + TOKEN.encode(), b"action=start")
+        )
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["running"])
+        self.assertEqual(data["port"], 18096)
+        self.assertTrue(self.log("webdav-action.log").splitlines()[-1].startswith("start|"))
+
+    def test_webdav_post_stop_routes_action(self):
+        status, _, body = self.api(
+            post(b"/api/webdav?csrf=" + TOKEN.encode(), b"action=stop")
+        )
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertFalse(data["running"])
+        self.assertEqual(data["released"], 1)
+        self.assertTrue(self.log("webdav-action.log").splitlines()[-1].startswith("stop|"))
+
+    def test_webdav_unknown_action_defaults_to_status(self):
+        status, _, body = self.api(
+            post(b"/api/webdav?csrf=" + TOKEN.encode(), b"action=bogus")
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        self.assertTrue(self.log("webdav-action.log").splitlines()[-1].startswith("status|"))
+
+    def test_webdav_error_propagates(self):
+        (self.base / "webdavctl.sh").write_text(
+            "#!/bin/sh\nprintf 'error=ports_busy\\n'\nexit 1\n"
+        )
+        status, _, body = self.api(
+            post(b"/api/webdav?csrf=" + TOKEN.encode(), b"action=start")
+        )
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["error"], "ports_busy")
+
+    def test_webdav_failure_without_error_gets_default(self):
+        (self.base / "webdavctl.sh").write_text("#!/bin/sh\nexit 3\n")
+        status, _, body = self.api(
+            post(b"/api/webdav?csrf=" + TOKEN.encode(), b"action=start")
+        )
+        data = json.loads(body)
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["error"], "webdav_failed")
+
+    # ---- VMPC gate ----
+    def test_vmpc_get_without_token_is_denied(self):
+        status, _, body = self.api(get(b"/api/vmpc"))
+        self.assertEqual(status, 401)
+        self.assertIn("bad_token", body)
+
+    def test_vmpc_post_without_csrf_is_denied(self):
+        status, _, body = self.api(post(b"/api/vmpc", b"action=start"))
+        self.assertEqual(status, 403)
+        self.assertIn("bad_csrf", body)
+
+    def test_vmpc_other_method_is_405(self):
+        status, _, _ = self.api(b"DELETE /api/vmpc HTTP/1.1\r\nHost: e1\r\n\r\n")
+        self.assertEqual(status, 405)
+
+    # ---- VMPC JSON shape: local audio engine, NO LAN host/port/url ----
+    def test_vmpc_status_json_shape(self):
+        status, _, body = self.api(get(b"/api/vmpc?token=" + TOKEN.encode()))
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(
+            set(data),
+            {"ok", "running", "pid", "alsa", "root", "released", "error", "activity"},
+        )
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["alsa"], "hw:0,0")
+        self.assertNotIn("port", data)
+        self.assertNotIn("host", data)
+        self.assertNotIn("url", data)
+
+    def test_vmpc_post_start_routes_action(self):
+        status, _, body = self.api(
+            post(b"/api/vmpc?csrf=" + TOKEN.encode(), b"action=start")
+        )
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["running"])
+        self.assertEqual(data["pid"], 8765)
+        self.assertEqual(data["alsa"], "hw:0,0")
+        self.assertEqual(self.log("vmpc-action.log").splitlines()[-1], "start")
+
+    def test_vmpc_post_stop_routes_action(self):
+        status, _, body = self.api(
+            post(b"/api/vmpc?csrf=" + TOKEN.encode(), b"action=stop")
+        )
+        data = json.loads(body)
+        self.assertFalse(data["running"])
+        self.assertEqual(data["released"], 1)
+        self.assertEqual(self.log("vmpc-action.log").splitlines()[-1], "stop")
+
+    def test_vmpc_error_propagates(self):
+        (self.base / "vmpcctl.sh").write_text(
+            "#!/bin/sh\nprintf 'error=no_server\\n'\nexit 1\n"
+        )
+        status, _, body = self.api(
+            post(b"/api/vmpc?csrf=" + TOKEN.encode(), b"action=start")
+        )
+        data = json.loads(body)
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["error"], "no_server")
+
+    # ---- FTP regression: the existing route still gates and routes ----
+    def test_ftp_get_without_token_is_denied(self):
+        status, _, body = self.api(get(b"/api/ftp"))
+        self.assertEqual(status, 401)
+        self.assertIn("bad_token", body)
+
+    def test_ftp_post_start_still_routes(self):
+        status, _, body = self.api(
+            post(b"/api/ftp?csrf=" + TOKEN.encode(), b"action=start")
+        )
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["running"])
+        self.assertEqual(data["port"], 2121)
+        self.assertTrue(self.log("ftp-action.log").splitlines()[-1].startswith("start|"))
+
+
 if __name__ == "__main__":
     unittest.main()

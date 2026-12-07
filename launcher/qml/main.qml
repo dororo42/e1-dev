@@ -5,8 +5,8 @@ import "pages"
 import "components"
 
 // E1 320x320 launcher.
-//   page 1 - 启动器: [Drummer] / [ShuffleDrummer] (two full rows) / hint + status
-//   page 2 - 工具:   [E1 原生系统] + FTP + PicoLoop (same row layout)
+//   page 1 - 启动器: [Drummer] / [VMPC] / [ShuffleDrummer] (three full rows) / hint + status
+//   page 2 - 工具:   [E1 原生系统] + FTP + WebDAV + ReaderServer + PicoLoop (scrollable list)
 // Swipe right on 启动器 to enter 工具; swipe left on 工具 to return.  The page
 // order in the Flickable is therefore 工具 (x=0) then home (x=320), and the
 // initial contentX is 320.  Launches stay on the pages: drum/shuffle links are
@@ -94,6 +94,32 @@ Window {
     property bool readerWaiting: false
     property int readerTries: 0
 
+    // ---- WebDAV state (page 2, row below FTP) ----
+    // e1webd, an anonymous read-write WebDAV server on a fixed port (18096).
+    // Same retry-on-no-IP rule and toggle behaviour as the FTP row; no token
+    // or password on the data plane, only this control route is gated.
+    property bool webdavRunning: false
+    property bool webdavBusy: false
+    property bool webdavGetting: false
+    property bool webdavReadwrite: true
+    property string webdavHost: ""
+    property int webdavPort: 0
+    property string webdavUrl: ""
+    property string webdavRoot: ""
+    property string webdavErr: ""
+    property bool webdavWaiting: false
+    property int webdavTries: 0
+
+    // ---- VMPC state (home page, row below Drummer) ----
+    // vmpc-headless, a local ALSA audio engine (VMPC2000XL sampler core, no
+    // GUI, no LAN port).  The row shows the audio device instead of a port.
+    // No retry-on-no-IP: audio does not depend on the network.
+    property bool vmpcRunning: false
+    property bool vmpcBusy: false
+    property bool vmpcGetting: false
+    property string vmpcErr: ""
+    property string vmpcAlsa: "hw:0,0"
+
     // ---- drum / synth launch state (home + tools rows) ----
     // launchAction/launchMode describe the request in flight so each row can
     // show its own 启动中/停止中 instead of a shared status line.  drumErr and
@@ -126,6 +152,7 @@ Window {
     ListModel {
         id: toolModel
         ListElement { toolKey: "ftp"; toolName: "FTP" }
+        ListElement { toolKey: "webdav"; toolName: "WebDAV" }
         ListElement { toolKey: "reader"; toolName: "ReaderServer" }
         ListElement { toolKey: "picoloop"; toolName: "PicoLoop" }
     }
@@ -168,6 +195,24 @@ Window {
             bad_token: "页面会话已过期"
         };
         return m[c] || ("FTP 操作失败：" + c);
+    }
+
+    function webdavErrText(c) {
+        var m = {
+            no_server: "设备缺少 WebDAV 服务程序",
+            bind_failed: "WebDAV 启动失败，请重试",
+            ports_busy: "端口 18096 被占用",
+            leftover_stuck: "旧 WebDAV 进程无法清理",
+            no_lan_ip: "网络未就绪：没有局域网地址",
+            bad_host: "没有可用的局域网地址",
+            bad_root: "WebDAV 目录不可用",
+            root_readonly: "WebDAV 目录不可写",
+            stop_failed: "停止失败，请重试",
+            webdav_failed: "WebDAV 服务操作失败",
+            bad_csrf: "页面会话已过期",
+            bad_token: "页面会话已过期"
+        };
+        return m[c] || ("WebDAV 操作失败：" + c);
     }
 
     function shuffleErrText(c) {
@@ -222,6 +267,79 @@ Window {
         else win.post("start", "drum");
     }
 
+    // ---- VMPC (home page row below Drummer) ----
+    // A local audio engine: the second line shows the ALSA device, not a port.
+    function vmpcErrText(c) {
+        var m = {
+            no_server: "设备缺少 VMPC 程序",
+            bad_root: "VMPC 数据目录不可用",
+            start_failed: "VMPC 启动失败，请查看设备日志",
+            leftover_stuck: "旧 VMPC 进程无法清理",
+            stop_failed: "停止失败，请重试",
+            vmpc_failed: "VMPC 操作失败",
+            bad_csrf: "页面会话已过期",
+            bad_token: "页面会话已过期"
+        };
+        return m[c] || ("VMPC 操作失败：" + c);
+    }
+    function vmpcLabel() {
+        if (win.vmpcBusy) return win.vmpcRunning ? "停止中…" : "启动中…";
+        if (win.vmpcRunning) return "运行中";
+        return win.vmpcErr !== "" ? "失败" : "未启动";
+    }
+    function vmpcColor() {
+        if (win.vmpcBusy) return "#fbbf24";
+        if (win.vmpcRunning) return "#35e07a";
+        if (win.vmpcErr !== "") return "#ff8888";
+        return "#8fa3b5";
+    }
+    function vmpcAddr() { return win.vmpcAlsa; }
+    function vmpcAddrColor() { return addrColorFromStatus(vmpcColor()); }
+    function vmpcApply(j) {
+        if (j.activity !== undefined) win.noteNet(j.activity);
+        win.vmpcRunning = !!j.running;
+        if (j.alsa) win.vmpcAlsa = j.alsa;
+        if (!j.ok && j.error)
+            win.vmpcErr = vmpcErrText(j.error);
+        else
+            win.vmpcErr = "";
+    }
+    function vmpcGet() {
+        if (vmpcBusy || vmpcGetting) return;
+        vmpcGetting = true;
+        var x = new XMLHttpRequest();
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            vmpcGetting = false;
+            if (x.status !== 200) { win.vmpcErr = "无法连接本机服务"; return; }
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { win.vmpcErr = "响应格式错误"; return; }
+            vmpcApply(j);
+        };
+        x.open("GET", "http://127.0.0.1:18080/api/vmpc?token=" + T.TOK +
+               "&t=" + Date.now(), true);
+        x.send();
+    }
+    function vmpcToggle() {
+        win.resetIdle();
+        if (vmpcBusy) return;
+        vmpcBusy = true;
+        vmpcErr = "";
+        var act = vmpcRunning ? "stop" : "start";
+        var x = new XMLHttpRequest();
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            vmpcBusy = false;
+            if (x.status !== 200) { win.vmpcErr = "操作失败 HTTP " + x.status; return; }
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { win.vmpcErr = "响应格式错误"; return; }
+            vmpcApply(j);
+        };
+        x.open("POST", "http://127.0.0.1:18080/api/vmpc?csrf=" + T.TOK, true);
+        x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        x.send("action=" + act);
+    }
+
     // Per-tool presentation, keyed by toolKey.  Unknown keys fall back to
     // inert defaults so a new entry cannot break the page.
     // One row = name on the left, a two-line right block (state on top,
@@ -233,6 +351,12 @@ Window {
             if (win.ftpBusy) return win.ftpRunning ? "停止中…" : "启动中…";
             if (win.ftpRunning) return "运行中";
             return win.ftpErr !== "" ? "失败" : "未启动";
+        }
+        if (k === "webdav") {
+            if (win.webdavWaiting) return "等待网络…";
+            if (win.webdavBusy) return win.webdavRunning ? "停止中…" : "启动中…";
+            if (win.webdavRunning) return "运行中";
+            return win.webdavErr !== "" ? "失败" : "未启动";
         }
         if (k === "reader") {
             if (win.readerWaiting) return "等待网络…";
@@ -253,6 +377,10 @@ Window {
         if (k === "ftp" && win.ftpBusy) return "#fbbf24";
         if (k === "ftp" && win.ftpRunning) return "#35e07a";
         if (k === "ftp" && win.ftpErr !== "") return "#ff8888";
+        if (k === "webdav" && win.webdavWaiting) return "#fbbf24";
+        if (k === "webdav" && win.webdavBusy) return "#fbbf24";
+        if (k === "webdav" && win.webdavRunning) return "#35e07a";
+        if (k === "webdav" && win.webdavErr !== "") return "#ff8888";
         if (k === "reader" && win.readerWaiting) return "#fbbf24";
         if (k === "reader" && win.readerBusy) return "#fbbf24";
         if (k === "reader" && win.readerRunning) return "#35e07a";
@@ -264,6 +392,7 @@ Window {
     }
     function toolDo(k) {
         if (k === "ftp") win.ftpToggle();
+        else if (k === "webdav") win.webdavToggle();
         else if (k === "reader") win.readerToggle();
         else if (k === "picoloop") win.picoloopToggle();
     }
@@ -275,12 +404,14 @@ Window {
     }
     function toolActive(k) {
         if (k === "ftp") return win.ftpRunning;
+        if (k === "webdav") return win.webdavRunning;
         if (k === "reader") return win.readerRunning;
         if (k === "picoloop") return win.mode === "synth";
         return false;
     }
     function toolDim(k) {
         if (k === "ftp") return win.ftpBusy;
+        if (k === "webdav") return win.webdavBusy;
         if (k === "reader") return win.readerBusy;
         if (k === "picoloop") return win.busy && win.launchMode === "synth";
         return false;
@@ -302,6 +433,15 @@ Window {
                                        : ":" + win.ftpPort);
         return ":2121";
     }
+    function webdavAddr() {
+        // Fixed-port service (like ReaderServer / Drummer / ShuffleDrummer):
+        // port only.  FTP shows a full IP:port because its port is variable
+        // (2121-2130); WebDAV is fixed on 18096, and the "WebDAV" name is
+        // longer than "FTP", so a full IP:port second line would risk eliding
+        // or colliding inside the 296px row.  The port carries the address and
+        // the running/idle colour carries the state, exactly like ReaderServer.
+        return ":" + (win.webdavPort > 0 ? win.webdavPort : 18096);
+    }
     function readerAddr() {
         // Fixed-port service (like Drummer / ShuffleDrummer): port only.  The
         // row name "ReaderServer" is long; a full IP:port second line would
@@ -311,6 +451,7 @@ Window {
     }
     function toolAddr(k) {
         if (k === "ftp") return win.ftpAddr();
+        if (k === "webdav") return win.webdavAddr();
         if (k === "reader") return win.readerAddr();
         if (k === "picoloop") return ":18080";
         return "";
@@ -654,6 +795,71 @@ Window {
         x.send("action=" + act);
     }
 
+    function webdavApply(j) {
+        if (j.activity !== undefined) win.noteNet(j.activity);
+        win.webdavRunning = !!j.running;
+        win.webdavReadwrite = !(j.readwrite === 0 || j.readwrite === false);
+        win.webdavHost = j.host || "";
+        win.webdavPort = j.port || 0;
+        win.webdavUrl = j.url || "";
+        win.webdavRoot = j.root || "";
+        if (!j.ok && j.error)
+            win.webdavErr = webdavErrText(j.error);
+        else
+            win.webdavErr = "";
+    }
+
+    function webdavGet() {
+        if (webdavBusy || webdavWaiting || webdavGetting) return;
+        webdavGetting = true;
+        var x = new XMLHttpRequest();
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            webdavGetting = false;
+            if (x.status !== 200) { win.webdavErr = "无法连接本机服务"; return; }
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { win.webdavErr = "响应格式错误"; return; }
+            webdavApply(j);
+        };
+        x.open("GET", "http://127.0.0.1:18080/api/webdav?token=" + T.TOK +
+               "&t=" + Date.now(), true);
+        x.send();
+    }
+
+    function webdavToggle() {
+        if (webdavBusy || webdavWaiting) return;
+        webdavBusy = true;
+        webdavErr = "";
+        var act = webdavRunning ? "stop" : "start";
+        var x = new XMLHttpRequest();
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            webdavBusy = false;
+            if (x.status !== 200) { win.webdavErr = "操作失败 HTTP " + x.status; return; }
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { win.webdavErr = "响应格式错误"; return; }
+            if (!j.ok && act === "start" &&
+                (j.error === "no_lan_ip" || j.error === "bad_host")) {
+                win.webdavTries = win.webdavTries + 1;
+                var wdt = j.detail || "";
+                if (win.webdavTries <= 10) {
+                    win.webdavWaiting = true;
+                    win.webdavErr = "网络未就绪（" + win.whyText(wdt) + "），正在等待 WiFi…（" + win.webdavTries + "/10）";
+                    webdavRetry.restart();
+                    return;
+                }
+                win.webdavTries = 0;
+                win.webdavErr = "WiFi 未启动（" + win.whyText(wdt) + "）：请先进入「E1 原生系统」联网后再回启动器";
+                return;
+            }
+            if (j.ok) { win.webdavTries = 0; win.webdavWaiting = false; }
+            webdavApply(j);
+        };
+        x.open("POST", "http://127.0.0.1:18080/api/webdav?csrf=" + T.TOK, true);
+        x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        x.send("action=" + act);
+    }
+
     function shuffleApply(j) {
         if (j.activity !== undefined) win.noteNet(j.activity);
         win.shuffleRunning = !!j.running;
@@ -838,8 +1044,10 @@ Window {
 
     onPageChanged: {
         if (page === 1 && !ftpBusy && !ftpWaiting) ftpGet();
+        if (page === 1 && !webdavBusy && !webdavWaiting) webdavGet();
         if (page === 1 && !readerBusy && !readerWaiting) readerGet();
         if (page === 0 && !shuffleBusy && !shuffleWaiting) shuffleGet();
+        if (page === 0 && !vmpcBusy) vmpcGet();
     }
 
     // Poll FTP / Reader / ShuffleDrummer status: besides the page state, the
@@ -851,8 +1059,10 @@ Window {
         running: win.idleOn
         onTriggered: {
             if (!win.ftpBusy) win.ftpGet()
+            if (!win.webdavBusy) win.webdavGet()
             if (!win.readerBusy) win.readerGet()
             if (!win.shuffleBusy) win.shuffleGet()
+            if (!win.vmpcBusy) win.vmpcGet()
         }
     }
 
@@ -887,6 +1097,16 @@ Window {
         onTriggered: {
             win.ftpWaiting = false;
             win.ftpToggle();
+        }
+    }
+
+    Timer {
+        id: webdavRetry
+        interval: 4000
+        repeat: false
+        onTriggered: {
+            win.webdavWaiting = false;
+            win.webdavToggle();
         }
     }
 
@@ -996,8 +1216,13 @@ Window {
             shuffleColor: win.shuffleColor()
             shuffleAddr: win.shuffleAddr()
             shuffleAddrColor: win.shuffleAddrColor()
+            vmpcStatus: win.vmpcLabel()
+            vmpcColor: win.vmpcColor()
+            vmpcAddr: win.vmpcAddr()
+            vmpcAddrColor: win.vmpcAddrColor()
             onDrumClicked: win.drumToggle()
             onShuffleClicked: { win.resetIdle(); win.shuffleToggle() }
+            onVmpcClicked: { win.resetIdle(); win.vmpcToggle() }
             onActivity: win.resetIdle()
         }
 
@@ -1013,7 +1238,7 @@ Window {
             addrColorFor: function(k) { return win.toolAddrColor(k) }
             activeFor: function(k) { return win.toolActive(k) }
             dimFor: function(k) { return win.toolDim(k) }
-            errorText: win.ftpErr
+            errorText: win.ftpErr !== "" ? win.ftpErr : win.webdavErr
             idleText: win.idleText()
             onToolActivated: win.toolDo(key)
             onNativeClicked: win.requestNative("button")

@@ -20,11 +20,16 @@ Item {
     property color shuffleColor: "#8fa3b5"
     property string shuffleAddr: ":18090"
     property color shuffleAddrColor: "#6b8296"
+    property string vmpcStatus: "未启动"
+    property color vmpcColor: "#8fa3b5"
+    property string vmpcAddr: "hw:0,0"
+    property color vmpcAddrColor: "#6b8296"
     property bool idleOn: false
     property string idleText: ""
 
     signal drumClicked()
     signal shuffleClicked()
+    signal vmpcClicked()
     signal activity()
 
     TapArea {
@@ -112,6 +117,62 @@ Item {
 
     Rectangle {
         x: 12; y: 118
+        width: 296; height: 58; radius: 8
+        color: maV.pressed ? "#1d2a36" : "#12181f"
+        border.width: 1
+        border.color: (vmpcStatus === "运行中"
+                       || vmpcStatus === "启动中…" || vmpcStatus === "停止中…")
+                      ? "#2e5d43" : "#22303d"
+
+        Text {
+            objectName: "vmpcName"
+            anchors.left: parent.left
+            anchors.leftMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            text: "VMPC"
+            color: "#e6f0f6"
+            font.pixelSize: 22
+            font.bold: true
+        }
+        Column {
+            objectName: "vmpcRight"
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+            width: Math.min(Math.max(vmpcState.implicitWidth, vmpcPort.implicitWidth), 92)
+            Text {
+                id: vmpcState
+                width: parent.width
+                horizontalAlignment: Text.AlignRight
+                text: vmpcStatus
+                color: vmpcColor
+                font.pixelSize: 12
+                elide: Text.ElideRight
+            }
+            Text {
+                id: vmpcPort
+                width: parent.width
+                horizontalAlignment: Text.AlignRight
+                text: vmpcAddr
+                color: vmpcAddrColor
+                font.pixelSize: 17
+                font.bold: true
+                elide: Text.ElideRight
+            }
+        }
+        TapArea {
+            id: maV
+            anchors.fill: parent
+            tapAllowed: homeRoot.actionsEnabled
+            onActivity: homeRoot.activity()
+            onContact: homeRoot.contact(down)
+            onTapped: homeRoot.vmpcClicked()
+        }
+    }
+
+    Rectangle {
+        x: 12; y: 184
         width: 296; height: 58; radius: 8
         color: maSh.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
