@@ -1,7 +1,8 @@
 """ShuffleDrummer 路由测试：api.sh ↔ shufflectl.sh 的 JSON 映射与二维码入口。
 
 shufflectl.sh 与 e1qr 均为桩，不启动真实服务、不接触设备；
-验证的是 api.sh 解析 key=value、鉴权/CSRF、以及二维码 URL 采用 /t/<token>/ 形式。
+验证的是 api.sh 解析 key=value、鉴权/CSRF、以及二维码 URL 采用一次性
+/t/<ticket>/ 短链（旧的持久 token 短链已废弃：复制的二维码不应永久有效）。
 """
 
 import json
@@ -15,6 +16,7 @@ import unittest
 REPO = pathlib.Path(__file__).resolve().parent.parent
 API_SH = REPO / "e1web" / "api.sh"
 TOKEN = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+TICKET = "fedcba9876543210fedcba9876543210"
 
 
 def run_api(base: pathlib.Path, request: bytes, env: dict | None = None) -> tuple[int, dict, str]:
@@ -40,7 +42,7 @@ def run_api(base: pathlib.Path, request: bytes, env: dict | None = None) -> tupl
 class ShuffleApiTests(unittest.TestCase):
     """ShuffleDrummer routes with shufflectl.sh and e1qr stubbed out."""
 
-    STUB_CTL = """#!/bin/sh
+    STUB_CTL = f"""#!/bin/sh
 case "$1" in
   start) cat <<'XEOF'
 running=1
@@ -52,6 +54,7 @@ url=http://192.168.2.50:18090/
 XEOF
   ;;
   stop) printf 'running=0\nroot=/mnt/sdcard/e1-linux/shuffle/webroot\nreleased=1\n' ;;
+  ticket) printf 'ticket={TICKET}\nexp=1893456000\nttl=300\n' ;;
   *) printf 'running=0\nroot=/mnt/sdcard/e1-linux/shuffle/webroot\n' ;;
 esac
 """
@@ -126,7 +129,7 @@ printf 'P1 3 3\n1 0 1 0 1 0 1 0 1\n' >"$out"
         status, _, _ = self.api(request)
         self.assertEqual(status, 403)
 
-    def test_qr_renders_token_short_link(self):
+    def test_qr_renders_one_time_ticket_link(self):
         status, headers, body = self.api(
             f"GET /api/shuffle/qr?token={TOKEN} HTTP/1.1\r\nHost: e1\r\n\r\n".encode()
         )
@@ -134,8 +137,45 @@ printf 'P1 3 3\n1 0 1 0 1 0 1 0 1\n' >"$out"
         self.assertEqual(headers["content-type"], "image/x-portable-bitmap")
         self.assertTrue(body.startswith("P1 3 3"))
         url = self.qr_log.read_text()
-        self.assertIn("/t/" + TOKEN + "/", url)
+        self.assertIn("/t/" + TICKET + "/", url)
         self.assertIn(":18090/", url)
+        # The persistent control token must never be encoded into a shareable QR.
+        self.assertNotIn(TOKEN, url)
+
+    def test_qr_without_ticket_support_is_explicit(self):
+        (self.base / "shufflectl.sh").write_text(
+            "#!/bin/sh\nprintf 'running=0\\n'\n"
+        )
+        status, _, body = self.api(
+            f"GET /api/shuffle/qr?token={TOKEN} HTTP/1.1\r\nHost: e1\r\n\r\n".encode()
+        )
+        self.assertEqual(status, 500)
+        self.assertIn("ticket_failed", body)
+
+    def test_qr_requires_token(self):
+        status, _, body = self.api(b"GET /api/shuffle/qr HTTP/1.1\r\nHost: e1\r\n\r\n")
+        self.assertEqual(status, 401)
+        self.assertIn("bad_token", body)
+
+    def test_ticket_endpoint_mints_short_lived_url(self):
+        status, _, body = self.api(
+            b"POST /api/shuffle/ticket?csrf=" + TOKEN.encode()
+            + b" HTTP/1.1\r\nContent-Length: 0\r\n\r\n"
+        )
+        self.assertEqual(status, 200)
+        j = json.loads(body)
+        self.assertTrue(j["ok"])
+        self.assertEqual(j["ticket"], TICKET)
+        self.assertEqual(j["ttl"], 300)
+        self.assertIn("/t/" + TICKET + "/", j["url"])
+        self.assertNotIn(TOKEN, body)
+
+    def test_ticket_requires_csrf(self):
+        status, _, body = self.api(
+            b"POST /api/shuffle/ticket HTTP/1.1\r\nContent-Length: 0\r\n\r\n"
+        )
+        self.assertEqual(status, 403)
+        self.assertIn("bad_csrf", body)
 
 
 if __name__ == "__main__":

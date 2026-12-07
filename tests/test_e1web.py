@@ -2,6 +2,13 @@
 
 api.sh 测试通过临时 BASE 目录 + status.sh/control.sh 桩驱动真实 HTTP 请求；
 桥接重连测试用桩 bluetoothctl 验证 bluetoothctl 退出后脚本会重新拉起它。
+
+鉴权口径（与 api.sh 实现一致，勿按旧文档推断）：
+  * 合成器/鼓机页面与只读 API 在局域网内开放，不需要 token；
+  * 本地写操作（control/cmd/tone/map/bt/drum/launch）由 lan_write_ok 把关：
+    必须带 X-E1-Request: 1、Host 为本机 *:18080、Sec-Fetch-Site 非 cross-site、
+    Origin 为空或与 Host 同源；没有 token/csrf 参与；
+  * token/cookie/csrf 只用于管理类端点（radio/ftp/reader/shuffle/poweroff）。
 """
 
 import json
@@ -11,14 +18,23 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 API_SH = REPO / "e1web" / "api.sh"
+DRUM_HTML = REPO / "e1web" / "drum.html"
 BRIDGE_SH = REPO / "picoloop-e1" / "tools" / "e1-ble-midi-bridge.sh"
 BRIDGE_FILTER = REPO / "picoloop-e1" / "tools" / "e1-ble-midi-filter.awk"
 TOKEN = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+
+# A local write as the device's own page sends it. 127.0.0.1 is accepted by
+# lan_write_ok without consulting `ip -4 addr`, so the gate is host-independent.
+LAN_HEADERS = b"Host: 127.0.0.1:18080\r\nX-E1-Request: 1\r\n"
+PLAIN_HEADERS = b"Host: e1\r\n"
+
+STUB_SHUFFLECTL = "#!/bin/sh\nprintf 'running=0\\nroot=/mnt/sdcard/e1-linux/shuffle/webroot\\n'\n"
 
 
 def run_api(base: pathlib.Path, request: bytes, env: dict | None = None) -> tuple[int, dict, str]:
@@ -41,6 +57,106 @@ def run_api(base: pathlib.Path, request: bytes, env: dict | None = None) -> tupl
     return status, headers, body.decode("utf-8", "replace")
 
 
+def get(path: bytes, headers: bytes = PLAIN_HEADERS) -> bytes:
+    return b"GET " + path + b" HTTP/1.1\r\n" + headers + b"\r\n"
+
+
+def post(path: bytes, payload: bytes = b"", headers: bytes = LAN_HEADERS) -> bytes:
+    return (
+        b"POST " + path + b" HTTP/1.1\r\n" + headers
+        + b"Content-Length: " + str(len(payload)).encode()
+        + b"\r\n\r\n" + payload
+    )
+
+
+def with_funcs(env: dict, **funcs) -> dict:
+    """Intercept a command api.sh looks up on PATH.
+
+    api.sh prepends /usr/sbin:/sbin:/usr/bin:/bin to PATH, so a stub directory
+    cannot shadow a real host binary (bluetoothctl, pidof). An exported bash
+    function wins over PATH lookup, which keeps the stub in charge on any host
+    without touching the script under test.
+    """
+    out = dict(env)
+    for name, body in funcs.items():
+        out["BASH_FUNC_" + name + "%%"] = "() { " + body + "; }"
+    return out
+
+
+def read_fifo_line(fifo: pathlib.Path, call, timeout=10):
+    """Open a FIFO reader, run call() (the HTTP request), return its line.
+
+    A request that writes nothing (validation 4xx) leaves the reader blocked on
+    open(). Reap it with a non-blocking write open so it sees EOF and exits;
+    otherwise the leaked daemon thread would steal the line from a later
+    request on the same FIFO. The open also guarantees EOF for a writer that
+    omitted the trailing newline, so readline never hangs.
+    """
+    got = []
+
+    def rd():
+        try:
+            with open(fifo, "r") as f:
+                got.append(f.readline())
+        except OSError:
+            pass
+
+    th = threading.Thread(target=rd, daemon=True)
+    th.start()
+    result = call()
+    if not got:
+        try:
+            fd = os.open(str(fifo), os.O_WRONLY | os.O_NONBLOCK)
+            os.close(fd)
+        except OSError:
+            pass
+    th.join(timeout)
+    line = got[0].strip() if got else ""
+    return result, (line or None)
+
+
+def find_cc():
+    for name in ("cc", "gcc", "clang"):
+        path = shutil.which(name)
+        if path:
+            return path
+    return None
+
+
+class DrumStub:
+    """A real process named drumd, so launch_drum_pid() succeeds anywhere.
+
+    api.sh finds the engine with `pidof drumd` + /proc/<pid>/cmdline, so a shell
+    script named drumd is not enough (comm stays "sh"). Compile a tiny C stub:
+    the tests then never depend on whichever engine the host happens to run.
+    """
+
+    def __init__(self, work: pathlib.Path):
+        cc = find_cc()
+        if not cc:
+            raise unittest.SkipTest("no C compiler for the drumd stub")
+        src = work / "drumd-stub.c"
+        src.write_text("#include <unistd.h>\nint main(void){for(;;)pause();}\n")
+        self.exe = work / "drumd"
+        subprocess.run(
+            [cc, "-O0", str(src), "-o", str(self.exe)],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120,
+        )
+        self.proc = subprocess.Popen(
+            [str(self.exe)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+    def close(self):
+        self.proc.terminate()
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait(timeout=5)
+
+
 class ApiAuthTests(unittest.TestCase):
     def setUp(self):
         self.base = pathlib.Path(tempfile.mkdtemp(prefix="e1web-test-"))
@@ -51,6 +167,7 @@ class ApiAuthTests(unittest.TestCase):
         (self.base / "control.sh").write_text(
             "#!/bin/sh\nprintf 'stub %s\\n' \"$1\"\n"
         )
+        (self.base / "shufflectl.sh").write_text(STUB_SHUFFLECTL)
         self.tone_file = self.base / "tone-live.conf"
         self.map_file = self.base / "map-live.conf"
         self.state_file = self.base / "state.json"
@@ -68,12 +185,10 @@ class ApiAuthTests(unittest.TestCase):
     def api(self, request: bytes):
         return run_api(self.base, request, env=self.env)
 
-    def test_get_status_without_token_returns_login_form(self):
-        status, _, body = run_api(
-            self.base, b"GET /api/status HTTP/1.1\r\nHost: e1\r\n\r\n"
-        )
+    def test_status_is_lan_open_without_token(self):
+        status, _, body = run_api(self.base, get(b"/api/status"))
         self.assertEqual(status, 200)
-        self.assertIn("Token:", body)
+        self.assertEqual(json.loads(body)["picoloop_pid"], "1")
 
     def test_get_status_with_token_returns_json(self):
         status, _, body = run_api(
@@ -83,13 +198,18 @@ class ApiAuthTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), {"picoloop_pid": "1", "last_trigger": "66 64 0"})
 
-    def test_empty_token_fails_closed(self):
+    def test_empty_token_fails_closed_on_management(self):
+        # An empty token file must not turn management routes into open ones.
+        # LAN reads stay open by design; only the token-gated routes fail closed.
         (self.base / "token").write_text("")
-        status, _, body = self.api(
-            b"GET /api/status?token= HTTP/1.1\r\nHost: e1\r\n\r\n"
-        )
-        self.assertEqual(status, 503)
-        self.assertEqual(body, "no_token")
+        status, _, body = self.api(get(b"/api/shuffle?token="))
+        self.assertEqual(status, 401)
+        self.assertIn("bad_token", body)
+        status, _, body = self.api(post(b"/api/poweroff", b"", LAN_HEADERS))
+        self.assertEqual(status, 403)
+        self.assertIn("bad_csrf", body)
+        status, _, _ = self.api(get(b"/api/status"))
+        self.assertEqual(status, 200)
 
     def test_token_in_path_rejects_external_redirect(self):
         status, _, body = self.api(
@@ -113,27 +233,28 @@ class ApiAuthTests(unittest.TestCase):
         self.assertEqual(status, 302)
         self.assertEqual(headers["location"], "/tone")
 
-    def test_cookie_session_authenticates_without_query_token(self):
+    def test_cookie_session_authenticates_management(self):
         status, _, body = self.api(
-            b"GET /api/status HTTP/1.1\r\nHost: e1\r\n"
-            + f"Cookie: e1tok={TOKEN}".encode()
-            + b"\r\n\r\n"
+            get(b"/api/shuffle", b"Host: e1\r\n" + f"Cookie: e1tok={TOKEN}".encode())
         )
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["picoloop_pid"], "1")
+        data = json.loads(body)
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["running"])
+        # The synth console is LAN-open and stays explicit even when a drum
+        # engine is running on the host (/ follows the active engine).
         status, _, body = self.api(
-            b"GET / HTTP/1.1\r\nHost: e1\r\n"
-            + f"Cookie: e1tok={TOKEN}; other=1".encode()
-            + b"\r\n\r\n"
+            get(b"/synth", b"Host: e1\r\n" + f"Cookie: e1tok={TOKEN}; other=1".encode())
         )
         self.assertEqual(status, 200)
-        self.assertNotIn("Token:", body)
         self.assertIn("E1 Stage", body)
 
-    def test_bt_status_requires_auth(self):
-        status, _, body = self.api(b"GET /api/bt HTTP/1.1\r\n\r\n")
-        self.assertEqual(status, 401)
-        self.assertIn("bad_token", body)
+    def test_bt_status_is_lan_open(self):
+        status, _, body = self.api(get(b"/api/bt"))
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertIn("connected", data)
+        self.assertIn("mac", data)
 
     def test_bt_status_returns_json(self):
         status, _, body = self.api(
@@ -144,60 +265,56 @@ class ApiAuthTests(unittest.TestCase):
         self.assertIn("connected", data)
         self.assertIn("mac", data)
 
-    def test_presets_requires_auth(self):
-        status, _, body = self.api(b"GET /api/presets HTTP/1.1\r\n\r\n")
-        self.assertEqual(status, 401)
-
-    def test_wrong_cookie_is_rejected(self):
-        status, _, body = self.api(
-            b"GET /api/status HTTP/1.1\r\nHost: e1\r\n"
-            b"Cookie: e1tok=deadbeefdeadbeefdeadbeef\r\n\r\n"
-        )
+    def test_presets_is_lan_open(self):
+        status, _, body = self.api(get(b"/api/presets"))
         self.assertEqual(status, 200)
-        self.assertIn("Token:", body)
+        json.loads(body)
 
-    def test_control_post_without_csrf_is_forbidden(self):
+    def test_wrong_cookie_is_rejected_on_management(self):
+        status, _, body = self.api(
+            get(b"/api/shuffle", b"Host: e1\r\nCookie: e1tok=deadbeefdeadbeefdeadbeef")
+        )
+        self.assertEqual(status, 401)
+        self.assertIn("bad_token", body)
+
+    def test_control_post_without_lan_headers_is_forbidden(self):
         status, _, body = run_api(
-            self.base,
-            b"POST /api/control HTTP/1.1\r\nContent-Length: 11\r\n\r\naction=start",
+            self.base, post(b"/api/control", b"action=start", b"")
         )
         self.assertEqual(status, 403)
-        self.assertIn("bad_csrf", body)
+        self.assertIn("bad_origin_or_request", body)
 
-    def test_control_post_with_csrf_invokes_control(self):
-        payload = f"action=restart&csrf={TOKEN}".encode()
-        request = (
-            b"POST /api/control HTTP/1.1\r\nContent-Length: "
-            + str(len(payload)).encode()
-            + b"\r\n\r\n"
-            + payload
+    def test_control_post_with_csrf_alone_is_forbidden(self):
+        # The synth control route has no token; a leaked csrf value must not
+        # substitute for the local-origin gate.
+        payload = f"action=start&csrf={TOKEN}".encode()
+        status, _, body = run_api(
+            self.base, post(b"/api/control", payload, b"Host: e1\r\n")
         )
-        status, _, body = run_api(self.base, request)
+        self.assertEqual(status, 403)
+        self.assertIn("bad_origin_or_request", body)
+
+    def test_control_post_with_lan_headers_invokes_control(self):
+        status, _, body = run_api(self.base, post(b"/api/control", b"action=restart"))
         self.assertEqual(status, 200)
         data = json.loads(body)
         self.assertEqual(data["action"], "restart")
+        self.assertTrue(data["ok"])
         self.assertIn("stub restart", data["result"])
 
     def test_control_json_escapes_quotes_and_backslashes(self):
         (self.base / "control.sh").write_text(
             "#!/bin/sh\nprintf 'stub \"quoted\" \\\\ path\\n'\n"
         )
-        payload = b"action=start&csrf=" + TOKEN.encode()
-        request = (
-            b"POST /api/control HTTP/1.1\r\nContent-Length: "
-            + str(len(payload)).encode()
-            + b"\r\n\r\n"
-            + payload
-        )
-        status, _, body = self.api(request)
+        status, _, body = self.api(post(b"/api/control", b"action=start"))
         self.assertEqual(status, 200)
         data = json.loads(body)
         self.assertIn('stub "quoted"', data["result"])
 
-    def test_get_tone_without_token_is_unauthorized(self):
-        status, _, body = self.api(b"GET /api/tone HTTP/1.1\r\n\r\n")
-        self.assertEqual(status, 401)
-        self.assertIn("bad_token", body)
+    def test_get_tone_is_lan_open(self):
+        status, _, body = self.api(get(b"/api/tone"))
+        self.assertEqual(status, 200)
+        self.assertIn("osc1=0", body)
 
     def test_get_tone_with_token_returns_defaults(self):
         status, _, body = self.api(
@@ -208,28 +325,15 @@ class ApiAuthTests(unittest.TestCase):
         self.assertIn("vol=127", body)
         self.assertIn("trig_time=0", body)
 
-    def test_post_tone_without_csrf_is_forbidden(self):
-        payload = b"vol=99"
-        request = (
-            b"POST /api/tone HTTP/1.1\r\nContent-Length: "
-            + str(len(payload)).encode()
-            + b"\r\n\r\n"
-            + payload
-        )
-        status, _, body = self.api(request)
+    def test_post_tone_without_lan_headers_is_forbidden(self):
+        status, _, body = self.api(post(b"/api/tone", b"vol=99", b""))
         self.assertEqual(status, 403)
-        self.assertIn("bad_csrf", body)
+        self.assertIn("bad_origin_or_request", body)
         self.assertFalse(self.tone_file.exists())
 
-    def test_post_tone_with_csrf_writes_live_and_backup(self):
-        payload = "osc1=2\nvol=80\n".encode()
-        request = (
-            b"POST /api/tone?csrf=" + TOKEN.encode() + b" HTTP/1.1\r\nContent-Length: "
-            + str(len(payload)).encode()
-            + b"\r\n\r\n"
-            + payload
-        )
-        status, _, body = self.api(request)
+    def test_post_tone_with_lan_headers_writes_live_and_backup(self):
+        payload = b"osc1=2\nvol=80\n"
+        status, _, body = self.api(post(b"/api/tone", payload))
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["ok"])
         self.assertIn("osc1=2", self.tone_file.read_text())
@@ -237,30 +341,134 @@ class ApiAuthTests(unittest.TestCase):
         backup = (self.base / "tone.conf").read_text()
         self.assertIn("osc1=2", backup)
         # engine hot-reload contract: GET now returns the saved values
-        status, _, body = self.api(
-            f"GET /api/tone?token={TOKEN} HTTP/1.1\r\n\r\n".encode()
-        )
+        status, _, body = self.api(get(b"/api/tone"))
         self.assertEqual(status, 200)
         self.assertIn("vol=80", body)
 
-    def test_tone_page_requires_token_and_renders_editor(self):
-        status, _, body = self.api(b"GET /tone HTTP/1.1\r\nHost: e1\r\n\r\n")
+    def test_tone_page_is_lan_open_and_query_token_promotes_cookie(self):
+        status, _, body = self.api(get(b"/tone"))
         self.assertEqual(status, 200)
-        self.assertIn("Token:", body)
-        # query token on an HTML page is promoted to a cookie session
+        self.assertIn("<textarea", body)
+        # query token on an HTML page is still promoted to a cookie session
         status, headers, _ = self.api(
             f"GET /tone?token={TOKEN} HTTP/1.1\r\nHost: e1\r\n\r\n".encode()
         )
         self.assertEqual(status, 302)
         self.assertIn(f"e1tok={TOKEN}", headers["set-cookie"])
-        status, _, body = self.api(
-            b"GET /tone HTTP/1.1\r\nHost: e1\r\n"
-            + f"Cookie: e1tok={TOKEN}".encode()
-            + b"\r\n\r\n"
+
+
+class LanWriteGateTests(unittest.TestCase):
+    """lan_write_ok: the only gate on local writes. Each rejection is explicit."""
+
+    def setUp(self):
+        self.base = pathlib.Path(tempfile.mkdtemp(prefix="e1lan-"))
+        (self.base / "token").write_text(TOKEN + "\n")
+        (self.base / "control.sh").write_text("#!/bin/sh\nprintf 'stub %s\\n' \"$1\"\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def control(self, headers: bytes):
+        return run_api(self.base, post(b"/api/control", b"action=start", headers))
+
+    def test_missing_custom_header_is_rejected(self):
+        status, _, body = self.control(b"Host: 127.0.0.1:18080\r\n")
+        self.assertEqual(status, 403)
+        self.assertIn("bad_origin_or_request", body)
+
+    def test_cross_site_fetch_is_rejected(self):
+        status, _, _ = self.control(LAN_HEADERS + b"Sec-Fetch-Site: cross-site\r\n")
+        self.assertEqual(status, 403)
+
+    def test_same_site_fetch_is_allowed(self):
+        status, _, _ = self.control(LAN_HEADERS + b"Sec-Fetch-Site: same-origin\r\n")
+        self.assertEqual(status, 200)
+
+    def test_foreign_host_is_rejected(self):
+        # DNS rebinding: the page is served from an attacker domain.
+        status, _, _ = self.control(
+            b"Host: evil.example:18080\r\nX-E1-Request: 1\r\n"
+        )
+        self.assertEqual(status, 403)
+
+    def test_host_without_port_is_rejected(self):
+        status, _, _ = self.control(b"Host: 127.0.0.1\r\nX-E1-Request: 1\r\n")
+        self.assertEqual(status, 403)
+
+    def test_mismatched_origin_is_rejected(self):
+        status, _, _ = self.control(LAN_HEADERS + b"Origin: http://evil.example\r\n")
+        self.assertEqual(status, 403)
+
+    def test_matching_origin_is_allowed(self):
+        status, _, _ = self.control(
+            LAN_HEADERS + b"Origin: http://127.0.0.1:18080\r\n"
         )
         self.assertEqual(status, 200)
-        self.assertIn("<textarea", body)
-        self.assertIn("/api/tone?csrf=", body)
+
+    def test_localhost_hostname_is_allowed(self):
+        status, _, _ = self.control(b"Host: localhost:18080\r\nX-E1-Request: 1\r\n")
+        self.assertEqual(status, 200)
+
+
+class ApiControlContractTests(unittest.TestCase):
+    """control.sh exit status and action parsing must survive into the JSON."""
+
+    def setUp(self):
+        self.base = pathlib.Path(tempfile.mkdtemp(prefix="e1ctl-"))
+        (self.base / "token").write_text(TOKEN + "\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def control(self, payload: bytes):
+        return run_api(self.base, post(b"/api/control", payload))
+
+    def test_failed_control_reports_ok_false(self):
+        (self.base / "control.sh").write_text(
+            "#!/bin/sh\nprintf 'stub failure %s\\n' \"$1\"\nexit 3\n"
+        )
+        status, _, body = self.control(b"action=start")
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["action"], "start")
+        self.assertFalse(data["ok"])
+        self.assertIn("stub failure start", data["result"])
+
+    def test_successful_control_reports_ok_true(self):
+        (self.base / "control.sh").write_text("#!/bin/sh\nprintf 'started\\n'\n")
+        status, _, body = self.control(b"action=stop")
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["result"], "started")
+
+    def test_multiline_result_stays_valid_json(self):
+        (self.base / "control.sh").write_text(
+            "#!/bin/sh\nprintf 'line one\\nline two\\n'\n"
+        )
+        status, _, body = self.control(b"action=restart")
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["result"], "line one line two")
+
+    def test_action_prefix_is_not_matched(self):
+        (self.base / "control.sh").write_text(
+            "#!/bin/sh\nprintf 'SHOULD NOT RUN %s\\n' \"$1\"\n"
+        )
+        for payload in (b"faction=startup", b"action=startup", b"action=", b""):
+            status, _, body = self.control(payload)
+            self.assertEqual(status, 400, payload)
+            self.assertIn("bad_action", body)
+
+    def test_control_result_with_control_chars_is_valid_json(self):
+        (self.base / "control.sh").write_text(
+            "#!/bin/sh\nprintf 'tab\\there\\r\\n'\n"
+        )
+        status, _, body = self.control(b"action=start")
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertNotIn("\t", data["result"])
+        self.assertNotIn("\r", data["result"])
 
 
 class StageApiTests(unittest.TestCase):
@@ -280,28 +488,18 @@ class StageApiTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.base, ignore_errors=True)
 
-    def api(self, request: bytes):
-        return run_api(self.base, request, env=self.env)
+    def api(self, request: bytes, env=None):
+        return run_api(self.base, request, env=env or self.env)
 
     def read_fifo_line(self, reader, timeout=10):
-        import threading
+        (status, _, body), line = read_fifo_line(self.cmd_fifo, lambda: self.api(reader()))
+        return status, body, line
 
-        got = []
-
-        def rd():
-            with open(self.cmd_fifo, "r") as f:
-                got.append(f.readline())
-
-        th = threading.Thread(target=rd, daemon=True)
-        th.start()
-        request = reader()
-        status, _, body = self.api(request)
-        th.join(timeout)
-        return status, body, (got[0].strip() if got else None)
-
-    def test_state_requires_auth(self):
-        status, _, body = self.api(b"GET /api/state HTTP/1.1\r\nHost: e1\r\n\r\n")
-        self.assertEqual(status, 401)
+    def test_state_is_lan_open(self):
+        self.state_file.write_text('{"seq":3}')
+        status, _, body = self.api(get(b"/api/state"))
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["seq"], 3)
 
     def test_state_returns_engine_json(self):
         self.state_file.write_text('{"seq":7,"playing":1,"bpm":120}')
@@ -312,56 +510,46 @@ class StageApiTests(unittest.TestCase):
         self.assertEqual(json.loads(body)["seq"], 7)
 
     def test_state_missing_file_reports_no_state(self):
-        status, _, body = self.api(
-            f"GET /api/state HTTP/1.1\r\nHost: e1\r\nCookie: e1tok={TOKEN}\r\n\r\n".encode()
-        )
+        status, _, body = self.api(get(b"/api/state"))
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["error"], "no_state")
 
-    def test_cmd_requires_csrf(self):
-        payload = b"play 1"
-        status, _, body = self.api(
-            b"POST /api/cmd HTTP/1.1\r\nContent-Length: "
-            + str(len(payload)).encode()
-            + b"\r\n\r\n"
-            + payload
-        )
+    def test_cmd_without_lan_headers_is_forbidden(self):
+        status, _, body = self.api(post(b"/api/cmd", b"play 1", b""))
         self.assertEqual(status, 403)
+        self.assertIn("bad_origin_or_request", body)
 
     def test_cmd_line_reaches_fifo(self):
-        def req():
-            payload = b"step 0 4 1"
-            return (
-                b"POST /api/cmd?csrf=" + TOKEN.encode() + b" HTTP/1.1\r\nContent-Length: "
-                + str(len(payload)).encode()
-                + b"\r\n\r\n"
-                + payload
-            )
-
-        status, body, line = self.read_fifo_line(req)
+        status, body, line = self.read_fifo_line(lambda: post(b"/api/cmd", b"step 0 4 1"))
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["ok"])
         self.assertEqual(line, "step 0 4 1")
 
-    def test_cmd_without_fifo_reader_returns_promptly(self):
-        # A stopped engine means nobody opens the FIFO. The HTTP response must
-        # still finish and must not inherit the inetd socket into the writer.
-        payload = b"play 1"
-        request = (
-            b"POST /api/cmd?csrf=" + TOKEN.encode() + b" HTTP/1.1\r\nContent-Length: "
-            + str(len(payload)).encode() + b"\r\n\r\n" + payload
-        )
-        status, _, body = self.api(request)
-        self.assertEqual(status, 200)
-        self.assertTrue(json.loads(body)["ok"])
+    def test_cmd_without_fifo_reader_times_out(self):
+        # A stopped engine means nobody opens the FIFO. The request must end on
+        # its own deadline with an explicit timeout, not hang the inetd child.
+        env = dict(self.env)
+        env["E1_CMD_DEADLINE"] = "1"
+        started = time.time()
+        status, _, body = self.api(post(b"/api/cmd", b"play 1"), env=env)
+        self.assertLess(time.time() - started, 10)
+        self.assertEqual(status, 504)
+        data = json.loads(body)
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["error"], "timeout")
 
-    def test_home_serves_stage_console_with_cookie(self):
-        status, _, body = self.api(
-            f"GET / HTTP/1.1\r\nHost: e1\r\nCookie: e1tok={TOKEN}\r\n\r\n".encode()
-        )
+    def test_cmd_writer_failure_reports_engine_not_running(self):
+        env = dict(self.env)
+        env["E1_CMD_FIFO"] = str(self.base)  # a directory: the write fails at once
+        status, _, body = self.api(post(b"/api/cmd", b"play 1"), env=env)
+        self.assertEqual(status, 503)
+        self.assertEqual(json.loads(body)["error"], "engine_not_running")
+
+    def test_synth_serves_stage_console(self):
+        status, _, body = self.api(get(b"/synth"))
         self.assertEqual(status, 200)
         self.assertIn("E1 Stage", body)
-        self.assertIn("/api/cmd?csrf=", body)
+        self.assertIn("/api/cmd", body)
         self.assertIn("/api/state", body)
 
     def test_legacy_query_token_promoted_to_cookie(self):
@@ -373,9 +561,7 @@ class StageApiTests(unittest.TestCase):
         self.assertEqual(headers["location"], "/")
 
     def test_map_endpoints(self):
-        status, _, body = self.api(
-            f"GET /api/map HTTP/1.1\r\nHost: e1\r\nCookie: e1tok={TOKEN}\r\n\r\n".encode()
-        )
+        status, _, body = self.api(get(b"/api/map"))
         self.assertEqual(status, 200)
         self.assertIn("pad_base=52", body)
         self.assertIn("cc_first=30", body)
@@ -386,18 +572,17 @@ class StageApiTests(unittest.TestCase):
         self.assertIn("knob7=fx_depth", body)
         self.assertIn("knob8=fx_speed", body)
         self.assertIn("knob1=bpm", body)
-        payload = b"pad_base=36 pad_mode=1"
-        status, _, body = self.api(
-            b"POST /api/map?csrf=" + TOKEN.encode() + b" HTTP/1.1\r\nContent-Length: "
-            + str(len(payload)).encode()
-            + b"\r\n\r\n"
-            + payload
-        )
+        status, _, body = self.api(post(b"/api/map", b"pad_base=36 pad_mode=1"))
         self.assertEqual(status, 200)
         self.assertIn("pad_base=36", (self.base / "map-live.conf").read_text())
 
+    def test_map_post_without_lan_headers_is_forbidden(self):
+        status, _, _ = self.api(post(b"/api/map", b"pad_base=36", b""))
+        self.assertEqual(status, 403)
+        self.assertFalse((self.base / "map-live.conf").exists())
+
     def test_style_css_served_without_auth(self):
-        status, headers, body = self.api(b"GET /style.css HTTP/1.1\r\nHost: e1\r\n\r\n")
+        status, headers, body = self.api(get(b"/style.css"))
         self.assertEqual(status, 200)
         self.assertIn("text/css", headers["content-type"])
         self.assertIn("[data-theme=light]", body)
@@ -405,30 +590,22 @@ class StageApiTests(unittest.TestCase):
         self.assertIn("--acc", body)
 
     def test_pages_link_shared_theme(self):
-        for path in (b"/", b"/tone", b"/map"):
-            status, _, body = self.api(
-                b"GET " + path + b" HTTP/1.1\r\nHost: e1\r\n"
-                + f"Cookie: e1tok={TOKEN}".encode()
-                + b"\r\n\r\n"
-            )
+        for path in (b"/synth", b"/tone", b"/map"):
+            status, _, body = self.api(get(path))
             self.assertEqual(status, 200, path)
             self.assertIn("/style.css", body)
             self.assertIn("e1theme", body)
 
-    def test_home_has_bpm_number_spinner(self):
-        status, _, body = self.api(
-            f"GET / HTTP/1.1\r\nHost: e1\r\nCookie: e1tok={TOKEN}\r\n\r\n".encode()
-        )
+    def test_synth_has_bpm_number_spinner(self):
+        status, _, body = self.api(get(b"/synth"))
         self.assertEqual(status, 200)
         self.assertIn('id="bpmn" type="number"', body)
         self.assertIn('id="bpmup"', body)
         self.assertIn('id="bpmdn"', body)
         self.assertIn("bpmCommit", body)
 
-    def test_home_has_bt_dropdown_picker(self):
-        status, _, body = self.api(
-            f"GET / HTTP/1.1\r\nHost: e1\r\nCookie: e1tok={TOKEN}\r\n\r\n".encode()
-        )
+    def test_synth_has_bt_dropdown_picker(self):
+        status, _, body = self.api(get(b"/synth"))
         self.assertEqual(status, 200)
         self.assertIn('id="btsel"', body)
         self.assertIn('id="btconn"', body)
@@ -439,9 +616,7 @@ class StageApiTests(unittest.TestCase):
         self.assertIn('id="btscan"', body)
 
     def test_map_page_renders_pad_table(self):
-        status, _, body = self.api(
-            f"GET /map HTTP/1.1\r\nHost: e1\r\nCookie: e1tok={TOKEN}\r\n\r\n".encode()
-        )
+        status, _, body = self.api(get(b"/map"))
         self.assertEqual(status, 200)
         self.assertIn('id="pads"', body)
         self.assertIn("Pad notes / tone", body)
@@ -450,6 +625,271 @@ class StageApiTests(unittest.TestCase):
         self.assertIn("CAPTURED", body)
         self.assertIn("learnSeq==null", body)
         self.assertIn('id="src"', body)
+
+
+class EngineDispatchTests(unittest.TestCase):
+    """/drum serves the repo page; / follows whichever engine is alive."""
+
+    def setUp(self):
+        self.base = pathlib.Path(tempfile.mkdtemp(prefix="e1dispatch-"))
+        (self.base / "token").write_text(TOKEN + "\n")
+        (self.base / "status.sh").write_text("#!/bin/sh\nprintf 'x=1\\n'\n")
+        shutil.copyfile(DRUM_HTML, self.base / "drum.html")
+        self.env = dict(os.environ)
+        self.stub = None
+
+    def tearDown(self):
+        if self.stub:
+            self.stub.close()
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def no_engine(self):
+        """Hide any host engine: launch_mode() must report idle."""
+        self.env = with_funcs(self.env, pidof="return 1")
+
+    def test_drum_page_serves_repo_html(self):
+        status, headers, body = run_api(self.base, get(b"/drum"), env=self.env)
+        self.assertEqual(status, 200)
+        self.assertIn("text/html", headers["content-type"])
+        self.assertIn("<title>E1 DRUM</title>", body)
+        self.assertIn('id="pads"', body)
+        self.assertIn('id="kitprev"', body)
+        self.assertIn('id="kitnext"', body)
+        self.assertIn('id="plist"', body)
+        self.assertIn("/api/drum/state", body)
+
+    def test_drum_page_missing_file_is_explicit(self):
+        (self.base / "drum.html").unlink()
+        status, _, body = run_api(self.base, get(b"/drum"), env=self.env)
+        self.assertEqual(status, 200)
+        self.assertIn("drum.html missing", body)
+
+    def test_root_serves_stage_console_when_idle(self):
+        self.no_engine()
+        status, _, body = run_api(self.base, get(b"/"), env=self.env)
+        self.assertEqual(status, 200)
+        self.assertIn("E1 Stage", body)
+
+    def test_root_follows_drum_engine(self):
+        self.stub = DrumStub(self.base)
+        status, _, body = run_api(self.base, get(b"/"), env=self.env)
+        self.assertEqual(status, 200)
+        self.assertIn("<title>E1 DRUM</title>", body)
+        # /synth stays explicit regardless of the active engine
+        status, _, body = run_api(self.base, get(b"/synth"), env=self.env)
+        self.assertEqual(status, 200)
+        self.assertIn("E1 Stage", body)
+
+
+class DrumApiValidationTests(unittest.TestCase):
+    """/api/drum parameter bounds, observed on the FIFO line drumd receives."""
+
+    def setUp(self):
+        self.base = pathlib.Path(tempfile.mkdtemp(prefix="e1drum-"))
+        (self.base / "token").write_text(TOKEN + "\n")
+        self.work = self.base / "work"
+        self.work.mkdir()
+        self.stub = DrumStub(self.work)
+        self.fifo = self.base / "drum.cmd"
+        os.mkfifo(self.fifo)
+        self._fifo_n = 0
+        self.state_file = self.base / "drum-state.json"
+        self.env = dict(os.environ)
+        self.env["E1_DRUM_CMD_FIFO"] = str(self.fifo)
+        self.env["E1_DRUM_STATE_FILE"] = str(self.state_file)
+
+    def tearDown(self):
+        self.stub.close()
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def drum(self, query: str):
+        """Send one /api/drum request and capture the command line drumd gets.
+
+        Each call gets a fresh FIFO so a reader left blocked by an earlier
+        non-writing request can never capture this request's line.
+        """
+        self._fifo_n += 1
+        fifo = self.base / f"drum.{self._fifo_n}.cmd"
+        os.mkfifo(fifo)
+        env = dict(self.env)
+        env["E1_DRUM_CMD_FIFO"] = str(fifo)
+        path = b"/api/drum?" + query.encode()
+        (status, _, body), line = read_fifo_line(
+            fifo, lambda: run_api(self.base, post(path), env=env)
+        )
+        return status, body, line
+
+    def test_hit_velocity_is_clamped(self):
+        for query, want in (
+            ("hit=3&vel=50", "hit 3 50"),
+            ("hit=3&vel=0", "hit 3 110"),
+            ("hit=3&vel=200", "hit 3 127"),
+            ("hit=3&vel=127", "hit 3 127"),
+            ("hit=3", "hit 3 110"),
+            ("hit=3&vel=abc", "hit 3 110"),
+        ):
+            status, body, line = self.drum(query)
+            self.assertEqual(status, 200, query)
+            self.assertTrue(json.loads(body)["ok"], query)
+            self.assertEqual(line, want, query)
+
+    def test_overflowing_velocity_does_not_escape_the_clamp(self):
+        # `test` on an out-of-range literal errors out (rc 2), which reads as
+        # false and would skip both clamps: bound the digit count first.
+        status, _, line = self.drum("hit=3&vel=" + "9" * 40)
+        self.assertEqual(status, 200)
+        self.assertEqual(line, "hit 3 127")
+
+    def test_overflowing_volume_does_not_escape_the_clamp(self):
+        status, _, line = self.drum("vol=" + "9" * 40)
+        self.assertEqual(status, 200)
+        self.assertEqual(line, "vol 127")
+
+    def test_volume_bounds(self):
+        for query, want in (("vol=0", "vol 0"), ("vol=110", "vol 110"), ("vol=127", "vol 127")):
+            status, _, line = self.drum(query)
+            self.assertEqual(status, 200, query)
+            self.assertEqual(line, want, query)
+        status, body, _ = self.drum("vol=abc")
+        self.assertEqual(status, 400)
+        self.assertIn("bad_vol", body)
+
+    def test_hit_pad_bounds(self):
+        for query in ("hit=16", "hit=-1", "hit=abc"):
+            status, body, _ = self.drum(query)
+            self.assertEqual(status, 400, query)
+            self.assertIn("bad_hit", body)
+
+    def test_learn_argument_is_whitelisted(self):
+        status, _, line = self.drum("learn=prev")
+        self.assertEqual(status, 200)
+        self.assertEqual(line, "learn prev")
+        for query in ("learn=garbage", "learn=16", "learn=-1"):
+            status, body, _ = self.drum(query)
+            self.assertEqual(status, 400, query)
+            self.assertIn("bad_learn", body)
+
+    def test_ctrl_binding_reaches_drumd(self):
+        status, _, line = self.drum("ctrl=next&keys=cc%3A26")
+        self.assertEqual(status, 200)
+        self.assertEqual(line, "ctrl next cc:26")
+        status, _, line = self.drum("ctrl=prev&keys=-")
+        self.assertEqual(status, 200)
+        self.assertEqual(line, "ctrl prev -")
+
+    def test_ctrl_rejects_bad_shape(self):
+        for query in ("ctrl=middle&keys=cc:25", "ctrl=prev&keys=25", "ctrl=prev&keys=cc:x"):
+            status, body, _ = self.drum(query)
+            self.assertEqual(status, 400, query)
+            self.assertIn("bad_ctrl", body)
+
+    def test_map_key_range_is_rejected(self):
+        status, body, _ = self.drum("map=0&keys=cc%3A128")
+        self.assertEqual(status, 422)
+        self.assertIn("key_out_of_range", body)
+
+    def test_map_key_list_length_is_bounded(self):
+        keys = ",".join(["note:5"] * 8)  # 47 chars > the 39-char field budget
+        self.assertGreater(len(keys), 39)
+        status, body, _ = self.drum("map=0&keys=" + keys.replace(":", "%3A").replace(",", "%2C"))
+        self.assertEqual(status, 400)
+        self.assertIn("keys_too_long", body)
+
+    def test_map_pad_bounds_and_clear(self):
+        status, body, _ = self.drum("map=16&keys=note:5")
+        self.assertEqual(status, 400)
+        self.assertIn("bad_map_pad", body)
+        status, _, line = self.drum("map=2&keys=-")
+        self.assertEqual(status, 200)
+        self.assertEqual(line, "map 2 -")
+
+    def test_state_snapshot_is_served(self):
+        self.state_file.write_text('{"running":1,"kit":"r808","hits":9}')
+        (status, _, body), line = read_fifo_line(
+            self.fifo, lambda: run_api(self.base, get(b"/api/drum/state"), env=self.env)
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(line, "state")
+        self.assertEqual(json.loads(body)["hits"], 9)
+
+    def test_no_engine_is_explicit(self):
+        env = with_funcs(self.env, pidof="return 1")
+        status, _, body = run_api(self.base, post(b"/api/drum?hit=0"), env=env)
+        self.assertEqual(status, 503)
+        self.assertIn("drum_not_running", body)
+        status, _, body = run_api(self.base, get(b"/api/drum/state"), env=env)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"running": 0, "events": []})
+
+
+class ApiFilesPathTests(unittest.TestCase):
+    """/api/drum/files: the token directory is never listed, JSON stays valid."""
+
+    def setUp(self):
+        self.base = pathlib.Path(tempfile.mkdtemp(prefix="e1files-"))
+        (self.base / "token").write_text(TOKEN + "\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def files(self, path: str):
+        return run_api(self.base, get(b"/api/drum/files?path=" + path.encode()))
+
+    def test_token_directory_is_denied(self):
+        for path in (
+            "/mnt/sdcard/e1-linux/e1web",
+            "/mnt/sdcard/e1-linux/e1web/",
+            "/mnt/sdcard/e1-linux/e1web/presets",
+        ):
+            status, _, body = self.files(path)
+            self.assertEqual(status, 403, path)
+            self.assertIn("forbidden", body)
+
+    def test_denied_directory_cannot_be_reached_by_spelling(self):
+        # "//" and a trailing "/" resolve to the same directory; the deny check
+        # must run on the normalized path, not on the literal request string.
+        for path in (
+            "/mnt/sdcard/e1-linux//e1web",
+            "/mnt/sdcard/e1-linux//e1web/",
+            "/mnt/sdcard///e1-linux/e1web//presets//",
+        ):
+            status, _, body = self.files(path)
+            self.assertEqual(status, 403, path)
+            self.assertIn("forbidden", body)
+
+    def test_traversal_and_relative_paths_are_rejected(self):
+        for path in ("/mnt/sdcard/../etc", "etc", "/mnt/sdcard/e1-linux/e1web/.."):
+            status, _, body = self.files(path)
+            self.assertEqual(status, 400, path)
+            self.assertIn("bad_path", body)
+
+    def test_missing_allowed_directory_is_404(self):
+        status, _, body = self.files("/no/such/dir/here")
+        self.assertEqual(status, 404)
+        self.assertIn("no_dir", body)
+
+    def test_filenames_with_control_chars_yield_valid_json(self):
+        work = pathlib.Path(tempfile.mkdtemp(prefix="e1files-data-"))
+        try:
+            (work / "bad\nname.wav").write_bytes(b"RIFF")
+            (work / 'quote"back\\slash.wav').write_bytes(b"RIFF")
+            (work / "plain.wav").write_bytes(b"RIFF")
+            (work / "notes.txt").write_bytes(b"x")
+            status, _, body = self.files(str(work))
+            self.assertEqual(status, 200)
+            data = json.loads(body)  # raises if a raw control byte leaked
+            self.assertEqual(data["path"], str(work))
+            names = [pathlib.Path(f).name for f in data["files"]]
+            self.assertIn("plain.wav", names)
+            self.assertNotIn("notes.txt", names)
+            self.assertTrue(any("bad" in n and "\n" not in n for n in names))
+            self.assertTrue(any('quote' in n for n in names))
+            for name in names:
+                self.assertNotIn("\n", name)
+                self.assertNotIn("\r", name)
+                self.assertNotIn("\t", name)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 class BluetoothDeviceApiTests(unittest.TestCase):
@@ -488,6 +928,9 @@ class BluetoothDeviceApiTests(unittest.TestCase):
         stub.chmod(0o755)
         self.env = dict(os.environ)
         self.env["PATH"] = f"{bindir}{os.pathsep}{self.env['PATH']}"
+        # api.sh prepends the system dirs, so a real /usr/bin/bluetoothctl would
+        # shadow the stub on PATH. An exported function wins regardless.
+        self.env = with_funcs(self.env, bluetoothctl=f'"{stub}" "$@"')
         self.env["E1_BT_MAC"] = self.TARGET
         self.env["E1_BT_DEVICE_FILE"] = str(self.base / "bt-device.conf")
         self.env["E1_BT_SCAN_PID"] = str(self.base / "bt-scan.pid")
@@ -499,15 +942,13 @@ class BluetoothDeviceApiTests(unittest.TestCase):
     def api(self, request: bytes):
         return run_api(self.base, request, env=self.env)
 
-    def test_devices_requires_auth(self):
-        status, _, body = self.api(b"GET /api/bt/devices HTTP/1.1\r\n\r\n")
-        self.assertEqual(status, 401)
-        self.assertIn("bad_token", body)
+    def test_devices_is_lan_open(self):
+        status, _, body = self.api(get(b"/api/bt/devices"))
+        self.assertEqual(status, 200)
+        self.assertIn("devices", json.loads(body))
 
     def test_devices_lists_all_discovered_types(self):
-        status, _, body = self.api(
-            b"GET /api/bt/devices HTTP/1.1\r\nCookie: e1tok=" + TOKEN.encode() + b"\r\n\r\n"
-        )
+        status, _, body = self.api(get(b"/api/bt/devices"))
         self.assertEqual(status, 200)
         data = json.loads(body)
         self.assertIn("scanning", data)
@@ -519,58 +960,139 @@ class BluetoothDeviceApiTests(unittest.TestCase):
         self.assertEqual(by_mac[self.TARGET]["paired"], "yes")
         self.assertTrue(by_mac[self.TARGET]["selected"])
 
-    def test_status_reports_selected_mac_and_scanning(self):
-        status, _, body = self.api(
-            b"GET /api/bt HTTP/1.1\r\nCookie: e1tok=" + TOKEN.encode() + b"\r\n\r\n"
+    def test_device_name_with_control_chars_yields_valid_json(self):
+        stub = self.base / "bin" / "bluetoothctl"
+        stub.write_text(
+            "#!/bin/sh\n"
+            "cat <<'XEOF'\n"
+            f"Device {self.TARGET} Tab\tPad\n"
+            "XEOF\n"
         )
+        stub.chmod(0o755)
+        status, _, body = self.api(get(b"/api/bt/devices"))
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        name = {d["mac"]: d["name"] for d in data["devices"]}[self.TARGET]
+        self.assertNotIn("\t", name)
+        self.assertIn("Tab", name)
+
+    def test_status_reports_selected_mac_and_scanning(self):
+        status, _, body = self.api(get(b"/api/bt"))
         self.assertEqual(status, 200)
         data = json.loads(body)
         self.assertEqual(data["mac"], self.TARGET)
         self.assertIn("scanning", data)
 
     def test_connect_with_mac_persists_target(self):
-        payload = f"action=connect&mac={self.OTHER}".encode()
-        request = (
-            b"POST /api/bt?csrf=" + TOKEN.encode() + b" HTTP/1.1\r\nContent-Length: "
-            + str(len(payload)).encode() + b"\r\n\r\n" + payload
+        # bt_ctl verifies a connect by polling `bluetoothctl info` for
+        # "Connected: yes" and bt_services_resolved (a gdbus D-Bus query).
+        # Neither a real adapter nor org.bluez exists on the test host, so
+        # report the link up from the stub and intercept gdbus; this exercises
+        # the real persist + verified:true contract without hardware.
+        stub = self.base / "bin" / "bluetoothctl"
+        stub.write_text(
+            "#!/bin/sh\n"
+            "cat <<'XEOF'\n"
+            f"Device {self.OTHER} (public)\n"
+            "\tName: Other Box\n"
+            "\tPaired: yes\n"
+            "\tTrusted: yes\n"
+            "\tConnected: yes\n"
+            "XEOF\n"
         )
-        status, _, body = self.api(request)
+        stub.chmod(0o755)
+        env = with_funcs(self.env, gdbus="printf '(<true>,)'")
+        payload = f"action=connect&mac={self.OTHER}".encode()
+        status, _, body = run_api(self.base, post(b"/api/bt", payload), env=env)
         self.assertEqual(status, 200)
         data = json.loads(body)
         self.assertEqual(data["mac"], self.OTHER)
+        self.assertTrue(data["verified"])
         conf = (self.base / "bt-device.conf").read_text()
         self.assertIn(f"mac={self.OTHER}", conf)
         # status/GET must follow the persisted selection
-        status, _, body = self.api(
-            b"GET /api/bt HTTP/1.1\r\nCookie: e1tok=" + TOKEN.encode() + b"\r\n\r\n"
-        )
+        status, _, body = run_api(self.base, get(b"/api/bt"), env=env)
         self.assertEqual(json.loads(body)["mac"], self.OTHER)
 
     def test_connect_rejects_injected_mac(self):
         payload = b"action=connect&mac=AA:BB:CC:DD:EE:01;reboot"
-        request = (
-            b"POST /api/bt?csrf=" + TOKEN.encode() + b" HTTP/1.1\r\nContent-Length: "
-            + str(len(payload)).encode() + b"\r\n\r\n" + payload
-        )
-        status, _, body = self.api(request)
+        status, _, body = self.api(post(b"/api/bt", payload))
         self.assertEqual(status, 400)
         self.assertIn("bad_mac", body)
         self.assertFalse((self.base / "bt-device.conf").exists())
 
-    def test_scan_starts_background_job(self):
-        payload = b"action=scan&seconds=3"
-        request = (
-            b"POST /api/bt?csrf=" + TOKEN.encode() + b" HTTP/1.1\r\nContent-Length: "
-            + str(len(payload)).encode() + b"\r\n\r\n" + payload
-        )
-        status, _, body = self.api(request)
-        self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["seconds"], 3)
-        status, _, body = self.api(
-            b"GET /api/bt/devices HTTP/1.1\r\nCookie: e1tok=" + TOKEN.encode() + b"\r\n\r\n"
-        )
-        self.assertEqual(status, 200)
-        self.assertTrue(json.loads(body)["scanning"])
+    def test_connect_without_lan_headers_is_forbidden(self):
+        payload = f"action=connect&mac={self.OTHER}".encode()
+        status, _, body = self.api(post(b"/api/bt", payload, b""))
+        self.assertEqual(status, 403)
+        self.assertIn("bad_origin_or_request", body)
+        self.assertFalse((self.base / "bt-device.conf").exists())
+
+    def test_scan_without_adapter_reports_bt_off(self):
+        # The HTTP scan handler gates on a literal /sys/class/bluetooth/hci0.
+        # Without an adapter it must report bt_off explicitly, not a silent
+        # no-op (the launcher-mode defect this gate was added to fix). On a
+        # host with a real adapter the success path needs a real exec'd
+        # bluetoothctl, so it is covered by the harness test below instead.
+        if pathlib.Path("/sys/class/bluetooth/hci0").exists():
+            self.skipTest("host has a BT adapter; no-adapter gate not exercised")
+        status, _, body = self.api(post(b"/api/bt", b"action=scan&seconds=3"))
+        self.assertEqual(status, 503)
+        data = json.loads(body)
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["error"], "bt_off")
+        self.assertEqual(data["detail"], "no_hci0_after_bt_up")
+
+    def test_scan_background_job_is_detected_and_pid_reuse_defended(self):
+        # bt_scan_start backgrounds a real `bluetoothctl ... scan on` and
+        # bt_scanning confirms it via /proc/<pid>/cmdline, which also defeats
+        # pid reuse. An exported-function stub cannot exercise this (a
+        # backgrounded function does not exec, so its cmdline stays "bash"),
+        # so source the two functions verbatim and drive them with a real
+        # exec'd stub on a controlled PATH -- no adapter, no sysfs needed.
+        text = API_SH.read_text()
+        lines = text.splitlines(keepends=True)
+        funcs = []
+        for name in ("bt_scan_start", "bt_scanning"):
+            start = next(i for i, l in enumerate(lines) if l.startswith(name + "() {"))
+            end = next(i for i in range(start, len(lines)) if lines[i].rstrip() == "}")
+            funcs.append("".join(lines[start:end + 1]))
+        d = pathlib.Path(tempfile.mkdtemp(prefix="e1btscan-"))
+        try:
+            (d / "bin").mkdir()
+            stub = d / "bin" / "bluetoothctl"
+            stub.write_text("#!/bin/sh\nsleep 3\n")
+            stub.chmod(0o755)
+            (d / "funcs.sh").write_text("\n".join(funcs))
+            harness = d / "harness.sh"
+            harness.write_text(
+                f'export PATH="{d}/bin:$PATH"\n'
+                f'BT_SCAN_ACTIVE="{d}/active"\n'
+                f'BT_SCAN_PID="{d}/pid"\n'
+                f'BT_SCAN_LOG="{d}/log"\n'
+                f'. "{d}/funcs.sh"\n'
+                'bt_scan_start 3\n'
+                'sleep 1\n'
+                'if bt_scanning; then echo SCANNING=yes; else echo SCANNING=no; fi\n'
+                'sp=$(cat "$BT_SCAN_PID")\n'
+                'echo "CMDLINE=$(tr "\\0" " " < /proc/$sp/cmdline)"\n'
+                'kill "$sp" 2>/dev/null\n'
+                'sleep 30 & reuse=$!\n'
+                'printf "%s\\n" "$reuse" > "$BT_SCAN_PID"\n'
+                ': > "$BT_SCAN_ACTIVE"\n'
+                'if bt_scanning; then echo REUSE=yes; else echo REUSE=no; fi\n'
+                'kill "$reuse" 2>/dev/null\n'
+            )
+            out = subprocess.run(
+                ["bash", str(harness)], stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, timeout=30,
+            ).stdout.decode()
+            self.assertIn("SCANNING=yes", out)
+            self.assertIn("scan on", out)
+            # A live pid that is not a bluetoothctl scan must not read as scanning.
+            self.assertIn("REUSE=no", out)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 class ApiJsonSafetyTests(unittest.TestCase):
@@ -640,10 +1162,6 @@ class BridgeReconnectTests(unittest.TestCase):
             shutil.rmtree(work, ignore_errors=True)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class BleMidiFilterTests(unittest.TestCase):
     """The bridge filter must demux BLE framing and drop aftertouch."""
 
@@ -682,3 +1200,7 @@ class BleMidiFilterTests(unittest.TestCase):
                 "8080b02340",
             ],
         )
+
+
+if __name__ == "__main__":
+    unittest.main()

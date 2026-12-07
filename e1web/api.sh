@@ -71,7 +71,9 @@ reply() {
 }
 
 json_escape() {
-    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+    # Raw control bytes (newline/CR/tab in a BT name or an SD filename) would
+    # produce invalid JSON; tr sees them across lines, sed alone would not.
+    printf '%s' "$1" | tr '\000-\037' ' ' | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
 # ---- LAN activity for the launcher's idle timer --------------------------
@@ -861,7 +863,14 @@ done
 [ "$content_length" -le 8192 ] || { reply '413' 'text/plain' 'body too large'; exit 0; }
 body_in=
 if [ "$content_length" -gt 0 ]; then
-    body_in=$(dd bs=1 count="$content_length" 2>/dev/null || :)
+    # A client that declares a body and then stalls must not pin this inetd
+    # child forever.  Use timeout where available (busybox provides it); the
+    # fallback keeps the old behaviour on hosts without the applet.
+    if command -v timeout >/dev/null 2>&1; then
+        body_in=$(timeout 5 dd bs=1 count="$content_length" 2>/dev/null || :)
+    else
+        body_in=$(dd bs=1 count="$content_length" 2>/dev/null || :)
+    fi
 fi
 
 # Every request that reaches the API is a candidate activity stamp; the
@@ -2065,6 +2074,12 @@ EOF
         case "$upath" in
             *..*)
                 reply '400' 'application/json; charset=utf-8' '{"error":"bad_path"}'; exit 0 ;;
+        esac
+        # Normalize before the deny check: "//" and a trailing "/" resolve to
+        # the same directory but do not match the literal prefix patterns.
+        upath=$(printf '%s' "$upath" | sed 's://*:/:g; s:/$::')
+        [ -n "$upath" ] || upath=/
+        case "$upath" in
             /mnt/sdcard/e1-linux/e1web|/mnt/sdcard/e1-linux/e1web/*)
                 reply '403' 'application/json; charset=utf-8' '{"error":"forbidden"}'; exit 0 ;;
         esac
@@ -2233,6 +2248,9 @@ EOF
             case "$d_hit" in ''|*[!0-9]*) reply '400' 'application/json; charset=utf-8' '{"error":"bad_hit"}'; exit 0 ;; esac
             [ "$d_hit" -le 15 ] || { reply '400' 'application/json; charset=utf-8' '{"error":"bad_hit"}'; exit 0; }
             case "$d_vel" in ''|*[!0-9]*) d_vel=110 ;; esac
+            # Bound the digit count first: an overflowing literal makes test
+            # error out (rc 2), which reads as false and skips both clamps.
+            [ ${#d_vel} -le 3 ] || d_vel=127
             if [ "$d_vel" -lt 1 ]; then d_vel=110; fi
             if [ "$d_vel" -gt 127 ]; then d_vel=127; fi
             d_line="hit $d_hit $d_vel"
@@ -2241,6 +2259,7 @@ EOF
             d_line="kit $d_kit"
         elif [ -n "$d_vol" ]; then
             case "$d_vol" in ''|*[!0-9]*) reply '400' 'application/json; charset=utf-8' '{"error":"bad_vol"}'; exit 0 ;; esac
+            [ ${#d_vol} -le 3 ] || d_vol=127
             if [ "$d_vol" -gt 127 ]; then d_vol=127; fi
             d_line="vol $d_vol"
         elif [ -n "$d_learn" ]; then
@@ -2365,16 +2384,20 @@ EOF
         reply '200' 'application/json; charset=utf-8' '{"ok":true,"action":"poweroff"}'
         ;;
     /api/control)
-        case "$body_in" in
-            *action=start*) action=start ;;
-            *action=stop*) action=stop ;;
-            *action=restart*) action=restart ;;
-            *) action= ;;
-        esac
+        # Parse the form field, not a substring: "faction=startup" must not
+        # select the start action.
+        action=$(printf '%s' "$body_in" | tr '&' '\n' | sed -n 's/^action=//p' | head -1)
         case "$action" in
             start|stop|restart)
-                result=$(sh "$BASE/control.sh" "$action" 2>&1 | tr '\n' ' ')
-                body=$(printf '{"action":"%s","result":"%s"}' "$action" "$(json_escape "$result")")
+                # Keep control.sh's exit status: piping into tr would always
+                # report success and hide a failed start/stop.
+                ctl_rc=0
+                result=$(sh "$BASE/control.sh" "$action" 2>&1) || ctl_rc=$?
+                result=$(printf '%s' "$result" | tr '\n' ' ')
+                ctl_ok=true
+                [ "$ctl_rc" -eq 0 ] || ctl_ok=false
+                body=$(printf '{"action":"%s","ok":%s,"result":"%s"}' \
+                    "$action" "$ctl_ok" "$(json_escape "$result")")
                 reply '200' 'application/json; charset=utf-8' "$body"
                 ;;
             *)
