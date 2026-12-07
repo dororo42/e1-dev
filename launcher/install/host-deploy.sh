@@ -61,5 +61,21 @@ if [ "$rc" -eq 0 ] && [ -n "${E1_SHUFFLE_BIN:-}" ]; then
     echo "shuffle_bin=ok sha256=$local_sha"
 fi
 
+# Optional: e1webd is the static aarch64 WebDAV server.  Like e1rs it is a
+# binary, never part of git or the manifest payload, so it is pushed
+# separately and verified by hash.  webdavctl.sh finds it next to itself.
+if [ "$rc" -eq 0 ] && [ -n "${E1_WEBDAV_BIN:-}" ]; then
+    echo "== webdav binary"
+    [ -f "$E1_WEBDAV_BIN" ] || { echo "DEPLOY_FAIL webdav_bin_missing"; exit 1; }
+    adb -s "$SERIAL" push "$E1_WEBDAV_BIN" /mnt/sdcard/e1-linux/e1web/e1webd.tmp >/dev/null \
+        || { echo "DEPLOY_FAIL webdav_bin_push"; exit 1; }
+    adb -s "$SERIAL" shell "chmod 755 /mnt/sdcard/e1-linux/e1web/e1webd.tmp && mv -f /mnt/sdcard/e1-linux/e1web/e1webd.tmp /mnt/sdcard/e1-linux/e1web/e1webd" \
+        || { echo "DEPLOY_FAIL webdav_bin_chmod"; exit 1; }
+    local_sha=$(sha256sum "$E1_WEBDAV_BIN" | cut -d' ' -f1)
+    remote_sha=$(adb -s "$SERIAL" shell "sha256sum /mnt/sdcard/e1-linux/e1web/e1webd" | cut -d' ' -f1 | tr -d '\r')
+    [ "$local_sha" = "$remote_sha" ] || { echo "DEPLOY_FAIL webdav_bin_sha"; exit 1; }
+    echo "webdav_bin=ok sha256=$local_sha"
+fi
+
 echo "== log=$LOG rc=$rc"
 exit "$rc"

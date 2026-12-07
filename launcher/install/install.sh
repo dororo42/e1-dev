@@ -236,10 +236,14 @@ check_key() {
 check_key /userdata/system/launcher/run.sh ensure_bt
 check_key /userdata/system/launcher/qml/main.qml ftpGetting
 check_key /userdata/system/launcher/qml/main.qml ShuffleDrummer
+check_key /userdata/system/launcher/qml/main.qml webdavGetting
 check_key /userdata/system/launcher/qml/pages/HomePage.qml ShuffleDrummer
+check_key /userdata/system/launcher/qml/pages/HomePage.qml vmpcClicked
 check_key /userdata/system/launcher/qml/components/QrOverlay.qml onBitsChanged
 check_key /mnt/sdcard/e1-linux/e1web/api.sh bt-up.sh
 check_key /mnt/sdcard/e1-linux/e1web/api.sh shufflectl.sh
+check_key /mnt/sdcard/e1-linux/e1web/api.sh webdavctl.sh
+check_key /mnt/sdcard/e1-linux/e1web/api.sh vmpcctl.sh
 check_key /mnt/sdcard/e1-linux/e1web/shufflectl.sh E1RS_TOKEN_FILE
 check_key /mnt/sdcard/e1-linux/e1web/bt-up.sh rtk_hciattach
 check_key /mnt/sdcard/e1-linux/e1web/drum.html "function btPost"
