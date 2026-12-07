@@ -323,7 +323,10 @@ static int load_wav(const char *path, struct sample *out)
     while (pos + 8 <= (uint32_t)len) {
         uint32_t csz = rd32(buf + pos + 4);
         const unsigned char *c = buf + pos + 8;
-        if (pos + 8 + csz > (uint32_t)len) break;
+        /* Subtract instead of adding: pos + 8 + csz can wrap uint32_t and
+         * let a crafted chunk size pass the bound (hang / out-of-bounds read).
+         * The loop guard above keeps len - pos - 8 non-negative. */
+        if (csz > (uint32_t)len - pos - 8) break;
         if (!memcmp(buf + pos, "fmt ", 4) && csz >= 16) {
             if (rd16(c) != 1) { free(buf); return -1; }         /* PCM only */
             channels = rd16(c + 2);
@@ -445,7 +448,9 @@ static void save_pads(void)
     if (!f) return;
     for (i = 0; i < MAX_PADS; i++)
         fprintf(f, "pad%d=%s\n", i, snd_spec[i]);
-    fclose(f);
+    /* A failed flush (ENOSPC/EIO on sdcard) must not replace the good file
+     * with a truncated one: the next load would reseed defaults. */
+    if (fclose(f) != 0) { unlink(tmp); return; }
     rename(tmp, path);
 }
 
@@ -631,21 +636,27 @@ static void save_map(void)
      * compatible; a file without them gets the defaults seeded at load. */
     for (i = 0; i < 2; i++)
         fprintf(f, "ctrl.%s=%s\n", i ? "next" : "prev", ctrl_key[i]);
-    fclose(f);
+    if (fclose(f) != 0) { unlink(tmp); return; }
     rename(tmp, path);
 }
 
 /* A mapping entry is a comma separated list, e.g. "note:52,note:60". */
 static int key_ok(const char *k, int len)
 {
-    int n;
+    int n, v = 0;
     if (len >= 5 && !strncmp(k, "note:", 5)) n = 5;
     else if (len >= 3 && !strncmp(k, "cc:", 3)) n = 3;
     else return 0;
-    if (len <= n) return 0;
-    for (; n < len; n++)
+    /* MIDI keys are 0..127: at most three digits.  Without this bound an
+     * over-long number passes validation and is then silently truncated by
+     * snprintf into ctrl_key[16]/mapping[40], so two owners can share one
+     * truncated key and the exclusive-ownership rule breaks. */
+    if (len <= n || len - n > 3) return 0;
+    for (; n < len; n++) {
         if (k[n] < '0' || k[n] > '9') return 0;
-    return 1;
+        v = v * 10 + (k[n] - '0');
+    }
+    return v <= 127;
 }
 
 static int map_valid(const char *s)
@@ -1133,8 +1144,13 @@ static void cmd_line(char *line)
         seq_no++;
         pthread_mutex_unlock(&slock);
     } else if (!strcmp(av[0], "learn") && ac > 1) {
-        int pad = (!strcmp(av[1], "off")) ? -1 : atoi(av[1]);
         int ci = !strcmp(av[1], "prev") ? 0 : (!strcmp(av[1], "next") ? 1 : -1);
+        int pad = -1;
+        /* Non-numeric input must not silently arm pad 0 (atoi("x") == 0). */
+        if (ci < 0 && strcmp(av[1], "off")) {
+            if (!digits_only(av[1])) return;
+            pad = atoi(av[1]);
+        }
         pthread_mutex_lock(&slock);
         if (ci >= 0) { learnctl = ci; learning = -1; }
         else { learning = (pad >= 0 && pad < MAX_PADS) ? pad : -1; learnctl = -1; }
@@ -1184,7 +1200,8 @@ static void cmd_line(char *line)
          * keys is a comma separated note:/cc: list, validated first. */
         int pad = atoi(av[1]);
         if (pad < 0 || pad >= MAX_PADS) return;
-        if (strcmp(av[2], "-") && !map_valid(av[2])) return;
+        if (strcmp(av[2], "-") &&
+            (!map_valid(av[2]) || strlen(av[2]) >= sizeof(mapping[0]))) return;
         pthread_mutex_lock(&slock);
         if (!strcmp(av[2], "-")) mapping[pad][0] = 0;
         else {
@@ -1212,7 +1229,10 @@ static void cmd_line(char *line)
                 push_event_locked("preempt", pm);
             }
         }
+        /* Editing a pad cancels any armed learn, including a transport
+         * control learn; otherwise the next MIDI hit binds the control. */
         learning = -1;
+        learnctl = -1;
         seq_no++;
         {
             char msg[64];
