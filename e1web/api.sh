@@ -588,6 +588,20 @@ bt_devices_json() {
     bj_body="$bj_body$bj_scanning"
     bj_body="$bj_body,\"selected\":\"$bj_cur\",\"devices\":["
     bj_first=1
+    # Feed the loop from a file instead of `done <<BTLIST` carrying $bj_rows.  The
+    # here-doc body is one variable expansion and the shell never re-scans an
+    # expanded value, so a pad named "x`reboot`" is NOT command substitution here
+    # (tests/test_e1web.py pins that round-trip).  What the unquoted form does leave
+    # is peer-chosen data sitting in a shell-parsed position, where the next edit can
+    # turn it into code; a file makes that impossible by construction and gives an
+    # explicit failure path instead of a silently short list.  json_escape keeps doing
+    # the JSON escaping, which is the part that actually needs it.
+    bj_list="/tmp/.e1btlist.$$"
+    if ! printf '%s\n' "$bj_rows" >"$bj_list" 2>/dev/null; then
+        rm -f "$bj_list" 2>/dev/null || :
+        printf '{"scanning":%s,"selected":"%s","devices":[]}' "$bj_scanning" "$bj_cur"
+        return 0
+    fi
     while IFS='|' read -r bj_mac bj_name bj_paired bj_trusted bj_connected; do
         is_mac "$bj_mac" || continue
         [ -n "$bj_paired" ] || bj_paired=no
@@ -599,9 +613,8 @@ bt_devices_json() {
         bj_body="$bj_body$(printf '{"mac":"%s","name":"%s","paired":"%s","trusted":"%s","connected":"%s","selected":%s}' \
             "$bj_mac" "$(json_escape "$bj_name")" "$bj_paired" "$bj_trusted" "$bj_connected" "$bj_sel")"
         bj_first=0
-    done <<BTLIST
-$bj_rows
-BTLIST
+    done <"$bj_list"
+    rm -f "$bj_list" 2>/dev/null || :
     bj_body="$bj_body]}"
     printf '%s' "$bj_body"
 }
@@ -1194,7 +1207,12 @@ CSSEOF
         reply '200' 'text/css; charset=utf-8' "$body"
         ;;
     /)
-        body=$(cat <<EOF
+        # Quoted delimiter on purpose (P1-1): this page is static HTML+JS with no
+        # interpolation, so an unquoted here-doc buys nothing and costs two failure
+        # modes if the markup ever gains a literal $ or backquote -- the text is shell
+        # source, so it would be expanded or executed inside the CGI, and under
+        # set -eu an unset name makes the whole request die instead of rendering.
+        body=$(cat <<'EOF'
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>E1 Stage</title>
 <link rel=stylesheet href=/style.css>
@@ -1497,7 +1515,11 @@ EOF
     /launch)
         lmode_page=$(launch_mode)
         lexp_num=0
-        body=$(cat <<EOF
+        # P1-1: quoted here-docs with the two dynamic values emitted by printf.
+        # An unquoted here-doc expands the whole 160-line template, so a literal
+        # $ in future markup -- a jQuery-style alias, a CSS escape -- would be
+        # substituted or dropped here without any error.
+        lhead=$(cat <<'EOLH'
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>E1 LAUNCH</title>
 <link rel=icon href="data:,">
@@ -1576,7 +1598,17 @@ EOF
 <div class="row"><button id="cp" type="button">复制链接</button><button id="rf2" type="button">重新生成</button><button id="cl" type="button">关闭</button></div>
 </div></div>
 <script>
-var MODE='$lmode_page', EXP=$lexp_num;
+EOLH
+)
+        # launch_mode() returns one of these three; keep the JS string literal
+        # honest by pinning the set instead of trusting the caller.
+        case "$lmode_page" in
+            drum|synth|idle) ;;
+            *) lmode_page=idle ;;
+        esac
+        case "$lexp_num" in ''|*[!0-9]*) lexp_num=0 ;; esac
+        lscript=$(printf "var MODE='%s', EXP=%s;" "$lmode_page" "$lexp_num")
+        lrest=$(cat <<'EOLR'
 function el(id){return document.getElementById(id)}
 function setMsg(t){el('msg').textContent=t||''}
 function hbText(on){
@@ -1660,8 +1692,14 @@ el('tokinfo').textContent='局域网直达 · IP:18080 · 无需 token';
 busy(false);
 if(MODE!=='idle')setMsg('当前运行：'+MODE+'。启动另一引擎会自动停止当前引擎。');
 </script>
-EOF
+EOLR
 )
+        # Joined with plain newlines: command substitution strips the trailing one
+        # from each part, so the byte layout matches the single here-doc that was
+        # here before (tests.test_e1web pins the MODE/EXP line).
+        body="$lhead
+$lscript
+$lrest"
         reply '200' 'text/html; charset=utf-8' "$body"
         ;;
     /api/launch)
@@ -2658,7 +2696,10 @@ EOF
             tone=$(default_tone)
         fi
         tone=$(printf '%s' "$tone" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/')
-        body=$(cat <<EOF
+        # P1-1: quoted template, value injected by printf.  The escaped config is
+        # data, so it must never be re-read as shell text; as an argument to %s it
+        # cannot expand, and a '%' inside it stays literal too.
+        tonehead=$(cat <<'EOTH'
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>E1 TONE</title>
 <link rel=stylesheet href=/style.css>
@@ -2670,7 +2711,10 @@ EOF
 <button id="lb">LOAD</button>
 </div>
 <form id="f">
-<textarea id="t" rows="8" cols="60">$tone</textarea>
+EOTH
+)
+        toneta=$(printf '<textarea id="t" rows="8" cols="60">%s</textarea>' "$tone")
+        tonetail=$(cat <<'TOTL'
 <p><button type="submit">APPLY</button> <span id="msg"></span></p>
 </form>
 <p>keys (0-127): osc1 osc2 osc2_scale attack decay sustain release cutoff resonance env_depth lfo trig_time duration vol fx_depth fx_speed<br>
@@ -2703,8 +2747,11 @@ document.getElementById('f').onsubmit=function(e){
   .catch(function(){document.getElementById('msg').textContent='fetch failed'});
 };
 </script>
-EOF
+TOTL
 )
+        body="$tonehead
+$toneta
+$tonetail"
         reply '200' 'text/html; charset=utf-8' "$body"
         ;;
     /api/tone)
@@ -2729,7 +2776,8 @@ EOF
             map=$(default_map)
         fi
         map=$(printf '%s' "$map" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/')
-        body=$(cat <<EOF
+        # P1-1: same quoted-template + printf-injection rule as /tone.
+        maphead=$(cat <<'MPHD'
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>E1 PADMAP</title>
 <link rel=stylesheet href=/style.css>
@@ -2750,7 +2798,10 @@ EOF
 <div id="btns" class="mapgrid"></div>
 <h2>Full config</h2>
 <form id="f">
-<textarea id="t" rows="12">$map</textarea>
+MPHD
+)
+        mapta=$(printf '<textarea id="t" rows="12">%s</textarea>' "$map")
+        maptail=$(cat <<'MPTL'
 <p><button type="submit">Apply</button> <span id="msg"></span></p>
 </form>
 <pre id="midi">loading…</pre>
@@ -2874,8 +2925,11 @@ setInterval(srcPoll,5000);srcPoll();
 fetch('/api/presets').then(function(r){return r.json()}).then(function(a){presets=a;renderAll()}).catch(renderAll);
 renderAll();
 </script>
-EOF
+MPTL
 )
+        body="$maphead
+$mapta
+$maptail"
         reply '200' 'text/html; charset=utf-8' "$body"
         ;;
     /api/map)

@@ -14,21 +14,33 @@ esac
 
 mkdir -p "$BASE"
 
-cat > "$BASE/hostapd.conf" <<EOF
+# P1-1: quoted templates, the three interpolated values written by printf.  The SSID and
+# passphrase are whitelisted above and a here-doc does not re-scan an expanded value, so
+# the bytes written here are unchanged (the old and new blocks diff byte-for-byte).  The point is that hostapd.conf and dhcp.conf stop being text that a
+# shell parses: a future line containing $ or a backquote can no longer be substituted,
+# and with set -eu an unset name can no longer abort the AP start halfway.
+{
+    cat <<'HCONF'
 interface=p2p0
 driver=nl80211
-ctrl_interface=$BASE/ctrl
-ssid=$SSID
+HCONF
+    printf 'ctrl_interface=%s/ctrl\n' "$BASE"
+    printf 'ssid=%s\n' "$SSID"
+    cat <<'HCONF2'
 hw_mode=g
 channel=6
 auth_algs=1
 wpa=2
-wpa_passphrase=$PASS
+HCONF2
+    printf 'wpa_passphrase=%s\n' "$PASS"
+    cat <<'HCONF3'
 wpa_key_mgmt=WPA-PSK
 rsn_pairwise=CCMP
-EOF
+HCONF3
+} > "$BASE/hostapd.conf"
 
-cat > "$BASE/dhcp.conf" <<EOF
+{
+    cat <<'DCONF'
 port=0
 interface=p2p0
 except-interface=wlan0
@@ -36,9 +48,12 @@ bind-interfaces
 dhcp-range=172.31.240.20,172.31.240.29,255.255.255.0,5m
 dhcp-option=3
 dhcp-option=6
-dhcp-leasefile=$BASE/leases
+DCONF
+    printf 'dhcp-leasefile=%s/leases\n' "$BASE"
+    cat <<'DCONF2'
 log-facility=-
-EOF
+DCONF2
+} > "$BASE/dhcp.conf"
 
 if [ ! -f "$BASE/p2p-addr-original" ]; then
     ip -4 addr show dev p2p0 | awk '/inet / {print $2}' > "$BASE/p2p-addr-original"

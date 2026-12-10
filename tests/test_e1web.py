@@ -14,6 +14,7 @@ api.sh 测试通过临时 BASE 目录 + status.sh/control.sh 桩驱动真实 HTT
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import subprocess
@@ -976,6 +977,29 @@ class BluetoothDeviceApiTests(unittest.TestCase):
         self.assertNotIn("\t", name)
         self.assertIn("Tab", name)
 
+    def test_device_name_never_reaches_a_shell_parser(self):
+        # The scan rows used to be carried into the read loop by an unquoted
+        # here-doc. A here-doc expands the text it carries but never re-scans an
+        # expanded value, so a hostile name was not command substitution there --
+        # pin that fact, and pin the new file-fed loop, so the next edit that puts
+        # peer data somewhere a shell *does* parse has to fail here first.
+        marker = self.base / "pwned"
+        stub = self.base / "bin" / "bluetoothctl"
+        hostile = "Pad`%s`x$(touch %s)z" % (marker, marker)
+        stub.write_text(
+            "#!/bin/sh\n"
+            "cat <<'XEOF'\n"
+            f"Device {self.TARGET} {hostile}\n"
+            "XEOF\n"
+        )
+        stub.chmod(0o755)
+        status, _, body = self.api(get(b"/api/bt/devices"))
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        name = {d["mac"]: d["name"] for d in data["devices"]}[self.TARGET]
+        self.assertEqual(name, hostile)
+        self.assertFalse(marker.exists(), "device name was executed by the CGI")
+
     def test_status_reports_selected_mac_and_scanning(self):
         status, _, body = self.api(get(b"/api/bt"))
         self.assertEqual(status, 200)
@@ -1116,6 +1140,59 @@ class ApiJsonSafetyTests(unittest.TestCase):
             self.assertNotIn("\\", data["last_midi"])
         finally:
             shutil.rmtree(base, ignore_errors=True)
+
+
+class HereDocHygieneTests(unittest.TestCase):
+    """A page template must not be text that a shell parses.
+
+    api.sh runs under set -eu and builds its HTML here. With an unquoted
+    delimiter, every $, backquote and backslash in the carried markup is shell
+    syntax: an unset name makes the whole request die instead of rendering, and a
+    pasted snippet can execute inside the CGI. The gate is static because the
+    damage only shows up on the edit that comes after the one that looks harmless.
+    """
+
+    def setUp(self):
+        self.base = pathlib.Path(tempfile.mkdtemp(prefix="e1hd-"))
+        (self.base / "token").write_text(TOKEN + "\n")
+        (self.base / "status.sh").write_text("#!/bin/sh\nprintf 'x=1\\n'\n")
+        shutil.copyfile(DRUM_HTML, self.base / "drum.html")
+        # No engine process may be visible: launch_mode() has to report idle.
+        self.env = with_funcs(dict(os.environ), pidof="return 1")
+
+    def tearDown(self):
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def test_api_sh_has_no_unquoted_heredoc(self):
+        offenders = []
+        src = API_SH.read_text(encoding="utf-8", errors="replace").splitlines()
+        for no, line in enumerate(src, 1):
+            code = line.split("#", 1)[0]
+            for m in re.finditer(r"<<-?[ \t]*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\1", code):
+                if not m.group(1):
+                    offenders.append((no, line.strip()))
+        self.assertEqual(offenders, [], f"unquoted here-docs in api.sh: {offenders}")
+
+    def test_launch_page_pins_the_mode_line(self):
+        status, _, body = run_api(self.base, get(b"/launch"), env=self.env)
+        self.assertEqual(status, 200)
+        self.assertIn("<!doctype html>", body)
+        self.assertIn("</script>", body)
+        m = re.search(r"^var MODE='([a-z]*)', EXP=([0-9]+);$", body, re.M)
+        self.assertIsNotNone(m, f"MODE/EXP line missing or malformed: {body[:200]}")
+        self.assertIn(m.group(1), ("drum", "synth", "idle"))
+        self.assertEqual(m.group(2), "0")
+
+    def test_root_and_tone_pages_still_render(self):
+        status, _, body = run_api(self.base, get(b"/"), env=self.env)
+        self.assertEqual(status, 200)
+        self.assertIn("E1 Stage", body)
+        status, _, body = run_api(self.base, get(b"/tone"), env=self.env)
+        self.assertEqual(status, 200)
+        self.assertIn('<textarea id="t" rows="8" cols="60">', body)
+        status, _, body = run_api(self.base, get(b"/map"), env=self.env)
+        self.assertEqual(status, 200)
+        self.assertIn('<textarea id="t" rows="12">', body)
 
 
 class BridgeReconnectTests(unittest.TestCase):
