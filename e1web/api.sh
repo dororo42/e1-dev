@@ -768,6 +768,14 @@ launch_ip() {
 # a URL; status reads and stop keep using launch_ip() and stay instant.
 LAN_IP_WAIT=${E1_LAN_IP_WAIT:-8}
 case "$LAN_IP_WAIT" in ''|*[!0-9]*) LAN_IP_WAIT=8 ;; esac
+# Bounded in both directions for the same reason as cmd_deadline below: this
+# loop runs inside the /api/launch request, so an unbounded value is an
+# unbounded request slot.  12 s of address wait plus a few seconds of engine
+# start stays under the launcher's 20 s client timeout (main.qml), which means
+# a tap either gets its URL or gets an honest busy line -- never a reply the
+# caller has already stopped reading.
+[ "$LAN_IP_WAIT" -ge 1 ] 2>/dev/null || LAN_IP_WAIT=1
+[ "$LAN_IP_WAIT" -le 12 ] 2>/dev/null || LAN_IP_WAIT=12
 wait_launch_ip() {
     wip=$(launch_ip)
     [ -n "$wip" ] && { printf '%s' "$wip"; return 0; }
@@ -2606,12 +2614,21 @@ $lrest"
         ;;
     /api/cmd)
         cmd_line=$(printf '%s' "$body_in" | tr -d '\r' | head -c 200)
-        cmd_deadline=${E1_CMD_DEADLINE:-70}
-        case "$cmd_deadline" in ''|*[!0-9]*) cmd_deadline=70 ;; esac
-        [ "$cmd_deadline" -ge 1 ] 2>/dev/null || cmd_deadline=70
         # A FIFO open blocks when the engine has no reader.  Keep the writer in
         # the background and poll it, so the inetd request has a hard deadline
-        # instead of hanging forever; the caller gets an explicit timeout.
+        # instead of hanging forever.
+        #
+        # That deadline is short on purpose.  The old default was 70 s, and the
+        # only thing a caller can do with a command that was never taken is try
+        # again later, so all those seconds bought a request slot held by a dead
+        # engine and a /synth console that looked frozen.  10 s covers a drumd
+        # that is busy mid-buffer and still fails fast when there is no reader.
+        # An operator can raise it to 15 for a slow card; nothing may make it
+        # unbounded.
+        cmd_deadline=${E1_CMD_DEADLINE:-10}
+        case "$cmd_deadline" in ''|*[!0-9]*) cmd_deadline=10 ;; esac
+        [ "$cmd_deadline" -ge 1 ] 2>/dev/null || cmd_deadline=10
+        [ "$cmd_deadline" -le 15 ] 2>/dev/null || cmd_deadline=15
         ( printf '%s\n' "$cmd_line" > "$CMD_FIFO" ) </dev/null >/dev/null 2>&1 &
         cmd_writer=$!
         cmd_wait=0
@@ -2619,8 +2636,12 @@ $lrest"
             if [ "$cmd_wait" -ge "$cmd_deadline" ]; then
                 kill -KILL "$cmd_writer" 2>/dev/null || :
                 wait "$cmd_writer" 2>/dev/null || :
-                reply '504' 'application/json; charset=utf-8' \
-                    '{"ok":false,"status":"timeout","error":"timeout"}' timeout
+                # Reported as busy, not as a distinct timeout: an engine that is
+                # not reading its command FIFO is busy by the only definition a
+                # client can act on, and every client already has a busy state.
+                # "detail" keeps the cause distinguishable in the log.
+                reply '503' 'application/json; charset=utf-8' \
+                    '{"ok":false,"status":"busy","error":"engine_busy","detail":"cmd_write_timeout"}' busy
                 exit 0
             fi
             sleep 1

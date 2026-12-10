@@ -23,7 +23,7 @@ X-E1-Contract: 1
 | --- | --- | --- |
 | `ok` | 已接受 / 已执行 / 只读成功 | 继续 |
 | `busy` | 资源占用：引擎未读 FIFO、另一控制者、票据有效中、频控 | 仅幂等请求可短暂重试；带 `Retry-After` 时按其等待 |
-| `timeout` | 入队或执行超过 deadline | 不自动重试（命令可能已部分写入），提示用户 |
+| `timeout` | 入队或执行超过 deadline | 不自动重试（命令可能已部分写入），提示用户。e1web 已改为按 `busy` 报（见 §5）；此值保留给仍返回 504 的服务 |
 | `denied` | 鉴权 / CSRF / 参数 / 方法 / 路径拒绝 | 修正请求，不重试 |
 | `error` | 服务端故障（未分类 5xx / 内部错误） | 上报，指数退避 |
 
@@ -47,7 +47,7 @@ X-E1-Contract: 1
 JSON 端点：
 
 ```json
-{"ok":false,"status":"timeout","error":"timeout","detail":"cmd_deadline=70"}
+{"ok":false,"status":"busy","error":"engine_busy","detail":"cmd_write_timeout"}
 ```
 
 - `ok` 恒为 `false`；`status` 与响应头一致；`error` 为稳定的机器码；`detail` 可选、仅排障用。
@@ -61,7 +61,7 @@ JSON 端点：
 | `bad_csrf` | e1web `/api/*` POST | 缺 token/csrf 参数 → 检查页面 Token |
 | `bad_token` | e1web GET API | 缺 token → 重新从启动器进入 |
 | `engine_not_running` | e1web `/api/cmd` 503 | 引擎未读 FIFO → 先启动引擎 |
-| `timeout` | e1web `/api/cmd` 504 | 70 s 内未入队 → 不重试，查引擎 |
+| `engine_busy` | e1web `/api/cmd` 503 | deadline 秒内未入队，`detail` 为 `cmd_write_timeout` → 不重试，查引擎 |
 | `ticket_active` | e1rs `/api/ticket` 409 | 已有有效票 → 等 `retry_after` 或走控制口 `--reuse` |
 | `ticket_busy` | e1rs `/api/ticket` 423 | 票据锁被活进程占用 → 约 2 s 后重试 |
 | `rate_limited` | e1rs `/api/ticket` 429 | 未鉴权签票过频 → 按 `Retry-After` 等待 |
@@ -74,12 +74,16 @@ JSON 端点：
 `/api/cmd`（e1web）：
 
 - 起点：请求体读完；终点：后台 FIFO 写者退出（成功）或被 `kill -KILL`（超时）。
-- `E1_CMD_DEADLINE` 默认 70，非法值回落 70，按秒计。
+- `E1_CMD_DEADLINE` 默认 10，非法值回落 10，按秒计，上界夹到 15（`[ "$cmd_deadline" -le 15 ]`）；不再有 70 s 默认，因为一个不被读取的 FIFO 只说明引擎没在跑，等多久都不会变。
 - 200 只表示“命令已写入 FIFO”，**不表示** drumd / picoloop 已执行。
-- 超时返回 504 + `{"ok":false,"status":"timeout","error":"timeout"}`。
+- 超时返回 503 + `{"ok":false,"status":"busy","error":"engine_busy","detail":"cmd_write_timeout"}`：引擎不读命令就是 busy，客户端只需要一个词；`detail` 保留原因供排障。
 - 命令必须是单行、< 200 字节，利用 `PIPE_BUF` 原子性。
 
-e1rs `/api/cmd`：`O_NONBLOCK` 打开 FIFO，无读端立即 `ENXIO` → 503 `busy`；成功同样只表示“写入管道”。后续的 6 s 入队 deadline 是 70 s 的子集（批次 3）。
+e1rs `/api/cmd`：`O_NONBLOCK` 打开 FIFO，无读端立即 `ENXIO` → 503 `busy`；成功同样只表示“写入管道”。其 6 s 入队 deadline 是本节 10 s 的子集（批次 3）。
+
+启动器侧（`launcher/qml/main.qml`）对 `/api/launch` 的等待上限是 20 s（`x.timeout`），依据是 `E1_LAN_IP_WAIT`（默认 8，夹在 1–12）+ 引擎启动 sleep（约 3 s，stop 另有 5 s 等待）；客户端超时按 `busy` 文案显示（"引擎忙：控制口 20 秒未响应…"），因为它只说明响应没回来，不说明引擎没起来——再点一次由服务端立刻回已有实例。
+
+两个上限都不允许只改一侧：`tests/test_e1web.py::CmdDeadlineContractTests` 会把 `E1_CMD_DEADLINE` 的默认/夹取值、`E1_LAN_IP_WAIT` 的夹取值和 QML 的 `x.timeout` 绑在一起校验。
 
 ## 6. 端点清单
 
@@ -87,7 +91,7 @@ e1rs `/api/cmd`：`O_NONBLOCK` 打开 FIFO，无读端立即 `ENXIO` → 503 `bu
 | --- | --- | --- | --- | --- |
 | `/api/ping` | GET | 200 `ok` | — | 服务活着即为 `ok`；不得回 `busy` |
 | `/api/state` | GET | 200 `ok` | — | 读不到状态是 `error` 不是 `busy` |
-| `/api/cmd` | POST | 200 `ok` | 503 `busy` / 504 `timeout` | 见 §5 |
+| `/api/cmd` | POST | 200 `ok` | 503 `busy`（未运行 / deadline 内未入队） | 见 §5 |
 | `/api/ticket` | POST | 200 `ok` + `{ticket,exp,ttl,url}` | 409 `busy` / 423 `busy` / 429 `busy` / 500 `error` / 503 `denied` | 未鉴权只允许“无有效票”时签票 |
 | `/t/<code>/` | GET | 302 `ok` | 409 `busy` / 410 `denied` | 一次性；410 页面提供“重新生成” |
 | `/api/status` | GET | 200 `ok` | 401 `denied` | e1web |
@@ -95,7 +99,7 @@ e1rs `/api/cmd`：`O_NONBLOCK` 打开 FIFO，无读端立即 `ENXIO` → 503 `bu
 
 ## 7. 客户端规则
 
-- 启动器 QML：控制口请求 75 s 超时（> 服务端 70 s）；先读 `X-E1-Status`，缺失按 HTTP 回退；非幂等命令（start/stop/restart）不自动重试。
+- 启动器 QML：控制口请求 20 s 超时（覆盖 `/api/launch` 的 12 s 等地址 + 启动 sleep）；先读 `X-E1-Status`，缺失按 HTTP 回退；超时/504/503 一律按 `busy`（"引擎忙（稍后重试）"）显示；非幂等命令（start/stop/restart）不自动重试。
 - `/drum` 页面：轮询失败只降级显示，不弹阻塞框。
 - 票据失效页：410 提供“重新生成链接”按钮；409 提示“另一台设备正在打开，约 2 秒后重试”，不自动轮询。
 - 任何页面不得把完整 token 写进 URL 之外的日志/标题。

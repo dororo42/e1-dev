@@ -28,6 +28,7 @@ API_SH = REPO / "e1web" / "api.sh"
 DRUM_HTML = REPO / "e1web" / "drum.html"
 BRIDGE_SH = REPO / "picoloop-e1" / "tools" / "e1-ble-midi-bridge.sh"
 BRIDGE_FILTER = REPO / "picoloop-e1" / "tools" / "e1-ble-midi-filter.awk"
+MAIN_QML = REPO / "launcher" / "qml" / "main.qml"
 TOKEN = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
 
 # A local write as the device's own page sends it. 127.0.0.1 is accepted by
@@ -526,18 +527,24 @@ class StageApiTests(unittest.TestCase):
         self.assertTrue(json.loads(body)["ok"])
         self.assertEqual(line, "step 0 4 1")
 
-    def test_cmd_without_fifo_reader_times_out(self):
+    def test_cmd_without_fifo_reader_reports_busy(self):
         # A stopped engine means nobody opens the FIFO. The request must end on
-        # its own deadline with an explicit timeout, not hang the inetd child.
+        # its own deadline with the one state a client can act on -- busy -- and
+        # must not hang the inetd child or invent a sixth status value.
         env = dict(self.env)
         env["E1_CMD_DEADLINE"] = "1"
         started = time.time()
-        status, _, body = self.api(post(b"/api/cmd", b"play 1"), env=env)
+        status, headers, body = self.api(post(b"/api/cmd", b"play 1"), env=env)
         self.assertLess(time.time() - started, 10)
-        self.assertEqual(status, 504)
+        self.assertEqual(status, 503)
+        self.assertEqual(headers["x-e1-status"], "busy")
         data = json.loads(body)
         self.assertFalse(data["ok"])
-        self.assertEqual(data["error"], "timeout")
+        self.assertEqual(data["status"], "busy")
+        self.assertEqual(data["error"], "engine_busy")
+        # The reason stays in the body so a write deadline is still tellable from
+        # an engine that is genuinely mid-buffer.
+        self.assertEqual(data["detail"], "cmd_write_timeout")
 
     def test_cmd_writer_failure_reports_engine_not_running(self):
         env = dict(self.env)
@@ -626,6 +633,100 @@ class StageApiTests(unittest.TestCase):
         self.assertIn("CAPTURED", body)
         self.assertIn("learnSeq==null", body)
         self.assertIn('id="src"', body)
+
+
+class CmdDeadlineContractTests(unittest.TestCase):
+    """Every control request must give up before its caller does (P1-4).
+
+    The two waits were set independently and both were wrong: /api/cmd held an
+    inetd slot for 70 s waiting for a FIFO reader that a stopped engine will
+    never open, and the launcher gave /api/launch 75 s -- a number justified by
+    a server deadline that this request path never reaches.  A reply that is
+    correct but arrives after the operator has left the desk is a failure, and
+    the review diff for the next edit looks equally harmless, so the numbers are
+    pinned here instead.  Behavioural reach is covered by
+    StageApiTests.test_cmd_without_fifo_reader_reports_busy; these gates are
+    static on purpose: waiting 10-15 s per test would make the suite slow enough
+    to skip.
+    """
+
+    def setUp(self):
+        self.api = API_SH.read_text(encoding="utf-8", errors="replace")
+        self.qml = MAIN_QML.read_text(encoding="utf-8", errors="replace")
+
+    def number(self, src, pattern, label):
+        m = re.search(pattern, src)
+        self.assertIsNotNone(m, f"{label} not found in source")
+        return int(m.group(1))
+
+    def test_cmd_deadline_default_is_short(self):
+        self.assertRegex(
+            self.api, r"cmd_deadline=\$\{E1_CMD_DEADLINE:-10\}",
+            "E1_CMD_DEADLINE must default to 10 s")
+        self.assertNotIn("E1_CMD_DEADLINE:-70", self.api,
+                         "the 70 s default is what made /synth look frozen")
+
+    def test_cmd_deadline_is_clamped_both_ways(self):
+        # Zero or negative would answer busy before the writer is even scheduled;
+        # a huge operator value must not resurrect the unbounded hold.
+        self.assertRegex(self.api,
+                         r'\[ "\$cmd_deadline" -ge 1 \][^\n]*cmd_deadline=10')
+        self.assertRegex(self.api,
+                         r'\[ "\$cmd_deadline" -le 15 \][^\n]*cmd_deadline=15')
+
+    def test_cmd_write_deadline_answers_busy(self):
+        m = re.search(r'if \[ "\$cmd_wait" -ge "\$cmd_deadline" \]; then.*?exit 0',
+                      self.api, re.S)
+        self.assertIsNotNone(m, "deadline branch of /api/cmd is gone")
+        body = m.group(0)
+        self.assertIn("reply '503'", body)
+        self.assertIn('"status":"busy"', body)
+        self.assertIn('"error":"engine_busy"', body)
+        self.assertIn('cmd_write_timeout"}\' busy', body,
+                      "the X-E1-Status argument must be busy, not timeout")
+        self.assertNotIn("504", body, "a write deadline is not a new status value")
+
+    def test_launch_ip_wait_is_bounded(self):
+        self.assertRegex(
+            self.api, r"LAN_IP_WAIT=\$\{E1_LAN_IP_WAIT:-8\}",
+            "the address wait should stay at 8 s by default")
+        self.assertRegex(self.api, r'\[ "\$LAN_IP_WAIT" -ge 1 \]')
+        self.assertRegex(self.api, r'\[ "\$LAN_IP_WAIT" -le 12 \]')
+
+    def qml_launch_block(self):
+        m = re.search(r"    function post\(action, m, tries\) \{.*?x\.send\(",
+                      self.qml, re.S)
+        self.assertIsNotNone(m, "launcher post() request not found in main.qml")
+        return m.group(0)
+
+    def test_qml_client_bound_brackets_the_server(self):
+        # The launcher only calls /api/launch, whose worst case is the address
+        # wait plus the engine start sleeps (stop waits up to 5 s on its own).
+        wait_max = self.number(self.api, r'\[ "\$LAN_IP_WAIT" -le (\d+) \]',
+                               "LAN_IP_WAIT clamp")
+        block = self.qml_launch_block()
+        client_ms = self.number(block, r"x\.timeout = (\d+);", "launcher timeout")
+        self.assertGreaterEqual(client_ms, (wait_max + 8) * 1000,
+                                f"client {client_ms} ms gives up before the "
+                                f"server can answer within {wait_max} s + sleeps")
+        self.assertLessEqual(client_ms, 30000,
+                             "past half a minute the device reads as dead")
+        self.assertNotEqual(client_ms, 75000, "the old bound was a guess")
+
+    def test_qml_reports_a_timeout_as_busy(self):
+        # A missing reply is not proof the engine is down: it may well be up, so
+        # the row must say 引擎忙 and offer the retry that /api/launch answers
+        # instantly, instead of the old "启动失败" that invited another start.
+        block = self.qml_launch_block()
+        m = re.search(r'x\.timeout = \d+;.*?x\.ontimeout = function \(\) \{(.*?)\};',
+                      block, re.S)
+        self.assertIsNotNone(m, "x.ontimeout is missing from the launch request")
+        handler = m.group(1)
+        self.assertIn("busy", handler)
+        self.assertIn("引擎忙", handler)
+        cn = re.search(r"var cn = \{.*?\};", self.qml, re.S)
+        self.assertIsNotNone(cn, "status wording table missing from main.qml")
+        self.assertRegex(cn.group(0), r'busy: "[^"]*引擎忙[^"]*"')
 
 
 class EngineDispatchTests(unittest.TestCase):

@@ -145,6 +145,8 @@ GET /t/<code>/
 3. e1web 保持 `reply()` 现状，补两处：`/api/cmd` 成功时 body 增加 `"status":"ok"`；所有错误 body 统一为 `{ok:false,status,error,detail?}`（保留旧 `error` 值）。
 4. QML 增加统一 `rpc()`：`x.timeout = 75000`；`ontimeout` → `abort()` + 页面提示“控制口 70 s 未响应”；`onload` 读 `getResponseHeader('X-E1-Status')`，映射到 UI；对非幂等命令禁止自动重试。
 5. 契约里写清 deadline 的起止：**从请求体读完开始，到 FIFO 写者退出/被杀为止**；`E1_CMD_DEADLINE` 夹在 1–300；e1rs 后续的 6 s 入队 deadline（第 3 项）是它的子集。
+
+   > 实施修正（2026-12-10，风险清单 P1-4）：第 4 项的 `x.timeout = 75000` 与第 5 项的「夹在 1–300」都没照搬。启动器请求的是 `/api/launch`（受 `E1_LAN_IP_WAIT` 约束），75 s 只让 320×320 上的按钮看起来像死机；一个不被读取的 FIFO 等多久都不会变成能执行。现值：`E1_CMD_DEADLINE` 默认 10 夹 1–15，`E1_LAN_IP_WAIT` 默认 8 夹 1–12，QML `x.timeout` 20 s，超时按 `busy` 显示。三个数由 `tests/test_e1web.py::CmdDeadlineContractTests` 绑在一起校验，规范正文见 `docs/control-contract.md` §5/§7。
 6. 明确 `/api/ping` 永远 `ok`（服务活着），`/api/state` 读不到状态是 `error` 而不是 `busy`。
 
 ### 接口与数据结构

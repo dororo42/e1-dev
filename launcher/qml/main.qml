@@ -683,7 +683,7 @@ Window {
             else if (x.status >= 400 && x.status < 500) st = "denied";
             else st = "error";
         }
-        var cn = { ok: "正常", busy: "忙（稍后重试）", timeout: "超时（未响应）",
+        var cn = { ok: "正常", busy: "引擎忙（稍后重试）", timeout: "超时（未响应）",
                    denied: "被拒绝", error: "服务错误" };
         var kd = (st === "ok") ? "ok" : (st === "busy" ? "busy" : "err");
         return { code: st, text: cn[st] || cn.error, kind: kd };
@@ -719,15 +719,23 @@ Window {
         var requestEpoch = win.navigationEpoch;
         var x = new XMLHttpRequest();
         var timedOut = false;
-        // Server-side deadline is 70 s (E1_CMD_DEADLINE); 75 s leaves room for
-        // the response to arrive instead of aborting at the same instant.
-        x.timeout = 75000;
+        // Bound the wait by what the server can actually take: /api/launch holds
+        // wait_launch_ip for E1_LAN_IP_WAIT (8 s) at most and a drum start sleeps
+        // about 3 s, so a healthy reply lands in a few seconds.  20 s is that
+        // bound with room for a slow card.  It used to be 75 s, justified by a
+        // server deadline (/api/cmd E1_CMD_DEADLINE) that this request never
+        // reaches -- and 75 s of frozen buttons on a 320x320 screen reads as a
+        // dead device, not as work in progress.
+        x.timeout = 20000;
         x.ontimeout = function () {
             timedOut = true;
             busy = false;
             win.launchAction = "";
             win.launchMode = "";
-            launchError(action, m, "控制口 75 秒未响应（超时），请稍后重试");
+            // The reply is missing, not necessarily the start: the engine may be
+            // up.  Report busy, and say what to do -- tapping the same row again
+            // is cheap, the server returns the running instance immediately.
+            launchError(action, m, "引擎忙：控制口 20 秒未响应，引擎可能已启动，再点一次即可确认", "busy");
         };
         x.onreadystatechange = function () {
             if (timedOut) return;
