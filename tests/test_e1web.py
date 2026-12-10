@@ -1360,9 +1360,15 @@ esac
         data = json.loads(body)
         self.assertEqual(
             set(data),
-            {"ok", "running", "pid", "alsa", "root", "released", "error", "activity"},
+            {
+                "ok", "running", "pid", "alsa", "root", "released", "gain",
+                "error", "activity",
+            },
         )
         self.assertTrue(data["ok"])
+        # gain is the engine's own output level (api.sh reads it with vmget gain
+        # and defaults to 100 when the engine reports nothing usable).
+        self.assertEqual(data["gain"], 100)
         self.assertEqual(data["alsa"], "hw:0,0")
         self.assertNotIn("port", data)
         self.assertNotIn("host", data)
