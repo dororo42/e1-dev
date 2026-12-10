@@ -158,7 +158,10 @@ fn read_frame(stream: &mut TcpStream) -> io::Result<Frame> {
         len = u64::from_be_bytes(b);
     }
     if len > 1024 * 1024 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too large"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame too large",
+        ));
     }
     let mut mask = [0u8; 4];
     if masked {

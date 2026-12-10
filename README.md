@@ -4,9 +4,17 @@
 
 本项目只保存项目文档与后续代码；所有调查产物、备份、固件包仍引用本机既有路径（见下），**不复制大文件入库**。
 
-## 当前方向（2026-11-30）
+## 当前方向（以 `docs/handoff.md` 末尾为准）
 
-E1 作为无界面音频节点：只运行音频引擎（FluidSynth / picoloop / 音景）并接收 BLE MIDI；所有控制 UI 搬到手机/PC 浏览器，通过 Wi‑Fi 访问 E1 内网 Web 服务。原厂系统分区不改写，启动链通过 `/userdata/system/SogouE1` wrapper 接管，删除 wrapper 即可回滚。所有 C/C++ 编译在 GitHub workflow 中交叉完成，设备本地不做编译。
+当前形态是“可信局域网内的多引擎音频节点 + 板载 Qt/QML 启动器”，不是纯无界面节点：
+
+- 本地引擎：drumd、picoloop、VMPC，互斥占用 ALSA；
+- 控制面：e1web `:18080`、ShuffleDrummer `:18090`、Padwolf `:18091`、Reader `:18095`、WebDAV `:18096`、VMPC Web `:18097`、FTP `:2121`；
+- SMC-PAD 主要经 BLE MIDI 接入；
+- 启动器 300 s 无操作回原生，QR/ticket 与一次性票据见 `docs/control-contract.md`；
+- 原厂系统分区不改写；启动链变更需用户明确批准并保留回滚路径。
+
+`docs/handoff.md` 是阶段总账，`docs/control-contract.md` 是 HTTP/票据/超时契约；本文只保留项目背景与本地资源索引。
 
 `e1-lite/` 是一次已放弃的 QML 精简 UI 原型，保留作实验记录，不代表当前 UI 路线。
 

@@ -6,9 +6,9 @@
 // path into the fifo is unchanged, the browser just gets the parsed event
 // instead of waiting for the state.json poll.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -154,10 +154,19 @@ impl Parser {
 /// engine is not running the open fails with ENXIO instead of hanging the
 /// HTTP worker.
 pub fn write_cmd(path: &str, body: &str) -> io::Result<()> {
+    let meta = fs::metadata(path)?;
+    if !meta.file_type().is_fifo() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a fifo"));
+    }
+    let trimmed = body.trim_end_matches(['\n', '\r']);
+    if trimmed.is_empty() || trimmed.len() >= 200 || trimmed.contains(['\n', '\r']) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad command"));
+    }
+    let line = format!("{}\n", trimmed);
     let mut f = OpenOptions::new()
         .write(true)
         .custom_flags(O_NONBLOCK)
         .open(path)?;
-    f.write_all(body.as_bytes())?;
+    f.write_all(line.as_bytes())?;
     Ok(())
 }

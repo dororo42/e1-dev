@@ -64,15 +64,37 @@ impl Request {
     }
 }
 
+const MAX_REQUEST_LINE: usize = 8192;
+const MAX_HEADER_LINE: usize = 8192;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
+
+fn read_line_bounded<R: BufRead>(
+    reader: &mut R,
+    line: &mut String,
+    max: usize,
+) -> io::Result<usize> {
+    line.clear();
+    let n = reader.take((max + 1) as u64).read_line(line)?;
+    if line.len() > max || (n > 0 && !line.ends_with('\n')) {
+        return Ok(0);
+    }
+    Ok(n)
+}
+
+fn safe_header(k: &str, v: &str) -> bool {
+    !k.is_empty()
+        && !v.is_empty()
+        && !k.chars().any(|c| c.is_control() || c == ':' || c == ' ')
+        && !v.chars().any(|c| c == '\r' || c == '\n' || c == '\0')
+}
 
 pub fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
     stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
 
-    let n = reader.read_line(&mut line)?;
+    let n = read_line_bounded(&mut reader, &mut line, MAX_REQUEST_LINE)?;
     if n == 0 {
         return Ok(None);
     }
@@ -96,8 +118,8 @@ pub fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
     let mut headers = Vec::new();
     let mut used = line.len();
     loop {
-        line.clear();
-        if reader.read_line(&mut line)? == 0 {
+        let n = read_line_bounded(&mut reader, &mut line, MAX_HEADER_LINE)?;
+        if n == 0 {
             break;
         }
         used += line.len();
@@ -157,7 +179,9 @@ pub fn write_simple(
         body.len()
     );
     for (k, v) in extra {
-        head.push_str(&format!("{}: {}\r\n", k, v));
+        if safe_header(k, v) {
+            head.push_str(&format!("{}: {}\r\n", k, v));
+        }
     }
     if !extra_has(extra, "x-e1-status") {
         head.push_str(&format!("X-E1-Status: {}\r\n", status_for(status)));
@@ -181,6 +205,9 @@ pub fn write_head_only(
     let mut has_contract = false;
     let mut head = format!("HTTP/1.1 {} {}\r\nConnection: close\r\n", status, reason);
     for (k, v) in headers {
+        if !safe_header(k, v) {
+            continue;
+        }
         if k.eq_ignore_ascii_case("x-e1-status") {
             has_status = true;
         }
@@ -348,9 +375,7 @@ pub fn serve_file(stream: &mut TcpStream, req: &Request, path: &Path) -> io::Res
         return write_head_only(stream, 304, "Not Modified", &headers);
     }
 
-    let range = req
-        .header("range")
-        .and_then(|r| parse_range(r, len));
+    let range = req.header("range").and_then(|r| parse_range(r, len));
 
     match range {
         Some(Err(())) => {
@@ -365,13 +390,7 @@ pub fn serve_file(stream: &mut TcpStream, req: &Request, path: &Path) -> io::Res
                 format!("bytes {}-{}/{}", r.start, r.end, len),
             ));
             headers.push(("Content-Length".into(), n.to_string()));
-            let mut head =
-                format!("HTTP/1.1 206 Partial Content\r\nConnection: close\r\n");
-            for (k, v) in &headers {
-                head.push_str(&format!("{}: {}\r\n", k, v));
-            }
-            head.push_str("\r\n");
-            stream.write_all(head.as_bytes())?;
+            write_head_only(stream, 206, "Partial Content", &headers)?;
             if req.method != "HEAD" {
                 let mut f = file;
                 f.seek(SeekFrom::Start(r.start))?;
@@ -381,18 +400,33 @@ pub fn serve_file(stream: &mut TcpStream, req: &Request, path: &Path) -> io::Res
         }
         None => {
             headers.push(("Content-Length".into(), len.to_string()));
-            let mut head = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n");
-            for (k, v) in &headers {
-                head.push_str(&format!("{}: {}\r\n", k, v));
-            }
-            head.push_str("\r\n");
-            stream.write_all(head.as_bytes())?;
+            write_head_only(stream, 200, "OK", &headers)?;
             if req.method != "HEAD" {
                 let mut f = file;
                 copy_exact(&mut f, stream, len)?;
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_writer_rejects_crlf() {
+        // The real writer needs a TcpStream; validate the shared helper here.
+        assert!(safe_header("Location", "/ok"));
+        assert!(!safe_header("Location", "/x\r\nX: y"));
+        assert!(!safe_header("X: bad", "v"));
+        assert!(!safe_header("Location", "bad\0header"));
+    }
+
+    #[test]
+    fn request_line_limit_is_defined() {
+        assert_eq!(MAX_REQUEST_LINE, 8192);
+        assert!(MAX_REQUEST_LINE <= MAX_HEADER_BYTES);
     }
 }
 

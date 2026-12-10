@@ -17,7 +17,7 @@
 //   * read_checked() deletes an expired ticket when it is seen, so an expired
 //     file does not linger on disk.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -151,10 +151,16 @@ fn reclaim_enabled() -> bool {
     }
 }
 
-fn owner_text() -> String {
+fn owner_text(nonce: u64) -> String {
     let pid = std::process::id();
     let start = starttime(pid).unwrap_or(0);
-    format!("pid {}\nstart {}\nowner {}\n", pid, start, now())
+    format!(
+        "pid {}\nstart {}\nowner {}\nnonce {}\n",
+        pid,
+        start,
+        now(),
+        nonce
+    )
 }
 
 fn owner_field(text: &str, key: &str) -> u64 {
@@ -163,38 +169,85 @@ fn owner_field(text: &str, key: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Take the shared mint/consume lock.  Reclaims one stale lock when the
-/// recorded pid is dead (or its starttime no longer matches) and the owner
-/// stamp is at least LOCK_STALE_SECS old.
-fn acquire(lock: &Path) -> bool {
-    if fs::create_dir(lock).is_ok() {
-        let _ = fs::write(lock.join("owner"), owner_text());
-        return true;
+fn random_nonce() -> u64 {
+    let mut b = [0u8; 8];
+    if fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b))
+        .is_ok()
+    {
+        u64::from_ne_bytes(b) | 1
+    } else {
+        now() ^ (std::process::id() as u64).wrapping_mul(0x9e3779b97f4a7c15)
+    }
+}
+
+struct LockGuard {
+    path: PathBuf,
+    nonce: u64,
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        let text = fs::read_to_string(self.path.join("owner")).unwrap_or_default();
+        if owner_field(&text, "nonce ") == self.nonce {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn create_guard(lock: &Path) -> Option<LockGuard> {
+    fs::create_dir(lock).ok()?;
+    let nonce = random_nonce();
+    let owner = lock.join("owner");
+    let file = OpenOptions::new().write(true).create_new(true).open(&owner);
+    match file {
+        Ok(mut f) => {
+            if writeln!(f, "{}", owner_text(nonce)).is_err() {
+                let _ = fs::remove_dir_all(lock);
+                return None;
+            }
+            let _ = f.sync_all();
+            Some(LockGuard {
+                path: lock.to_path_buf(),
+                nonce,
+            })
+        }
+        Err(_) => {
+            let _ = fs::remove_dir_all(lock);
+            None
+        }
+    }
+}
+
+/// Take the shared mint/consume lock.  An owner file is published atomically:
+/// while it is absent, incomplete, or unparsable the lock is treated as live,
+/// never as evidence that a dead process left it behind.
+fn acquire(lock: &Path) -> Option<LockGuard> {
+    if let Some(g) = create_guard(lock) {
+        return Some(g);
     }
     if !reclaim_enabled() {
-        return false;
+        return None;
     }
     let text = fs::read_to_string(lock.join("owner")).unwrap_or_default();
     let pid = owner_field(&text, "pid ");
     let start = owner_field(&text, "start ");
     let owner = owner_field(&text, "owner ");
+    let nonce = owner_field(&text, "nonce ");
     let age = now().saturating_sub(owner);
-    let dead = pid == 0 || pid > u32::MAX as u64 || match starttime(pid as u32) {
+    let known = pid > 0 && pid <= u32::MAX as u64 && start > 0 && nonce > 0;
+    let dead = match starttime(pid as u32) {
         None => true,
         Some(s) => s != start,
     };
-    if dead && age >= LOCK_STALE_SECS {
-        let _ = fs::remove_dir_all(lock);
-        if fs::create_dir(lock).is_ok() {
-            let _ = fs::write(lock.join("owner"), owner_text());
-            return true;
+    if known && dead && age >= LOCK_STALE_SECS {
+        let current = fs::read_to_string(lock.join("owner")).unwrap_or_default();
+        if owner_field(&current, "nonce ") == nonce {
+            let _ = fs::remove_dir_all(lock);
+            return create_guard(lock);
         }
     }
-    false
-}
-
-fn release(lock: &Path) {
-    let _ = fs::remove_dir_all(lock);
+    None
 }
 
 fn consume_one(path: &Path, code: &str) -> Consume {
@@ -217,9 +270,10 @@ fn consume_one(path: &Path, code: &str) -> Consume {
 /// requests cannot both pass the re-read + remove sequence.
 pub fn consume(path: &Path, code: &str) -> Consume {
     let lock = lock_path(path);
-    if !acquire(&lock) {
-        return Consume::Busy;
-    }
+    let _guard = match acquire(&lock) {
+        Some(g) => g,
+        None => return Consume::Busy,
+    };
     let first = consume_one(path, code);
     let out = match first {
         Consume::Ok(()) => Consume::Ok(()),
@@ -234,7 +288,6 @@ pub fn consume(path: &Path, code: &str) -> Consume {
             }
         }
     };
-    release(&lock);
     out
 }
 
@@ -264,15 +317,15 @@ fn mint_inner(
     reuse_window: u64,
 ) -> Result<Ticket, MintError> {
     let lock = lock_path(path);
-    if !acquire(&lock) {
-        return Err(MintError::Busy);
-    }
+    let _guard = match acquire(&lock) {
+        Some(g) => g,
+        None => return Err(MintError::Busy),
+    };
     let cur = read_checked(path);
     if let Some(t) = &cur {
         // min_remaining == 0 means force: only the unauthenticated caller
         // passes a guard (30 s), the control port may always replace.
         if min_remaining > 0 && t.exp.saturating_sub(now()) > min_remaining {
-            release(&lock);
             return Err(MintError::Active { exp: t.exp });
         }
     }
@@ -295,17 +348,13 @@ fn mint_inner(
     }
     let code = match random_code() {
         Some(c) => c,
-        None => {
-            release(&lock);
-            return Err(MintError::Io);
-        }
+        None => return Err(MintError::Io),
     };
     let t = Ticket {
         code,
         exp: now().saturating_add(ttl.max(30)),
     };
     let ok = write_atomic(path, &t);
-    release(&lock);
     if ok {
         Ok(t)
     } else {
@@ -330,12 +379,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let d = std::env::temp_dir().join(format!(
-            "e1rs-ticket-{}-{}-{}",
-            tag,
-            std::process::id(),
-            n
-        ));
+        let d =
+            std::env::temp_dir().join(format!("e1rs-ticket-{}-{}-{}", tag, std::process::id(), n));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
@@ -361,6 +406,27 @@ mod tests {
         fs::write(&p, format!("{} {}\n", "a".repeat(48), now() - 1)).unwrap();
         assert_eq!(consume(&p, &"a".repeat(48)), Consume::Expired);
         assert!(!p.exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn concurrent_mint_has_one_final_ticket() {
+        let d = tmpdir("mint-race");
+        let p = Arc::new(d.join("ticket"));
+        let mut hs = Vec::new();
+        for _ in 0..16 {
+            let p = p.clone();
+            hs.push(std::thread::spawn(move || mint(&p, 300)));
+        }
+        let mut codes = Vec::new();
+        for h in hs {
+            if let Some(t) = h.join().unwrap() {
+                codes.push(t.code);
+            }
+        }
+        assert!(!codes.is_empty());
+        let final_ticket = read(&p).unwrap();
+        assert!(codes.iter().all(|c| *c == final_ticket.code));
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -397,7 +463,7 @@ mod tests {
         fs::create_dir_all(&lock).unwrap();
         fs::write(
             lock.join("owner"),
-            format!("pid 999999\nstart 1\nowner {}\n", now() - 60),
+            format!("pid 999999\nstart 1\nowner {}\nnonce 7\n", now() - 60),
         )
         .unwrap();
         assert_eq!(consume(&p, &t.code), Consume::Ok(()));
@@ -414,10 +480,11 @@ mod tests {
         fs::write(
             lock.join("owner"),
             format!(
-                "pid {}\nstart {}\nowner {}\n",
+                "pid {}\nstart {}\nowner {}\nnonce {}\n",
                 std::process::id(),
                 starttime(std::process::id()).unwrap_or(0),
-                now()
+                now(),
+                9
             ),
         )
         .unwrap();

@@ -64,7 +64,11 @@ trim_log() { # trim_log FILE [MAX] [KEEP] -- cap one append-only log in place
     [ "$tsz" -gt "$tmax" ] || return 0
     # Scratch copy in RAM: a full SD card must not be made worse by the trimmer,
     # and a killed trimmer must not leave a .rot file next to the log.
-    ttmp="/tmp/.e1trim.$$"
+    # mktemp is O_EXCL: a predictable /tmp name could be symlinked to a root-owned
+    # file and truncated by the launcher's watchdog.
+    [ -L "$tf" ] && return 0
+    ttmp=$(mktemp /tmp/.e1trim.XXXXXX 2>/dev/null || :)
+    [ -n "$ttmp" ] || return 0
     if tail -c "$tkeep" "$tf" >"$ttmp" 2>/dev/null; then
         cat "$ttmp" >"$tf" 2>/dev/null || :
     fi
@@ -79,6 +83,10 @@ trim_logs() {
     done
 }
 
+if [ -L "$LOG" ]; then
+    echo "refusing symlink launcher log: $LOG" >&2
+    exit 1
+fi
 touch "$LOG"
 chmod 600 "$LOG"
 # Trim at boot as well as from the watchdog: the launcher may hand over to the

@@ -729,7 +729,9 @@ static int load_kit(const char *name)
     int i, loaded = 0;
     if (!safe_name(name)) return -1;
     snprintf(kname, sizeof(kname), "%s", name);
+    pthread_mutex_lock(&slock);
     snprintf(kit_name, sizeof(kit_name), "%s", kname);
+    pthread_mutex_unlock(&slock);
     for (i = 0; i < MAX_PADS; i++) {
         char def[32];
         if (!snd_spec[i][0]) {

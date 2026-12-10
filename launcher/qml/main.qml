@@ -747,11 +747,14 @@ Window {
                 var tn = tries || 0;
                 var je = null;
                 try { je = JSON.parse(x.responseText); } catch (et) {}
-                if (je && je.error && je.error !== "no_lan_ip") {
-                    launchError(action, m, errText(je.error));
+                // Only a parsed no_lan_ip response proves the server did not
+                // accept the action.  Empty/unparsable 503 may hide an executed
+                // non-idempotent start; never retry it automatically.
+                if (!je || je.error !== "no_lan_ip") {
+                    launchError(action, m, je && je.error ? errText(je.error) : "控制口 503");
                     return;
                 }
-                var dt = (je && je.detail) || "";
+                var dt = je.detail || "";
                 if (tn < 10 && action !== "stop") {
                     win.netTries = tn + 1;
                     win.netWaiting = true;

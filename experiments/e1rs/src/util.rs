@@ -8,8 +8,7 @@
 /// caller.  Failures are deliberately silent: this is advisory only.
 pub fn touch_activity() {
     use std::io::Write;
-    let path = std::env::var("E1_ACTIVITY_FILE")
-        .unwrap_or_else(|_| "/tmp/e1-activity".to_string());
+    let path = std::env::var("E1_ACTIVITY_FILE").unwrap_or_else(|_| "/tmp/e1-activity".to_string());
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -187,14 +186,20 @@ pub fn http_date(secs: u64) -> String {
 /// visible crash rather than a silent degradation either way.
 pub const STACK_BYTES: usize = 256 * 1024;
 
-/// `std::thread::spawn` with the E1 stack budget.
+/// `std::thread::spawn` with the E1 stack budget, reported instead of panicking.
+pub fn try_spawn<F, T>(f: F) -> Result<std::thread::JoinHandle<T>, std::io::Error>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    std::thread::Builder::new().stack_size(STACK_BYTES).spawn(f)
+}
+
+/// Compatibility wrapper for call sites that cannot degrade gracefully.
 pub fn spawn<F, T>(f: F) -> std::thread::JoinHandle<T>
 where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
-    std::thread::Builder::new()
-        .stack_size(STACK_BYTES)
-        .spawn(f)
-        .expect("failed to spawn thread")
+    try_spawn(f).expect("failed to spawn thread")
 }

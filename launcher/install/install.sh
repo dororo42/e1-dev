@@ -77,14 +77,18 @@ if [ -z "$ROOT" ] && command -v flock >/dev/null 2>&1; then
 else
     LOCKDIR=$LOCK.d
     if ! mkdir "$LOCKDIR" 2>/dev/null; then
+        # A lock whose owner has not been published yet is live: never delete
+        # it on the strength of an empty pid file.
         lp=$(cat "$LOCKDIR/pid" 2>/dev/null || :)
-        if [ -n "$lp" ] && kill -0 "$lp" 2>/dev/null; then
-            fail another_install_running
-        fi
-        rm -rf "$LOCKDIR"
-        mkdir "$LOCKDIR" 2>/dev/null || fail another_install_running
+        [ -n "$lp" ] && kill -0 "$lp" 2>/dev/null && fail another_install_running
+        fail lock_owner_unpublished
     fi
-    printf '%s\n' "$$" >"$LOCKDIR/pid"
+    # noclobber makes pid publication exclusive; if it fails, another writer
+    # got here first and this process must not dispose of its lock.
+    if ! (set -C; printf '%s\n' "$$" >"$LOCKDIR/pid") 2>/dev/null; then
+        rm -rf "$LOCKDIR"
+        fail another_install_running
+    fi
     LOCK_MODE=mkdir
 fi
 say "== lock=$LOCK_MODE ts=$TS root=${ROOT:-/}"

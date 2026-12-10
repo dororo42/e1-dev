@@ -194,10 +194,10 @@ gate_headers_pinned() { # gate_headers_pinned INCFLAGS...
 gates() { # gates BIN static|dynamic [allowed-libs]
     local bin=$1 mode=$2 libs=${3:-}
     gate_machine "$bin" || return 1
+    gate_non_pie "$bin" || return 1
     if [ "$mode" = static ]; then
         gate_static "$bin" || return 1
     else
-        gate_non_pie "$bin" || return 1
         gate_needed_subset "$bin" "$libs" || return 1
     fi
     gate_no_c23_redirects "$bin" || return 1
@@ -377,7 +377,6 @@ build_drumd() {
         || { err "drumd: compile/link failed"; return 1; }
     gates "$OUT/drumd" dynamic "libasound.so.2 libpthread.so.0 libc.so.6"
 }
-n
 # ------------------------------------------------------------------ the targets
 build_c_static() { # build_c_static name relpath [extra srcs...]
     local name=$1 src=$2

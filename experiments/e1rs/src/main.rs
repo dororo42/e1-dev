@@ -112,7 +112,10 @@ fn main() {
         bind: env::var("E1RS_BIND").unwrap_or_else(|_| "0.0.0.0:18090".into()),
         token: token_from_env(),
         auth: auth_enabled(),
-        root: env::var("E1RS_ROOT").ok().filter(|s| !s.is_empty()).map(PathBuf::from),
+        root: env::var("E1RS_ROOT")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from),
         midi_fifo: env::var("E1RS_MIDI_FIFO")
             .unwrap_or_else(|_| "/tmp/e1-picoloop-midi.fifo".into()),
         cmd_fifo: env::var("E1RS_CMD_FIFO").unwrap_or_else(|_| "/tmp/e1-cmd.fifo".into()),
@@ -159,19 +162,30 @@ fn main() {
             Ok(x) => x,
             Err(_) => continue,
         };
-        if live.load(Ordering::Relaxed) >= MAX_CONN {
+        if live
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                if n < MAX_CONN {
+                    Some(n + 1)
+                } else {
+                    None
+                }
+            })
+            .is_err()
+        {
             let _ = stream.shutdown(Shutdown::Both);
             continue;
         }
-        live.fetch_add(1, Ordering::Relaxed);
         let cfg = cfg.clone();
         let hub = hub.clone();
         let midi = midi.clone();
-        let live = live.clone();
-        util::spawn(move || {
+        let worker_live = live.clone();
+        let worker = util::try_spawn(move || {
             handle(stream, peer, &cfg, hub, midi, start);
-            live.fetch_sub(1, Ordering::Relaxed);
+            worker_live.fetch_sub(1, Ordering::SeqCst);
         });
+        if worker.is_err() {
+            live.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -250,7 +264,22 @@ fn handle(
             );
             return;
         }
-        let retry = cfg.ticket_rate.lock().map(|mut rl| rl.allow()).unwrap_or(None);
+        if cfg.ticket_file.is_none() {
+            let _ = http::write_simple(
+                &mut stream,
+                503,
+                "Service Unavailable",
+                "application/json; charset=utf-8",
+                b"{\"ok\":false,\"status\":\"denied\",\"error\":\"ticket_unconfigured\"}\n",
+                &[("Cache-Control", "no-store"), ("X-E1-Status", "denied")],
+            );
+            return;
+        }
+        let retry = cfg
+            .ticket_rate
+            .lock()
+            .map(|mut rl| rl.allow())
+            .unwrap_or(None);
         if let Some(secs) = retry {
             let body = format!(
                 "{{\"ok\":false,\"status\":\"busy\",\"error\":\"rate_limited\",\"retry_after\":{}}}\n",
@@ -285,10 +314,7 @@ fn handle(
                         "OK",
                         "application/json; charset=utf-8",
                         body.as_bytes(),
-                        &[
-                            ("Cache-Control", "no-store"),
-                            ("X-E1-Status", "ok"),
-                        ],
+                        &[("Cache-Control", "no-store"), ("X-E1-Status", "ok")],
                     );
                     log::line(&format!(
                         "{} /api/ticket 200 minted {}",
@@ -308,10 +334,7 @@ fn handle(
                         "Conflict",
                         "application/json; charset=utf-8",
                         body.as_bytes(),
-                        &[
-                            ("Cache-Control", "no-store"),
-                            ("X-E1-Status", "busy"),
-                        ],
+                        &[("Cache-Control", "no-store"), ("X-E1-Status", "busy")],
                     );
                     log::line(&format!("{} /api/ticket 409 ticket_active", peer));
                 }
@@ -337,10 +360,7 @@ fn handle(
                         "Internal Server Error",
                         "application/json; charset=utf-8",
                         b"{\"ok\":false,\"status\":\"error\",\"error\":\"ticket_write_failed\"}\n",
-                        &[
-                            ("Cache-Control", "no-store"),
-                            ("X-E1-Status", "error"),
-                        ],
+                        &[("Cache-Control", "no-store"), ("X-E1-Status", "error")],
                     );
                     log::line(&format!("{} /api/ticket 500 ticket_write_failed", peer));
                 }
@@ -352,10 +372,7 @@ fn handle(
                     "Service Unavailable",
                     "application/json; charset=utf-8",
                     b"{\"ok\":false,\"status\":\"denied\",\"error\":\"ticket_unconfigured\"}\n",
-                    &[
-                        ("Cache-Control", "no-store"),
-                        ("X-E1-Status", "denied"),
-                    ],
+                    &[("Cache-Control", "no-store"), ("X-E1-Status", "denied")],
                 );
             }
         }
@@ -396,10 +413,7 @@ fn handle(
             }
             ticket::Consume::Expired | ticket::Consume::Invalid => {
                 let detail = if cfg.ticket_file.is_some() {
-                    format!(
-                        "这个二维码已使用或已过期（有效期 {} 秒）。",
-                        cfg.ticket_ttl
-                    )
+                    format!("这个二维码已使用或已过期（有效期 {} 秒）。", cfg.ticket_ttl)
                 } else {
                     "此服务未配置一次性票据，请从启动器重新打开 ShuffleDrummer。".to_string()
                 };
@@ -421,7 +435,7 @@ fn handle(
     if pre && !cfg.token.is_empty() {
         let cookie = format!("e1rs={}; Path=/; Max-Age=3600; SameSite=Lax", cfg.token);
         let headers = vec![
-            ("Location".to_string(), path.clone()),
+            ("Location".to_string(), safe_redirect(&path)),
             ("Set-Cookie".to_string(), cookie),
             ("Cache-Control".to_string(), "no-store".to_string()),
         ];
@@ -446,16 +460,58 @@ fn handle(
     log::line(&format!("{} {} {} {}", peer, req.method, path, status));
 }
 
+fn safe_redirect(path: &str) -> String {
+    if path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains('\\')
+        && !path.contains('\r')
+        && !path.contains('\n')
+        && !path.contains('\0')
+        && !path.split('/').any(|p| p == "..")
+    {
+        path.to_string()
+    } else {
+        "/".to_string()
+    }
+}
+
 fn ticket_path(path: &str) -> Option<(String, String)> {
     let rest = path.strip_prefix("/t/")?;
-    let (code, tail) = match rest.split_once('/') {
-        Some((c, t)) => (c, format!("/{}", t)),
-        None => (rest, "/".to_string()),
-    };
-    if code.is_empty() || code.len() > 96 {
+    let code = rest.split('/').next().unwrap_or("");
+    if code.len() != 48 || !code.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    Some((code.to_string(), tail))
+    // The QR entry always lands on the app root.  Never reflect user-controlled
+    // tail bytes into Location, even after percent decoding in the parser.
+    Some((code.to_string(), "/".to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ticket_path_accepts_only_48_hex_codes() {
+        let good = "a".repeat(48);
+        assert_eq!(
+            ticket_path(&format!("/t/{}/", good)),
+            Some((good.clone(), "/".to_string()))
+        );
+        assert_eq!(ticket_path("/t/short/"), None);
+        assert_eq!(
+            ticket_path(&format!("/t/{}/%0d%0aX:%20y", "a".repeat(48))),
+            Some(("a".repeat(48), "/".to_string()))
+        );
+    }
+
+    #[test]
+    fn redirect_targets_stay_local() {
+        assert_eq!(safe_redirect("/index.html"), "/index.html");
+        assert_eq!(safe_redirect("//evil.example"), "/");
+        assert_eq!(safe_redirect("/x%0d%0aY: z"), "/x%0d%0aY: z");
+        assert_eq!(safe_redirect("\\\\evil"), "/");
+        assert_eq!(safe_redirect("/a/../b"), "/");
+    }
 }
 
 fn write_ticket_page(stream: &mut TcpStream, status: u16, title: &str, detail: &str) {
@@ -574,13 +630,7 @@ fn route(
                         Ok(s) => {
                             // Frames on the socket are the client heartbeat;
                             // keep the launcher awake for their lifetime.
-                            let _ = ws::serve(
-                                s,
-                                hub.clone(),
-                                id,
-                                rx,
-                                !peer.ip().is_loopback(),
-                            );
+                            let _ = ws::serve(s, hub.clone(), id, rx, !peer.ip().is_loopback());
                             101
                         }
                         Err(_) => {
@@ -643,10 +693,23 @@ fn route(
                 );
                 return 405;
             }
-            let mut body = String::from_utf8_lossy(&req.body).to_string();
-            if !body.ends_with('\n') {
-                body.push('\n');
+            let raw = String::from_utf8_lossy(&req.body).to_string();
+            let trimmed = raw.trim_end_matches(['\n', '\r']);
+            if trimmed.is_empty()
+                || trimmed.len() >= 200
+                || trimmed.chars().any(|c| c == '\n' || c == '\r')
+            {
+                let _ = http::write_simple(
+                    stream,
+                    400,
+                    "Bad Request",
+                    "text/plain; charset=utf-8",
+                    b"bad_command\n",
+                    &[("Cache-Control", "no-store"), ("X-E1-Status", "denied")],
+                );
+                return 400;
             }
+            let body = format!("{}\n", trimmed);
             match midi::write_cmd(&cfg.cmd_fifo, &body) {
                 Ok(()) => {
                     let _ = http::write_simple(
@@ -706,7 +769,8 @@ fn route(
         }
         "/health.php" => {
             if req.method == "GET" {
-                let _ = http::write_simple(stream, 200, "OK", "text/plain; charset=utf-8", b"", &[]);
+                let _ =
+                    http::write_simple(stream, 200, "OK", "text/plain; charset=utf-8", b"", &[]);
                 200
             } else {
                 let _ = http::write_simple(

@@ -742,6 +742,16 @@ class CmdDeadlineContractTests(unittest.TestCase):
                              "past half a minute the device reads as dead")
         self.assertNotEqual(client_ms, 75000, "the old bound was a guess")
 
+    def test_qml_does_not_retry_unparsed_503(self):
+        block = self.qml_launch_block()
+        self.assertIn('if (!je || je.error !== "no_lan_ip")', block)
+        self.assertIn("never retry it automatically", block)
+
+    def test_build_all_has_no_stray_command(self):
+        text = (REPO / "tools" / "build-all.sh").read_text()
+        self.assertNotRegex(text, r"^n$")
+        self.assertIn('gate_non_pie "$bin"', text)
+
     def test_qml_reports_a_timeout_as_busy(self):
         # A missing reply is not proof the engine is down: it may well be up, so
         # the row must say 引擎忙 and offer the retry that /api/launch answers
