@@ -15,6 +15,24 @@ bad() { echo "SELFTEST_FAIL $*"; printf 'x\n' >>"$FAILS"; }
 
 dests() { cut -d'|' -f2 "$STAGE/files.tsv"; }
 
+# Payload names in files.tsv are encoded source paths (e1web-api.sh), not basenames:
+# two targets may legitimately share a basename -- e1web/start.sh and
+# e1-lite/start.sh -- and a flat stage directory cannot hold both under one name.
+payload_of() { awk -F'|' -v d="$1" '$2 == d {print $1}' "$STAGE/files.tsv"; }
+
+# ---- 0. the matrix is one-to-one -----------------------------------------
+rows=$(grep -vc '^#\|^$' "$REPO/launcher/install/targets.conf")
+[ "$(wc -l <"$STAGE/files.tsv")" -eq "$rows" ] || bad "staged_count_ != rows"
+for col in 1 2; do
+    dups=$(cut -d'|' "-f$col" "$STAGE/files.tsv" | sort | uniq -d)
+    [ -z "$dups" ] || bad "duplicate_column_$col: $(printf '%s' "$dups" | tr '\n' ' ')"
+done
+# The collision that motivated the encoded names: both start.sh files must be present
+# as separate payloads, or one destination silently receives the other's script.
+for p in e1web-start.sh e1-lite-start.sh launcher-run.sh; do
+    grep -q "^$p|" "$STAGE/files.tsv" || bad "missing_payload:$p"
+done
+
 mkroot() {
     R=$1
     rm -rf "$R"
@@ -54,7 +72,7 @@ mode=$(ls -l "$R/mnt/sdcard/e1-linux/e1web/api.sh" | cut -c1-10)
 # ---- 2. tampered payload --------------------------------------------------
 mkroot "$T/root2"; R=$T/root2
 cp -a "$STAGE" "$T/stage2"
-printf 'tamper\n' >>"$T/stage2/api.sh"
+printf 'tamper\n' >>"$T/stage2/$(payload_of /mnt/sdcard/e1-linux/e1web/api.sh)"
 STAGE=$T/stage2
 EXTRA_ENV=
 run_install
@@ -84,8 +102,33 @@ E1_ROOT=$R E1_LOCK=$T/lock4 E1_EXPECT_VERSION=1.2.6 \
 [ "$?" -ne 0 ] || bad "lock not enforced"
 grep -q "INSTALL_FAIL another_install_running" "$T/log4" || bad "lock reason"
 
+# ---- 5. the stager refuses an ambiguous matrix ----------------------------
+# Two rows aiming at one destination would install whichever cp ran last, and the
+# manifest would still verify, because it is keyed by payload name.  Same for two
+# rows that encode to one staged name.
+FAKE=$T/fakerepo
+mkdir -p "$FAKE/launcher/install" "$FAKE/a" "$FAKE/b"
+cp "$HERE/install.sh" "$HERE/target.conf" "$FAKE/launcher/install/"
+printf '#!/bin/sh\necho a\n' >"$FAKE/a/start.sh"
+printf '#!/bin/sh\necho b\n' >"$FAKE/b/start.sh"
+printf 'a/start.sh|/x/one.sh|755\nb/start.sh|/x/one.sh|755\n' \
+    >"$FAKE/launcher/install/targets.conf"
+if bash "$HERE/stage.sh" "$FAKE" "$T/fakestage" >"$T/fakelog" 2>&1; then
+    bad "duplicate destination staged anyway"
+fi
+grep -q "duplicate destination" "$T/fakelog" || bad "duplicate destination reason"
+printf 'a/start.sh|/x/one.sh|755\nb/start.sh|/x/two.sh|755\n' \
+    >"$FAKE/launcher/install/targets.conf"
+bash "$HERE/stage.sh" "$FAKE" "$T/fakestage2" >"$T/fakelog2" 2>&1 \
+    || bad "same-basename matrix refused: $(tail -2 "$T/fakelog2")"
+for p in a-start.sh b-start.sh; do
+    grep -q "^$p|" "$T/fakestage2/files.tsv" || bad "encoded_name_missing:$p"
+done
+cmp -s "$T/fakestage2/a-start.sh" "$FAKE/a/start.sh" || bad "wrong_bytes_for_a"
+cmp -s "$T/fakestage2/b-start.sh" "$FAKE/b/start.sh" || bad "wrong_bytes_for_b"
+
 if [ -s "$FAILS" ]; then
     echo "SELFTEST_FAILED count=$(wc -l <"$FAILS") dir=$T"
     exit 1
 fi
-echo "SELFTEST_OK (success, tamper, rollback, lock)"
+echo "SELFTEST_OK (matrix, success, tamper, rollback, lock, stager refusals)"

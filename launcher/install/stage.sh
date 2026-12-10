@@ -15,10 +15,32 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE"
 : >"$STAGE/files.tsv"
 
+has_dup() {
+    # $1 = column, $2 = value; exit 0 when files.tsv already carries that value.
+    awk -F'|' -v c="$1" -v v="$2" '$c == v {found = 1} END {exit !found}' "$STAGE/files.tsv"
+}
+
 while IFS='|' read -r src dest mode; do
     case "$src" in ''|'#'*) continue ;; esac
     [ -f "$REPO/$src" ] || { echo "stage: missing $src" >&2; exit 1; }
-    base=$(basename "$src")
+    # The stage directory is flat and files.tsv keys every payload by this name, so
+    # it has to be unique across rows.  basename() would put e1web/start.sh and
+    # e1-lite/start.sh on the same "start.sh": the second cp overwrites the first and
+    # the installer then installs one file's content at the other's destination, with
+    # a manifest that still verifies -- because the manifest is keyed by name too.
+    # Encoding the source path keeps the staged file readable in a log and makes the
+    # collision impossible to hide.
+    base=$(printf '%s' "$src" | tr '/' '-')
+    # if/then rather than `cmd && { ...; }`: this loop runs under set -eu and a
+    # short-circuited AND list is the kind of thing a shell differs on.
+    if has_dup 1 "$base"; then
+        echo "stage: duplicate payload name $base (from $src)" >&2
+        exit 1
+    fi
+    if has_dup 2 "$dest"; then
+        echo "stage: duplicate destination $dest (from $src)" >&2
+        exit 1
+    fi
     cp "$REPO/$src" "$STAGE/$base"
     printf '%s|%s|%s\n' "$base" "$dest" "$mode" >>"$STAGE/files.tsv"
 done <"$CONF"

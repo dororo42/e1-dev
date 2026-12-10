@@ -8,11 +8,11 @@
 | 文件 | 作用 |
 |---|---|
 | `target.conf` | 期望固件版本 `1.2.6`、`/usr/bin/SogouE1` 的 sha256、userdata 最小空闲、端口 |
-| `targets.conf` | 覆盖矩阵：`源|目标|权限`，共 6 项：launcher `run.sh`、`qml/main.qml`、e1web `api.sh`、`shufflectl.sh`、`bt-up.sh`、`drum.html` |
+| `targets.conf` | 覆盖矩阵：`源|目标|权限`，共 53 项 —— launcher（`run.sh` + qml/组件/图标）、e1-lite（`start.sh`、`api.sh`、qml、scripts）、e1web（api/control/start/stop/status/ftp/webdav/shuffle/vmpc/bt-up/logcap/selfcheck/reader/poweroff/qr-diag/drum.html/tools/*）、padwolf、picoloop MIDI 桥接脚本。二进制与运行态（token、`*.conf`、`*.pid`、leases、presets）不入矩阵；`e1-lite/SogouE1-wrapper` 因设备侧权限是 666、本脚本只校验 755/644 而单独排除，理由写在文件头注释里 |
 | `stage.sh` | 按 targets 组装 stage 目录，生成 `files.tsv`，产出并自校验 `manifest.sha256` |
 | `install.sh` | 设备侧执行：preflight → 校验 → 备份 → 安装 → 装后校验；失败走 EXIT trap 回滚 |
 | `host-deploy.sh` | 设计主机侧：stage → 本机 manifest 复验 → adb 身份检查 → push → 远端执行 → 日志 |
-| `selftest.sh` | 假根四场景：成功、篡改、装后失败回滚、锁占用 |
+| `selftest.sh` | 假根六场景：矩阵一一对应（payload 名与目标都不重复）、成功、篡改、装后失败回滚、锁占用、stager 拒绝重复目标且允许同名不同路径 |
 
 ## Preflight（为什么是这几项）
 
@@ -31,6 +31,10 @@
 
 - `stage.sh` 生成 `manifest.sha256`（逐个 payload 的 sha256），安装前 `install.sh` 全量复验并计数；
   不一致立即 `INSTALL_FAIL payload_hash`，不动任何目标文件。
+- stage 目录是平铺的，`files.tsv` 第一列就是文件名，因此 payload 名取**源路径把 `/` 换成 `-`**
+  （`e1web-start.sh`、`e1-lite-start.sh`），不再用 basename：`e1web/start.sh` 与 `e1-lite/start.sh`
+  在旧规则里会撞成同一个 `start.sh`，后一个 `cp` 覆盖前一个，装完的 manifest 依然全绿，
+  但其中一个目标装的是别人的脚本。撞名或撞目标路径都在 stage 阶段直接 `stage: duplicate ...` 退出。
 - 备份：`plan.tsv`（f|dest|mode|existed）+ `files/<n>` 原件，全部落在 userdata。
 - 安装：先写 `dest.tmp.$$` 再 `mv -f`，避免半截文件；随后统一 `chmod`。
 - 回滚：`trap ... EXIT`，任何一步失败都按 plan 逆序恢复原文（不存在则删除新文件），
@@ -40,7 +44,9 @@
 
 1. 每个目标文件的 sha256 与 manifest 一致；权限位 `ls -l | cut -c1-10` 与目标一致。
 2. 关键字符串存在：`ensure_bt`、`ftpGetting`、`ShuffleDrummer`、`bt-up.sh`、`shufflectl.sh`、
-   `E1RS_TOKEN_FILE`、`rtk_hciattach`、`function btPost`。
+   `E1RS_TOKEN_FILE`、`rtk_hciattach`、`function btPost`，以及 P1-2 的 `input_nodes`
+   （`launcher/run.sh` 与 `e1-lite/start.sh` 各一处 —— e1-lite 之前不在矩阵里，仓库里已提交的
+   能力探测从来没落到板子上，这类静默失配只能靠字符串挡）。
 3. 监听检查：解析 `/proc/net/tcp{,6}`，比对十六进制端口且 `st == 0A`（LISTEN），
    而不是 `ss`/`netstat`（设备上没有）。PoC 默认端口 18080，可被 `target.conf` 覆盖。
 4. 可选运行中二进制校验：给 `E1_RUNTIME_ELF`/`E1_RUNTIME_PID` 时比对 `/proc/<pid>/exe` 的哈希

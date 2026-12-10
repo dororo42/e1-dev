@@ -253,6 +253,12 @@ check_key /mnt/sdcard/e1-linux/e1web/vmpcweb.sh e1-act-vmpc
 check_key /mnt/sdcard/e1-linux/e1web/shufflectl.sh E1RS_TOKEN_FILE
 check_key /mnt/sdcard/e1-linux/e1web/bt-up.sh rtk_hciattach
 check_key /mnt/sdcard/e1-linux/e1web/drum.html "function btPost"
+# The two scripts that resolve their evdev nodes by capability (P1-2).  e1-lite is the
+# boot fallback and had no row in the matrix at all, so its committed probe never
+# reached the board; a key string here is what turns that class of silence into a
+# failed install.
+check_key /userdata/system/launcher/run.sh input_nodes
+check_key /userdata/system/e1-lite/start.sh input_nodes
 say "key_strings=ok"
 
 if [ -z "$ROOT" ]; then
