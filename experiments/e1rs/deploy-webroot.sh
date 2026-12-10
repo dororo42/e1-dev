@@ -60,8 +60,13 @@ if [ "$MODE" = shim-only ]; then
     $A shell "[ -f $DST/index.html ] || { echo no_index_on_device; exit 1; }; cp -p $DST/index.html $BAK_SHIM" \
         || { echo "DEPLOY_FAIL shim_only_backup"; exit 1; }
     before=$(echo "$($A shell "find $DST -type f 2>/dev/null | wc -l")" | tr -d '\r')
-    PO=/tmp/e1-shimonly-orig.$$
-    PP=/tmp/e1-shimonly-patch.$$
+    # Bare relative names, not /tmp: adb is a native binary, so under Git-Bash a
+    # "/tmp/..." pull target lands outside the MSYS tree and the host python cannot
+    # open it (the script then dies with no output under set -eu).  A bare name is
+    # resolved against the shell's cwd by both the native adb and any host python.
+    PO=e1-shimonly-orig.$$
+    PP=e1-shimonly-patch.$$
+    trap 'rm -f "$PO" "$PP"' EXIT INT TERM
     $A pull "$DST/index.html" "$PO" >/dev/null || { echo "DEPLOY_FAIL shim_only_pull"; exit 1; }
     if command -v python3 >/dev/null 2>&1; then
         python3 - "$PO" "$PP" <<'PY'
@@ -100,7 +105,7 @@ PY
     $A push "$PP" "$DST/index.html.new" >/dev/null
     $A shell "mv -f $DST/index.html.new $DST/index.html && mv -f $DST/e1-midi-shim.js.new $DST/e1-midi-shim.js && chmod 644 $DST/index.html $DST/e1-midi-shim.js" \
         || { echo "DEPLOY_FAIL shim_only_move"; exit 1; }
-    rm -f "$PO" "$PP"
+    rm -f "$PO" "$PP"   # also covered by the EXIT trap
     dev_index_md5=$($A shell "md5sum $DST/index.html" | tr -d '\r' | cut -d' ' -f1)
     dev_shim_md5=$($A shell "md5sum $DST/e1-midi-shim.js" | tr -d '\r' | cut -d' ' -f1)
     want_shim_md5=$(md5sum "$SHIM" | cut -d' ' -f1)
