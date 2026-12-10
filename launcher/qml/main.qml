@@ -334,6 +334,7 @@ Window {
         if (vmpcBusy || vmpcGetting) return;
         vmpcGetting = true;
         var x = new XMLHttpRequest();
+        x.timeout = 8000;   // a lost reply must not stop later status refreshes
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             vmpcGetting = false;
@@ -354,9 +355,16 @@ Window {
         vmpcErr = "";
         var act = vmpcRunning ? "stop" : "start";
         var x = new XMLHttpRequest();
+        x.timeout = 25000;
+        x.ontimeout = function () {
+            vmpcBusy = false;
+            win.vmpcErr = "控制口 25 秒未响应，引擎可能已启动，再点一次即可确认";
+            setStatus("状态：" + win.vmpcErr, "busy");
+        };
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             vmpcBusy = false;
+            if (x.status === 0) return;   // ontimeout above already said why
             if (x.status !== 200) { win.vmpcErr = "操作失败 HTTP " + x.status; return; }
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { win.vmpcErr = "响应格式错误"; return; }
@@ -412,6 +420,7 @@ Window {
         if (win.padwolfBusy || win.padwolfGetting) return;
         win.padwolfGetting = true;
         var x = new XMLHttpRequest();
+        x.timeout = 8000;   // a lost reply must not stop later status refreshes
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             if (!win) return;   // page destroyed while the request was in flight
@@ -432,10 +441,17 @@ Window {
         win.padwolfErr = "";
         var act = win.padwolfRunning ? "stop" : "start";
         var x = new XMLHttpRequest();
+        x.timeout = 25000;
+        x.ontimeout = function () {
+            win.padwolfBusy = false;
+            win.padwolfErr = "控制口 25 秒未响应，页面可能已启动，再点一次即可确认";
+            setStatus("状态：" + win.padwolfErr, "busy");
+        };
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             if (!win) return;   // page destroyed while the request was in flight
             win.padwolfBusy = false;
+            if (x.status === 0) return;   // ontimeout above already said why
             if (x.status !== 200) { win.padwolfErr = "操作失败 HTTP " + x.status; return; }
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { win.padwolfErr = "响应格式错误"; return; }
@@ -453,6 +469,9 @@ Window {
         win.vmpcVolBusy = true;
         var act = dir > 0 ? "volup" : "voldown";
         var x = new XMLHttpRequest();
+        // Throttled by a repeat key: a stuck vmpcVolBusy would silence the body
+        // volume keys for the rest of the session, so bound it short.
+        x.timeout = 5000;
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             win.vmpcVolBusy = false;
@@ -805,6 +824,7 @@ Window {
         if (ftpBusy || ftpWaiting || ftpGetting) return;
         ftpGetting = true;
         var x = new XMLHttpRequest();
+        x.timeout = 8000;   // a lost reply must not stop later status refreshes
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             ftpGetting = false;
@@ -824,9 +844,18 @@ Window {
         ftpErr = "";
         var act = ftpRunning ? "stop" : "start";
         var x = new XMLHttpRequest();
+        // Same ceiling as shuffleToggle: a reply that never arrives must not keep
+        // ftpBusy set, or the row ignores the tap meant to stop it.
+        x.timeout = 25000;
+        x.ontimeout = function () {
+            ftpBusy = false;
+            win.ftpErr = "控制口 25 秒未响应，服务可能已启动，再点一次即可确认";
+            setStatus("状态：" + win.ftpErr, "busy");
+        };
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             ftpBusy = false;
+            if (x.status === 0) return;   // ontimeout above already said why
             if (x.status !== 200) { win.ftpErr = "操作失败 HTTP " + x.status; return; }
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { win.ftpErr = "响应格式错误"; return; }
@@ -886,6 +915,7 @@ Window {
         if (readerBusy || readerWaiting || readerGetting) return;
         readerGetting = true;
         var x = new XMLHttpRequest();
+        x.timeout = 8000;   // a lost reply must not stop later status refreshes
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             readerGetting = false;
@@ -905,9 +935,16 @@ Window {
         readerErr = "";
         var act = readerRunning ? "stop" : "start";
         var x = new XMLHttpRequest();
+        x.timeout = 25000;
+        x.ontimeout = function () {
+            readerBusy = false;
+            win.readerErr = "控制口 25 秒未响应，服务可能已启动，再点一次即可确认";
+            setStatus("状态：" + win.readerErr, "busy");
+        };
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             readerBusy = false;
+            if (x.status === 0) return;   // ontimeout above already said why
             if (x.status !== 200) { win.readerErr = "操作失败 HTTP " + x.status; return; }
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { win.readerErr = "响应格式错误"; return; }
@@ -951,6 +988,7 @@ Window {
         if (webdavBusy || webdavWaiting || webdavGetting) return;
         webdavGetting = true;
         var x = new XMLHttpRequest();
+        x.timeout = 8000;   // a lost reply must not stop later status refreshes
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             webdavGetting = false;
@@ -970,9 +1008,16 @@ Window {
         webdavErr = "";
         var act = webdavRunning ? "stop" : "start";
         var x = new XMLHttpRequest();
+        x.timeout = 25000;
+        x.ontimeout = function () {
+            webdavBusy = false;
+            win.webdavErr = "控制口 25 秒未响应，服务可能已启动，再点一次即可确认";
+            setStatus("状态：" + win.webdavErr, "busy");
+        };
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             webdavBusy = false;
+            if (x.status === 0) return;   // ontimeout above already said why
             if (x.status !== 200) { win.webdavErr = "操作失败 HTTP " + x.status; return; }
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { win.webdavErr = "响应格式错误"; return; }
@@ -1015,6 +1060,9 @@ Window {
         if (shuffleBusy || shuffleWaiting || shuffleGetting) return;
         shuffleGetting = true;
         var x = new XMLHttpRequest();
+        // Bounded poll: the flag is only cleared in onreadystatechange, so a
+        // request that never completes would stop every later status refresh.
+        x.timeout = 8000;
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             shuffleGetting = false;
@@ -1129,9 +1177,22 @@ Window {
         setStatus(act === "start" ? "状态：ShuffleDrummer 启动中…（3–5 秒）"
                                   : "状态：ShuffleDrummer 停止中…", "busy");
         var x = new XMLHttpRequest();
+        // Bounded wait.  Without a timeout a hung /api/shuffle keeps shuffleBusy
+        // true forever: shuffleLabel stays on '启动中…', shuffleGet() and every
+        // later tap return early, and the row can never be stopped -- the exact
+        // 2026-12-10 incident, where api.sh's sout=$( sh shufflectl.sh start )
+        // substitution never reached EOF because a detached log-cap fork held
+        // the pipe.  The server side is fixed; this is the client-side ceiling.
+        x.timeout = 25000;
+        x.ontimeout = function () {
+            shuffleBusy = false;
+            win.shuffleErr = "控制口 25 秒未响应，服务可能已启动，再点一次即可确认";
+            setStatus("状态：" + win.shuffleErr, "busy");
+        };
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             shuffleBusy = false;
+            if (x.status === 0) return;   // ontimeout above already said why
             if (x.status !== 200) {
                 win.shuffleErr = "操作失败 HTTP " + x.status;
                 setStatus("状态：ShuffleDrummer 操作失败（HTTP " + x.status + "）", "err");
