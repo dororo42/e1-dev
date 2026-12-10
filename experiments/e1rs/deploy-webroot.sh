@@ -68,39 +68,44 @@ if [ "$MODE" = shim-only ]; then
     PP=e1-shimonly-patch.$$
     trap 'rm -f "$PO" "$PP"' EXIT INT TERM
     $A pull "$DST/index.html" "$PO" >/dev/null || { echo "DEPLOY_FAIL shim_only_pull"; exit 1; }
-    if command -v python3 >/dev/null 2>&1; then
-        python3 - "$PO" "$PP" <<'PY'
-import sys
-src, dst = sys.argv[1], sys.argv[2]
-data = open(src, "rb").read()
-tag = b'<script src="/e1-midi-shim.js"></script>'
-if tag in data:
-    print("shim_tag=already_present")
-else:
-    i = data.lower().find(b"</head>")
-    if i < 0:
-        sys.exit("no </head> in the device index.html")
-    data = data[:i] + tag + data[i:]
-open(dst, "wb").write(data)
-PY
-    else
-        # Portable fallback: </head> occurs once in this page, so the plain
-        # first-match substitution is equivalent to the insertion above.
-        sed 's#</head>#<script src="/e1-midi-shim.js"></script></head>#' "$PO" >"$PP"
-    fi
-    if command -v python3 >/dev/null 2>&1; then
-        python3 - "$PO" "$PP" <<'PY'
-import hashlib
-import sys
-tag = b'<script src="/e1-midi-shim.js"></script>'
-orig = open(sys.argv[1], "rb").read()
-patched = open(sys.argv[2], "rb").read()
-stripped = patched.replace(tag, b"", 1)
-if hashlib.md5(stripped).hexdigest() != hashlib.md5(orig).hexdigest():
-    sys.exit("DEPLOY_FAIL shim_only_patch_not_byte_clean")
-print("patch_ok orig_bytes=%d patched_bytes=%d" % (len(orig), len(patched)))
-PY
-    fi
+    # perl, not python3: on the Windows bench `python3` resolves to the Microsoft
+    # Store app-execution alias, which exists for `command -v` but exits 49 without a
+    # word, so the old python3 branch made MODE=shim-only die silently right after the
+    # pull.  perl is in coreutils-equivalent supply on Linux, macOS and Git-Bash, and
+    # Digest::MD5 is a core module, so both the insertion and the byte-clean proof run
+    # without a third-party dependency.
+    command -v perl >/dev/null 2>&1 || { echo "DEPLOY_FAIL no_perl_on_host"; exit 1; }
+    perl -e '
+        local $/;
+        my ($src, $dst) = @ARGV;
+        my $tag = q{<script src="/e1-midi-shim.js"></script>};
+        open my $i, "<", $src or die "open $src: $!";
+        binmode $i; my $d = do { local $/; <$i> }; close $i;
+        if (index($d, $tag) >= 0) {
+            print "shim_tag=already_present\n";
+        } else {
+            my $h = lc $d;
+            my $at = index $h, "</head>";
+            die "no </head> in the device index.html\n" if $at < 0;
+            $d = substr($d, 0, $at) . $tag . substr($d, $at);
+        }
+        open my $o, ">", $dst or die "open $dst: $!";
+        binmode $o; print $o $d; close $o;
+    ' "$PO" "$PP" || { echo "DEPLOY_FAIL shim_only_patch"; exit 1; }
+    perl -MDigest::MD5=md5_hex -e '
+        local $/;
+        my ($src, $dst) = @ARGV;
+        my $tag = q{<script src="/e1-midi-shim.js"></script>};
+        open my $i, "<", $src or die "open $src: $!";
+        binmode $i; my $orig = do { local $/; <$i> }; close $i;
+        open my $j, "<", $dst or die "open $dst: $!";
+        binmode $j; my $pat = do { local $/; <$j> }; close $j;
+        (my $strip = $pat) =~ s/\Q$tag\E//;
+        if (md5_hex($strip) ne md5_hex($orig)) {
+            die "DEPLOY_FAIL shim_only_patch_not_byte_clean\n";
+        }
+        printf "patch_ok orig_bytes=%d patched_bytes=%d\n", length($orig), length($pat);
+    ' "$PO" "$PP" || exit 1
     $A push "$SHIM" "$DST/e1-midi-shim.js.new" >/dev/null
     $A push "$PP" "$DST/index.html.new" >/dev/null
     $A shell "mv -f $DST/index.html.new $DST/index.html && mv -f $DST/e1-midi-shim.js.new $DST/e1-midi-shim.js && chmod 644 $DST/index.html $DST/e1-midi-shim.js" \
