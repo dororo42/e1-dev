@@ -30,6 +30,13 @@ PORT=${E1_SHUFFLE_PORT:-18090}
 PIDF="$STATE/pid"
 ENVF="$STATE/env"
 LOG="$STATE/e1rs.log"
+# e1rs logs one line per HTTP request (assets, API, ticket).  The log is
+# truncated on start, but a long-running page left open would still grow it
+# without bound on tmpfs.  Cap at 256 KiB, keeping the newest 64 KiB.
+LOG_MAX=${E1_SHUFFLE_LOG_MAX:-262144}
+LOG_KEEP=${E1_SHUFFLE_LOG_KEEP:-65536}
+case "$LOG_MAX" in ''|*[!0-9]*) LOG_MAX=262144 ;; esac
+case "$LOG_KEEP" in ''|*[!0-9]*) LOG_KEEP=65536 ;; esac
 TICKET_FILE=${E1_SHUFFLE_TICKET_FILE:-$STATE/ticket}
 TICKET_TTL=${E1_SHUFFLE_TICKET_TTL:-300}
 
@@ -48,6 +55,25 @@ chmod 700 "$STATE" 2>/dev/null || :
 
 die() { printf 'error=%s\n' "$1"; exit 1; }
 kv() { sed -n "s/^$1=//p" "$ENVF" 2>/dev/null | head -1 | tr -d '\r'; }
+
+trim_file() { # trim_file FILE MAX KEEP: cap an append-only log in place
+    tf=$1; tmax=$2; tkeep=$3
+    tsz=$(wc -c <"$tf" 2>/dev/null || echo 0)
+    case "$tsz" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$tsz" -gt "$tmax" ] || return 0
+    ttmp="$tf.rot.$$"
+    if tail -c "$tkeep" "$tf" >"$ttmp" 2>/dev/null; then
+        cat "$ttmp" >"$tf" 2>/dev/null || :
+    fi
+    rm -f "$ttmp" 2>/dev/null || :
+}
+
+cap_log_loop() { # cap_log_loop PID: trim the log while e1rs is alive
+    while kill -0 "$1" 2>/dev/null; do
+        sleep 60
+        trim_file "$LOG" "$LOG_MAX" "$LOG_KEEP"
+    done
+}
 
 ip4_of() {
     ipa=$(ip -4 addr show "$1" 2>/dev/null \
@@ -357,6 +383,7 @@ do_start() {
     sleep 1
     if p=$(running_pid) && port_listening "$PORT"; then
         printf 'host=%s\nport=%s\nroot=%s\n' "$host" "$PORT" "$ROOT" >"$ENVF"
+        cap_log_loop "$p" </dev/null >/dev/null 2>&1 &
         emit_up "$p" "$host" "$PORT"
         return 0
     fi

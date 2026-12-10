@@ -29,10 +29,12 @@ BT_SCAN_LOG=${E1_BT_SCAN_LOG:-$BASE/bt-scan.log}
 # to make "scanning" stick forever and turn SCAN into a no-op.
 BT_SCAN_ACTIVE=${E1_BT_SCAN_ACTIVE:-$BASE/bt-scan.active}
 BT_SCAN_SECONDS=${E1_BT_SCAN_SECONDS:-10}
-# Last LAN-side (non-loopback) request, shared with drumd/e1rs.  The launcher
-# reads it through /api/ftp and /api/shuffle to keep the idle timer honest
-# while a phone page is in use.
+# Last LAN-side (non-loopback) request, shared with e1rs.  The launcher reads
+# it through /api/ftp and /api/shuffle to keep the idle timer honest while a
+# phone page is in use.  ACT_DIR holds the per-source stamps of the other
+# listeners (padwolf 18091, vmpc 18097); see activity_now below.
 ACTIVITY_FILE=${E1_ACTIVITY_FILE:-/tmp/e1-activity}
+ACT_DIR=${E1_ACTIVITY_DIR:-/tmp}
 cr=$(printf '\r')
 
 default_map() {
@@ -113,9 +115,46 @@ note_activity() {
         || rm -f "$ACTIVITY_FILE.$$" 2>/dev/null || :
 }
 
+# What counts as "the project is in use" for the launcher idle timer.  The
+# newest stamp wins; every source is a *user operation*, never a poll:
+#   $ACTIVITY_FILE            LAN (non-loopback) request served by api.sh.
+#                             Historic rule, unchanged: a phone on the drum
+#                             page / PicoLoop stage keeps the launcher alive.
+#   $ACT_DIR/e1-act-padwolf   padwolfweb.sh (18091) - written on a POST action
+#                             (hit / activate / params / export) and on opening
+#                             or reloading the page.  Its 2 s status poll and
+#                             static asset requests deliberately do NOT write,
+#                             otherwise a forgotten browser tab would stop the
+#                             idle timer for ever.
+#   $ACT_DIR/e1-act-vmpc      vmpcweb.sh (18097) - same rule for /control POSTs
+#                             and the page open; /status and /detail are not.
+#   mtime of $DRUM_STATE_FILE  drumd rewrites it only when the engine state
+#                             changes (pad hit, kit, volume), including hits
+#                             that arrive over BLE MIDI and never touch HTTP.
+#                             There is no periodic rewrite, so the mtime is an
+#                             operation stamp rather than a heartbeat.
 activity_now() {
-    an=$(cat "$ACTIVITY_FILE" 2>/dev/null || :)
-    case "$an" in ''|*[!0-9]*) an=0 ;; esac
+    an=0
+    aa_af=$ACTIVITY_FILE
+    aa_pad="$ACT_DIR/e1-act-padwolf"
+    aa_vmpc="$ACT_DIR/e1-act-vmpc"
+    for aa_f in "$aa_af" "$aa_pad" "$aa_vmpc"; do
+        aa_v=$(cat "$aa_f" 2>/dev/null || :)
+        case "$aa_v" in ''|*[!0-9]*) continue ;; esac
+        [ "$aa_v" -gt "$an" ] 2>/dev/null && an=$aa_v
+    done
+    if [ -f "$DRUM_STATE_FILE" ]; then
+        # busybox date has no %Y in stat(1) here, so ask date about the file.
+        aa_d=$(date -r "$DRUM_STATE_FILE" +%s 2>/dev/null || :)
+        case "$aa_d" in ''|*[!0-9]*) aa_d=0 ;; esac
+        aa_n=$(date +%s 2>/dev/null || :)
+        case "$aa_n" in ''|*[!0-9]*) aa_n=0 ;; esac
+        # Never let a skewed/restored mtime freeze the timer in the future.
+        if [ "$aa_d" -gt "$an" ] 2>/dev/null \
+           && { [ "$aa_n" -eq 0 ] || [ "$aa_d" -le "$aa_n" ]; } 2>/dev/null; then
+            an=$aa_d
+        fi
+    fi
     printf '%s' "$an"
 }
 
@@ -977,6 +1016,18 @@ case "$path" in
     /api/vmpc)
         # Same gate as FTP/Reader/WebDAV: GET status needs the token, POST
         # start/stop needs csrf.  VMPC is a local audio engine (no LAN port).
+        if [ "$method" = GET ]; then
+            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
+        elif [ "$method" = POST ]; then
+            has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
+        else
+            reply '405' 'text/plain' 'method not allowed'; exit 0
+        fi
+        ;;
+    /api/padwolf)
+        # Same gate as VMPC: GET status needs the token, POST start/stop needs
+        # csrf.  padwolf is the drum-machine page + control CGI on its own
+        # port 18091 (private inetd), driven here only through e1-padwolfctl.sh.
         if [ "$method" = GET ]; then
             is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
         elif [ "$method" = POST ]; then
@@ -1868,14 +1919,22 @@ EOF
                 "$(json_escape "$werr")" "$wdet" "$(activity_now)")"
         ;;
     /api/vmpc)
-        # GET = status, POST action=start|stop.  vmpcctl.sh owns vmpc-headless
-        # (a local ALSA audio engine, no LAN port) and prints key=value lines;
-        # this maps them to JSON for the launcher.  No LAN-IP grace: audio does
-        # not depend on the network.
+        # GET = status, POST action=start|stop|volup|voldown|volume[&value=N].
+        # vmpcctl.sh owns vmpc-headless (a local ALSA audio engine, no LAN port)
+        # and prints key=value lines; this maps them to JSON for the launcher.
+        # volup/voldown/volume adjust the engine's OWN output gain (isolated from
+        # the system mixer) and only act while VMPC is running.  No LAN-IP grace:
+        # audio does not depend on the network.
         vaction=$(printf '%s' "$body_in&$query" | tr '&' '\n' | sed -n 's/^action=//p' | head -1 | tr -d '\r')
-        case "$vaction" in start|stop) ;; *) vaction=status ;; esac
+        vvalue=$(printf '%s' "$body_in&$query" | tr '&' '\n' | sed -n 's/^value=//p' | head -1 | tr -d '\r')
+        case "$vaction" in start|stop|volup|voldown|volume) ;; *) vaction=status ;; esac
         vstat=0
-        vout=$(sh "$BASE/vmpcctl.sh" "$vaction" 2>&1) || vstat=$?
+        if [ "$vaction" = volume ]; then
+            case "$vvalue" in ''|*[!0-9]*) vvalue=100 ;; esac
+            vout=$(sh "$BASE/vmpcctl.sh" volume "$vvalue" 2>&1) || vstat=$?
+        else
+            vout=$(sh "$BASE/vmpcctl.sh" "$vaction" 2>&1) || vstat=$?
+        fi
         vmget() { printf '%s\n' "$vout" | sed -n "s/^$1=//p" | head -1 | tr -d '\r'; }
         vrun=false
         [ "$(vmget running)" = 1 ] && vrun=true
@@ -1885,6 +1944,8 @@ EOF
         vroot=$(vmget root)
         vreleased=$(vmget released)
         case "$vreleased" in 0|1) ;; *) vreleased=0 ;; esac
+        vgain=$(vmget gain)
+        case "$vgain" in ''|*[!0-9]*) vgain=100 ;; esac
         verr=$(vmget error)
         vok=true
         if [ "$vstat" -ne 0 ]; then
@@ -1892,9 +1953,56 @@ EOF
             [ -n "$verr" ] || verr=vmpc_failed
         fi
         reply '200' 'application/json; charset=utf-8' \
-            "$(printf '{"ok":%s,"running":%s,"pid":%s,"alsa":"%s","root":"%s","released":%s,"error":"%s","activity":%s}' \
+            "$(printf '{"ok":%s,"running":%s,"pid":%s,"alsa":"%s","root":"%s","released":%s,"gain":%s,"error":"%s","activity":%s}' \
                 "$vok" "$vrun" "$vpid" "$(json_escape "$valsa")" "$(json_escape "$vroot")" \
-                "$vreleased" "$(json_escape "$verr")" "$(activity_now)")"
+                "$vreleased" "$vgain" "$(json_escape "$verr")" "$(activity_now)")"
+        ;;
+    /api/padwolf)
+        # GET = status, POST action=start|stop.  e1-padwolfctl.sh owns the
+        # private inetd listener on 18091 (own conf + pidfile, never the system
+        # /mnt/sdcard/e1-linux/e1web/inetd.conf) and prints key=value lines.
+        # The action output is free text, so the parse always runs against a
+        # fresh `status` call: that is what tells the launcher the truth.
+        pact=$(printf '%s' "$body_in&$query" | tr '&' '\n' | sed -n 's/^action=//p' | head -1 | tr -d '\r')
+        case "$pact" in start|stop) ;; *) pact=status ;; esac
+        PCTL=${E1_PADWOLF_ROOT:-/mnt/sdcard/padwolf}/e1-padwolfctl.sh
+        pact_stat=0
+        pdet=
+        if [ ! -f "$PCTL" ]; then
+            pact_stat=127
+            pdet=no_padwolfctl
+        elif [ "$pact" != status ]; then
+            pdet=$(sh "$PCTL" "$pact" </dev/null 2>&1) || pact_stat=$?
+        fi
+        # </dev/null: stdin here is the accepted socket, a child that reads it
+        # would swallow the rest of the request.
+        pout=$(sh "$PCTL" status </dev/null 2>&1 || :)
+        # status prints every key on ONE space-separated line
+        # (running=1 pid=N port=… user=… root=… state=…), so a line-anchored
+        # "^key=" would only ever see `running`; split on spaces first so the
+        # rest of the fields reach the launcher.  tr also normalises newlines.
+        pget() { printf '%s\n' "$pout" | tr ' \n' '\n\n' | sed -n "s/^$1=//p" | head -1 | tr -d '\r'; }
+        prun=false
+        [ "$(pget running)" = 1 ] && prun=true
+        ppid=$(pget pid)
+        case "$ppid" in ''|*[!0-9]*) ppid=0 ;; esac
+        pport=$(pget port)
+        case "$pport" in ''|*[!0-9]*) pport=0 ;; esac
+        puser=$(pget user)
+        proot=$(pget root)
+        pstate=$(pget state)
+        perr=
+        [ "$pact_stat" -eq 0 ] || perr=$(printf '%s' "$pdet" | head -1 | tr -d '\r')
+        [ -n "$perr" ] || { [ "$pact_stat" -eq 0 ] || perr=padwolf_failed; }
+        [ -n "$perr" ] || perr=$(pget error)
+        pok=true
+        [ "$pact_stat" -eq 0 ] || pok=false
+        reply '200' 'application/json; charset=utf-8' \
+            "$(printf '{"ok":%s,"running":%s,"pid":%s,"port":%s,"user":"%s","root":"%s","state":"%s","action":"%s","error":"%s","detail":"%s","activity":%s}' \
+                "$pok" "$prun" "$ppid" "$pport" "$(json_escape "$puser")" \
+                "$(json_escape "$proot")" "$(json_escape "$pstate")" "$pact" \
+                "$(json_escape "$perr")" "$(json_escape "$(printf '%s' "$pdet" | head -1)")" \
+                "$(activity_now)")"
         ;;
     /api/shuffle)
         # GET = status, POST action=start|stop.  shufflectl.sh owns e1rs
