@@ -44,31 +44,17 @@ case "$PORT" in ''|*[!0-9]*) PORT=18095 ;; esac
 SELF_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd || :)
 BIN=${E1_READER_BIN:-}
 [ -n "$BIN" ] || BIN="$SELF_DIR/e1rs"
+# Log ceiling = shared trimmer, started through an exec chain.  A backgrounded
+# shell function is a fork of this script that never execs, so it keeps the
+# high fds of api.sh's sout=$( sh readerctl.sh start ... ) substitution pipe and
+# the CGI never sees EOF; exec drops them (CLOEXEC) for free.
+LOGCAP=${E1_READER_LOGCAP:-$SELF_DIR/logcap.sh}
 
 mkdir -p "$STATE" 2>/dev/null || :
 chmod 700 "$STATE" 2>/dev/null || :
 
 die() { printf 'error=%s\n' "$1"; exit 1; }
 kv() { sed -n "s/^$1=//p" "$ENVF" 2>/dev/null | head -1 | tr -d '\r'; }
-
-trim_file() { # trim_file FILE MAX KEEP: cap an append-only log in place
-    tf=$1; tmax=$2; tkeep=$3
-    tsz=$(wc -c <"$tf" 2>/dev/null || echo 0)
-    case "$tsz" in ''|*[!0-9]*) return 0 ;; esac
-    [ "$tsz" -gt "$tmax" ] || return 0
-    ttmp="$tf.rot.$$"
-    if tail -c "$tkeep" "$tf" >"$ttmp" 2>/dev/null; then
-        cat "$ttmp" >"$tf" 2>/dev/null || :
-    fi
-    rm -f "$ttmp" 2>/dev/null || :
-}
-
-cap_log_loop() { # cap_log_loop PID: trim the log while e1rs is alive
-    while kill -0 "$1" 2>/dev/null; do
-        sleep 60
-        trim_file "$LOG" "$LOG_MAX" "$LOG_KEEP"
-    done
-}
 
 ip4_of() {
     ipa=$(ip -4 addr show "$1" 2>/dev/null \
@@ -206,10 +192,37 @@ do_start() {
                 E1RS_CMD_FIFO=/tmp/e1-reader-cmd.fifo \
             "$BIN" >>"$LOG" 2>&1 </dev/null &
     fi
-    sleep 1
+    # Readiness poll rather than a flat `sleep 1`: e1rs is a 1.2 MB binary on
+    # /mnt/sdcard, and a cold read (first start after boot) can exceed one
+    # second.  With one sleep the first tap reported bind_failed AND then TERM'd
+    # the engine that was about to come up, because the failure branch below
+    # kills the pid it just started.  Bounded at 3 s so a genuinely bad bind
+    # still fails fast.
+    pr=0
+    while [ "$pr" -lt 6 ]; do
+        running_pid >/dev/null 2>&1 && port_listening "$PORT" && break
+        sleep 0.5
+        pr=$((pr + 1))
+    done
     if p=$(running_pid) && port_listening "$PORT"; then
         printf 'host=%s\nport=%s\nroot=%s\n' "$host" "$PORT" "$ROOT" >"$ENVF"
-        cap_log_loop "$p" </dev/null >/dev/null 2>&1 &
+        # CGI fd hygiene: exec'd trimmer only, see the LOGCAP note above.  A
+        # leaked fork here is what pins the launcher row on 'starting' forever.
+        if [ -f "$LOGCAP" ]; then
+            setsid sh "$LOGCAP" "$p" "$LOG" "$LOG_MAX" "$LOG_KEEP" \
+                </dev/null >/dev/null 2>&1 &
+        else
+            setsid sh -c '
+                while kill -0 "$1" 2>/dev/null; do
+                    sleep 60
+                    csz=$(wc -c <"$2" 2>/dev/null || echo 0)
+                    [ "$csz" -gt "$3" ] 2>/dev/null || continue
+                    ctt=/tmp/.e1rdcap.$$
+                    tail -c "$4" "$2" >"$ctt" 2>/dev/null && cat "$ctt" >"$2" 2>/dev/null
+                    rm -f "$ctt" 2>/dev/null
+                done' sh "$p" "$LOG" "$LOG_MAX" "$LOG_KEEP" \
+                </dev/null >/dev/null 2>&1 &
+        fi
         emit_up "$p" "$host" "$PORT"; return 0
     fi
     reason=$(tail -n 2 "$LOG" 2>/dev/null | tr '\n' ' ' || :)

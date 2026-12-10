@@ -62,6 +62,10 @@ case "$LOG_MAX" in ''|*[!0-9]*) LOG_MAX=262144 ;; esac
 case "$LOG_KEEP" in ''|*[!0-9]*) LOG_KEEP=65536 ;; esac
 
 SELF_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd || :)
+# Log ceiling = shared trimmer, started through an exec chain (see the CGI fd
+# hygiene note below); -watch keeps this script's own identity guard, i.e. the
+# trimmer exits as soon as no vmpc-headless process is left.
+LOGCAP=${E1_VMPC_LOGCAP:-$SELF_DIR/logcap.sh}
 # Engine lives in its own tree (binary + bundled sysroot libs + documents),
 # never inside e1web/, so deployment cannot pollute the web/service dir.
 VMPC_HOME=${E1_VMPC_HOME:-/mnt/sdcard/e1-linux/vmpc}
@@ -107,10 +111,17 @@ ctl_write() {
 # substitution that captures its output lives on a high fd (11/12 observed on
 # device).  Any detached child that inherits that fd keeps the pipe's write end
 # open, so the CGI's $(sh vmpcctl.sh start) never sees EOF and the HTTP response
-# hangs until the engine exits.  Every detached child therefore closes fds
+# hangs until the engine exits.  The engine lines below therefore close fds
 # 3..15 explicitly; the engine opens its own fifo/pcm fds after exec, so it
 # loses nothing.  (Same defect seen on 2026-12-09 via api.sh: POST /api/vmpc
 # action=start never returned while cap_log_loop held pipe:[51906].)
+#
+# 2026-12-10 device re-test (exp-fd.sh, busybox ash 1.27.2): closing 3..15 on a
+# backgrounded *shell function* does NOT release that pipe -- the fork keeps both
+# write ends and the substitution still never returns.  Only a child that goes
+# through exec is clean, because ash marks those pipes CLOEXEC.  Anything detached
+# must therefore be an exec'd program (setsid sh logcap.sh ...), which is why the
+# inline cap_log_loop is gone; the engine lines already were, so they stay.
 
 # True only for OUR vmpc-headless instance: cmdline matches AND environ carries
 # the VMPC marker.  drumd/picoloop/e1rs never match, so cleanup is safe.
@@ -161,6 +172,11 @@ clean_leftovers() {
 
 trim_file() { # trim_file FILE MAX KEEP: cap an append-only log in place
     tf=$1; tmax=$2; tkeep=$3
+    # Guard first: on the very first start $DATA/vmpc.log does not exist yet, and
+    # ash reports the failed `<` itself (the command's 2>/dev/null is applied
+    # after), which would put a stray non-key=value line into api.sh's
+    # sout=$( sh vmpcctl.sh start ) CGI output.  Same shape as logcap.sh.
+    [ -f "$tf" ] || return 0
     tsz=$(wc -c <"$tf" 2>/dev/null || echo 0)
     case "$tsz" in ''|*[!0-9]*) return 0 ;; esac
     [ "$tsz" -gt "$tmax" ] || return 0
@@ -170,13 +186,6 @@ trim_file() { # trim_file FILE MAX KEEP: cap an append-only log in place
         cat "$ttmp" >"$tf" 2>/dev/null || :
     fi
     rm -f "$ttmp" 2>/dev/null || :
-}
-
-cap_log_loop() { # cap_log_loop PID: watch a running engine and trim its log
-    while kill -0 "$1" 2>/dev/null && is_vmpc "$1"; do
-        sleep 60
-        trim_file "$LOG" "$LOG_MAX" "$LOG_KEEP"
-    done
 }
 
 emit_up() {
@@ -224,11 +233,40 @@ do_start() {
             >>"$LOG" 2>&1 </dev/null \
             3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 10>&- 11>&- 12>&- 13>&- 14>&- 15>&- &
     fi
-    sleep 1
+    # Readiness poll, same reason as shufflectl/readerctl: the engine plus its
+    # bundled loader is read from /mnt/sdcard, and a cold read can beat a single
+    # `sleep 1` -- the failure branch below then TERM's the engine that was about
+    # to come up.  Bounded so a real start failure still fails fast.
+    pr=0
+    while [ "$pr" -lt 6 ]; do
+        running_pid >/dev/null 2>&1 && break
+        sleep 0.5
+        pr=$((pr + 1))
+    done
     if p=$(running_pid); then
         printf 'alsa=%s\nroot=%s\n' "$ALSA" "$DATA" >"$ENVF"
-        cap_log_loop "$p" </dev/null >/dev/null 2>&1 \
-            3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 10>&- 11>&- 12>&- 13>&- 14>&- 15>&- &
+        # CGI fd hygiene: the trimmer must be an EXEC'd program, not a forked
+        # subshell of this script (see the note above), or api.sh's
+        # sout=$( sh vmpcctl.sh start ... ) never reaches EOF and the page hangs
+        # on 'starting' -- which is exactly the 2026-12-09 incident this line
+        # used to paper over with `3>&- .. 15>&-`.  -watch keeps the old
+        # is_vmpc() identity guard.
+        if [ -f "$LOGCAP" ]; then
+            setsid sh "$LOGCAP" -watch vmpc-headless "$LOG" "$LOG_MAX" "$LOG_KEEP" \
+                </dev/null >/dev/null 2>&1 &
+        else
+            setsid sh -c '
+                while tr "\0" " " <"/proc/$1/cmdline" 2>/dev/null | grep -q vmpc-headless
+                do
+                    sleep 60
+                    csz=$(wc -c <"$2" 2>/dev/null || echo 0)
+                    [ "$csz" -gt "$3" ] 2>/dev/null || continue
+                    ctt=/tmp/.e1vmcap.$$
+                    tail -c "$4" "$2" >"$ctt" 2>/dev/null && cat "$ctt" >"$2" 2>/dev/null
+                    rm -f "$ctt" 2>/dev/null
+                done' sh "$p" "$LOG" "$LOG_MAX" "$LOG_KEEP" \
+                </dev/null >/dev/null 2>&1 &
+        fi
         emit_up "$p"; return 0
     fi
     reason=$(tail -n 2 "$LOG" 2>/dev/null | tr '\n' ' ' || :)

@@ -145,7 +145,13 @@ start_engine() {
         # A freshly started headless engine must be silent until the user
         # presses PLAY (web button or pad CC27).  The rebuilt binary already
         # defaults to stopped; this also covers older binaries.
-        ( sleep 1; printf 'play 0\n' > "$CMD_FIFO" ) </dev/null >/dev/null 2>&1 &
+        # Go through setsid+sh, not a `( ... ) &` subshell: a fork of this
+        # script inherits the high fds of api.sh's sout=$( control.sh ... )
+        # substitution pipe, and a fifo with no reader blocks in open() forever,
+        # so the CGI would never answer (see the cap_log_loop note above and
+        # vmpcctl.sh).  An exec'd child drops those fds (CLOEXEC) for free.
+        setsid sh -c 'sleep 1; printf "play 0\n" >"$1"' sh "$CMD_FIFO" \
+            </dev/null >/dev/null 2>&1 &
     fi
 
     sleep 2

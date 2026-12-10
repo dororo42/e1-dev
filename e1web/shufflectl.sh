@@ -49,31 +49,22 @@ SELF_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd || :)
 BIN=${E1_SHUFFLE_BIN:-}
 [ -n "$BIN" ] || BIN="$SELF_DIR/e1rs"
 TOKEN_FILE=${E1_SHUFFLE_TOKEN_FILE:-$SELF_DIR/token}
+# The log ceiling lives in the shared trimmer, not in an inline function.  A
+# backgrounded shell function is a fork of THIS script that never execs, so it
+# keeps whatever high fds the caller had open; under api.sh's
+# sout=$( sh shufflectl.sh start ... ) that is the substitution pipe itself, and
+# the CGI then waits for an EOF that only arrives when e1rs exits.  `setsid sh
+# logcap.sh` goes through exec, which drops those fds (CLOEXEC) for free.
+# Explicit `3>&- .. 15>&-` on the function call is NOT enough: re-tested on
+# device 2026-12-10 (exp-fd.sh, busybox ash 1.27.2), the fork kept both pipe
+# write ends and the substitution still never returned.
+LOGCAP=${E1_SHUFFLE_LOGCAP:-$SELF_DIR/logcap.sh}
 
 mkdir -p "$STATE" 2>/dev/null || :
 chmod 700 "$STATE" 2>/dev/null || :
 
 die() { printf 'error=%s\n' "$1"; exit 1; }
 kv() { sed -n "s/^$1=//p" "$ENVF" 2>/dev/null | head -1 | tr -d '\r'; }
-
-trim_file() { # trim_file FILE MAX KEEP: cap an append-only log in place
-    tf=$1; tmax=$2; tkeep=$3
-    tsz=$(wc -c <"$tf" 2>/dev/null || echo 0)
-    case "$tsz" in ''|*[!0-9]*) return 0 ;; esac
-    [ "$tsz" -gt "$tmax" ] || return 0
-    ttmp="$tf.rot.$$"
-    if tail -c "$tkeep" "$tf" >"$ttmp" 2>/dev/null; then
-        cat "$ttmp" >"$tf" 2>/dev/null || :
-    fi
-    rm -f "$ttmp" 2>/dev/null || :
-}
-
-cap_log_loop() { # cap_log_loop PID: trim the log while e1rs is alive
-    while kill -0 "$1" 2>/dev/null; do
-        sleep 60
-        trim_file "$LOG" "$LOG_MAX" "$LOG_KEEP"
-    done
-}
 
 ip4_of() {
     ipa=$(ip -4 addr show "$1" 2>/dev/null \
@@ -380,10 +371,42 @@ do_start() {
                 E1RS_TICKET_FILE="$TICKET_FILE" \
             "$BIN" >>"$LOG" 2>&1 </dev/null &
     fi
-    sleep 1
+    # Readiness poll rather than a flat `sleep 1`: e1rs is a 1.2 MB binary on
+    # /mnt/sdcard, and a cold read (first start after boot) can exceed one
+    # second.  With one sleep the first tap reported bind_failed AND then TERM'd
+    # the engine that was about to come up, because the failure branch below
+    # kills the pid it just started.  Bounded at 3 s so a genuinely bad bind
+    # still fails fast.
+    pr=0
+    while [ "$pr" -lt 6 ]; do
+        running_pid >/dev/null 2>&1 && port_listening "$PORT" && break
+        sleep 0.5
+        pr=$((pr + 1))
+    done
     if p=$(running_pid) && port_listening "$PORT"; then
         printf 'host=%s\nport=%s\nroot=%s\n' "$host" "$PORT" "$ROOT" >"$ENVF"
-        cap_log_loop "$p" </dev/null >/dev/null 2>&1 &
+        # CGI fd hygiene, see the LOGCAP note above: the trimmer must be an
+        # exec'd program, never a forked subshell of this script, or api.sh's
+        # sout=$( sh shufflectl.sh start ... ) never reaches EOF.  The launcher
+        # then shows 'starting' forever and, because shuffleBusy is only cleared
+        # inside the XHR callback, every later tap (including stop) is ignored.
+        if [ -f "$LOGCAP" ]; then
+            setsid sh "$LOGCAP" "$p" "$LOG" "$LOG_MAX" "$LOG_KEEP" \
+                </dev/null >/dev/null 2>&1 &
+        else
+            # Degraded path (no logcap.sh): same loop, still through an exec so
+            # the caller's substitution pipe is not inherited.
+            setsid sh -c '
+                while kill -0 "$1" 2>/dev/null; do
+                    sleep 60
+                    csz=$(wc -c <"$2" 2>/dev/null || echo 0)
+                    [ "$csz" -gt "$3" ] 2>/dev/null || continue
+                    ctt=/tmp/.e1shcap.$$
+                    tail -c "$4" "$2" >"$ctt" 2>/dev/null && cat "$ctt" >"$2" 2>/dev/null
+                    rm -f "$ctt" 2>/dev/null
+                done' sh "$p" "$LOG" "$LOG_MAX" "$LOG_KEEP" \
+                </dev/null >/dev/null 2>&1 &
+        fi
         emit_up "$p" "$host" "$PORT"
         return 0
     fi
