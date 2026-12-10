@@ -16,14 +16,30 @@
 # vendor-allowed localhost/127.0.0.1 entry (e.g. adb forward to 18090).
 set -eu
 
+# Two modes:
+#
+#   MODE=full (default)  replace the whole served tree from SRC, as before.
+#   MODE=shim-only       restore only the Web MIDI half -- the shim file plus the
+#                        <script> tag in the index.html the device is serving right
+#                        now.  SRC is not read, nothing else is overwritten, and no
+#                        webroot backup is pruned.  A mirror re-host is what dropped
+#                        the shim the first time (index.html went back to the pristine
+#                        crawl while selfcheck still asserted the file), so a repair
+#                        must not be able to clobber a newer tree.
+#
+#   MODE=shim-only sh deploy-webroot.sh [SERIAL]
 SRC=${1:-/tmp/review-sd/shuffledrummer-offline}
+MODE=${MODE:-full}
 DST=/mnt/sdcard/e1-linux/shuffle/webroot
 BAK=/mnt/sdcard/e1-linux/shuffle/webroot.bak-$(date +%Y%m%d-%H%M%S)
 TGZ=/tmp/e1-sd-webroot.tgz
 SHIM=${SHIM:-$(cd "$(dirname "$0")" && pwd)/web/e1-midi-shim.js}
 TS=$(date +%Y%m%d-%H%M%S)
 
-[ -f "$SRC/index.html" ] || { echo "DEPLOY_FAIL no_index_in_src:$SRC"; exit 1; }
+if [ "$MODE" != shim-only ] && [ ! -f "$SRC/index.html" ]; then
+    echo "DEPLOY_FAIL no_index_in_src:$SRC"
+    exit 1
+fi
 [ -f "$SHIM" ] || { echo "DEPLOY_FAIL no_shim:$SHIM"; exit 1; }
 
 if [ "${2:-}" ]; then
@@ -34,6 +50,69 @@ else
     SERIAL=$(adb devices | awk 'NR>1 && $2=="device" {print $1}')
 fi
 A="adb -s $SERIAL"
+
+if [ "$MODE" = shim-only ]; then
+    # Backup outside the served root (a file inside $DST would change the count the
+    # full mode verifies) and keep the byte-identical guarantee for index.html: the
+    # patched copy must reduce to the original once the tag is removed again.
+    TS_SHIM=$(date +%Y%m%d-%H%M%S)
+    BAK_SHIM=/mnt/sdcard/e1-linux/shuffle/index.html.bak-$TS_SHIM
+    $A shell "[ -f $DST/index.html ] || { echo no_index_on_device; exit 1; }; cp -p $DST/index.html $BAK_SHIM" \
+        || { echo "DEPLOY_FAIL shim_only_backup"; exit 1; }
+    before=$(echo "$($A shell "find $DST -type f 2>/dev/null | wc -l")" | tr -d '\r')
+    PO=/tmp/e1-shimonly-orig.$$
+    PP=/tmp/e1-shimonly-patch.$$
+    $A pull "$DST/index.html" "$PO" >/dev/null || { echo "DEPLOY_FAIL shim_only_pull"; exit 1; }
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$PO" "$PP" <<'PY'
+import sys
+src, dst = sys.argv[1], sys.argv[2]
+data = open(src, "rb").read()
+tag = b'<script src="/e1-midi-shim.js"></script>'
+if tag in data:
+    print("shim_tag=already_present")
+else:
+    i = data.lower().find(b"</head>")
+    if i < 0:
+        sys.exit("no </head> in the device index.html")
+    data = data[:i] + tag + data[i:]
+open(dst, "wb").write(data)
+PY
+    else
+        # Portable fallback: </head> occurs once in this page, so the plain
+        # first-match substitution is equivalent to the insertion above.
+        sed 's#</head>#<script src="/e1-midi-shim.js"></script></head>#' "$PO" >"$PP"
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$PO" "$PP" <<'PY'
+import hashlib
+import sys
+tag = b'<script src="/e1-midi-shim.js"></script>'
+orig = open(sys.argv[1], "rb").read()
+patched = open(sys.argv[2], "rb").read()
+stripped = patched.replace(tag, b"", 1)
+if hashlib.md5(stripped).hexdigest() != hashlib.md5(orig).hexdigest():
+    sys.exit("DEPLOY_FAIL shim_only_patch_not_byte_clean")
+print("patch_ok orig_bytes=%d patched_bytes=%d" % (len(orig), len(patched)))
+PY
+    fi
+    $A push "$SHIM" "$DST/e1-midi-shim.js.new" >/dev/null
+    $A push "$PP" "$DST/index.html.new" >/dev/null
+    $A shell "mv -f $DST/index.html.new $DST/index.html && mv -f $DST/e1-midi-shim.js.new $DST/e1-midi-shim.js && chmod 644 $DST/index.html $DST/e1-midi-shim.js" \
+        || { echo "DEPLOY_FAIL shim_only_move"; exit 1; }
+    rm -f "$PO" "$PP"
+    dev_index_md5=$($A shell "md5sum $DST/index.html" | tr -d '\r' | cut -d' ' -f1)
+    dev_shim_md5=$($A shell "md5sum $DST/e1-midi-shim.js" | tr -d '\r' | cut -d' ' -f1)
+    want_shim_md5=$(md5sum "$SHIM" | cut -d' ' -f1)
+    [ "$dev_shim_md5" = "$want_shim_md5" ] || { echo "DEPLOY_FAIL shim_md5:dev=$dev_shim_md5 host=$want_shim_md5"; exit 1; }
+    tags=$($A shell "grep -c 'e1-midi-shim.js' $DST/index.html" | tr -d '\r')
+    [ "$tags" = 1 ] || { echo "DEPLOY_FAIL shim_tag_count=$tags"; exit 1; }
+    after=$(echo "$($A shell "find $DST -type f | wc -l")" | tr -d '\r')
+    echo "shim_only files_before=$before files_after=$after index_md5=$dev_index_md5 shim_md5=$dev_shim_md5 backup=$BAK_SHIM"
+    echo "DEPLOY_OK shim-only"
+    echo "next: sh /mnt/sdcard/e1-linux/e1web/shufflectl.sh stop && sh /mnt/sdcard/e1-linux/e1web/shufflectl.sh start"
+    exit 0
+fi
 
 host_count=$(find "$SRC" -type f | wc -l)
 host_bytes=$(du -sb "$SRC" | awk '{print $1}')

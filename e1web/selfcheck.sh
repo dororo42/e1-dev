@@ -444,12 +444,24 @@ if [ ! -d "$ROOT" ]; then
         "sh $BASE/shufflectl.sh start 会重建目录，但内容需重新部署 webroot"
 else
     nf=$(find "$ROOT" -type f 2>/dev/null | wc -l | tr -d ' ')
-    if [ -s "$ROOT/index.html" ] && [ -s "$ROOT/e1-midi-shim.js" ] \
-       && [ -d "$ROOT/assets" ] && [ -f "$ROOT/src/main.js" ] && [ "$nf" -ge 100 ]; then
-        ok S19 webroot "files=$nf index+shim+assets+main.js"
+    # The fail line used to print the fixed label "missing index/shim/assets/main.js"
+    # no matter which gate broke, so a single absent file read as four lost assets.
+    # Every gate is named now, and the wiring counts as one of them: the shim file on
+    # disk does not give the page its MIDI input, index.html has to reference it.
+    miss=
+    [ -s "$ROOT/index.html" ]      || miss="$miss index.html"
+    [ -s "$ROOT/e1-midi-shim.js" ] || miss="$miss e1-midi-shim.js"
+    [ -d "$ROOT/assets" ]          || miss="$miss assets/"
+    [ -f "$ROOT/src/main.js" ]     || miss="$miss src/main.js"
+    wire=no
+    grep -qF 'e1-midi-shim.js' "$ROOT/index.html" 2>/dev/null && wire=yes
+    [ "$wire" = yes ]              || miss="$miss index_html_lacks_shim_tag"
+    [ "$nf" -ge 100 ]              || miss="$miss files_below_100"
+    if [ -z "$miss" ]; then
+        ok S19 webroot "files=$nf index+shim+assets+main.js wire=$wire"
     else
-        bad S19 webroot "files=$nf missing index/shim/assets/main.js" \
-            "从备份恢复 webroot；不要用单文件 index.html 覆盖整个目录"
+        bad S19 webroot "files=$nf missing:$miss" \
+            "从备份恢复 webroot；不要用单文件 index.html 覆盖整个目录；只补 shim 接线用 MODE=shim-only sh experiments/e1rs/deploy-webroot.sh"
     fi
 fi
 
