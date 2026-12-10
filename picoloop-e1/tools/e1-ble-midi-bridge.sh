@@ -56,6 +56,31 @@ for f in "$FIFO" "$CTRL" "$RAW" "$FILTER_IN" "$HEX"; do
     ensure_fifo "$f" || exit 1
 done
 
+# Size-cap the append-only logs.  LOG gains a full discovery dump on every
+# reconnect cycle (even with no pad present) and HEXLOG one line per MIDI
+# notification; both live in tmpfs, so an unbounded tail eats RAM over a long
+# session.  Past 128 KiB keep only the newest 64 KiB.  Best effort: a failed
+# rotation must never kill the bridge.
+rotate_log() {
+    # Guard against a missing file: `wc -c < "$1"` on an absent path makes the
+    # SHELL print "can't open ...: no such file" to stderr before wc's own
+    # 2>/dev/null applies, leaking into the wrapper log every cycle (HEXLOG
+    # does not exist until the first MIDI notification).  Skip if not a file.
+    [ -f "$1" ] || return 0
+    rl_sz=$(wc -c < "$1" 2>/dev/null || echo 0)
+    case "$rl_sz" in ''|*[!0-9]*) return 0 ;; esac
+    if [ "$rl_sz" -gt 131072 ]; then
+        tail -c 65536 "$1" > "$1.rot.$$" 2>/dev/null \
+            && mv -f "$1.rot.$$" "$1" 2>/dev/null \
+            || rm -f "$1.rot.$$" 2>/dev/null || :
+    fi
+}
+rotate_logs() {
+    rotate_log "$LOG"
+    rotate_log "$HEXLOG"
+}
+rotate_logs
+
 BT_PID=
 TEE_PID=
 AWK_PID=
@@ -161,6 +186,7 @@ children_alive() {
 }
 
 run_once() {
+    rotate_logs
     MAC=$(current_mac)
     session_allowed || return 1
     # Never fall through after a timed scan wait; the supervisor retries later.
@@ -221,8 +247,12 @@ run_once() {
     (
         trap - EXIT INT TERM
         exec 3>&-
+        rl_n=0
         while IFS= read -r hex; do
             printf '%s\n' "$hex" >>"$HEXLOG"
+            rl_n=$(( rl_n + 1 ))
+            # Cap the per-notification hex log during a long live session.
+            if [ $(( rl_n % 256 )) -eq 0 ]; then rotate_log "$HEXLOG"; fi
             rest=$hex
             while [ -n "$rest" ]; do
                 byte=${rest%${rest#??}}

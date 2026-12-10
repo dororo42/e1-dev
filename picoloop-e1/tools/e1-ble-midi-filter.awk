@@ -92,7 +92,11 @@ BEGIN {
     line = $0
     if (index(line, "Value:") && index(line, want)) { seen = 1; next }
     if (!seen) next
-    sub(/^.*#/, "", line)
+    # Strip only the bluetoothctl prompt up to its FIRST '#'.  A greedy
+    # /^.*#/ used to eat the hex column as well whenever the bytes rendered
+    # an ASCII '#' (0x23) — e.g. CC35 is exactly "80 80 b0 23 xx  ...#." —
+    # silently dropping every CC35 frame (716 of them in one session).
+    sub(/^[^#]*#/, "", line)
     nf = split(line, a, /[[:space:]]+/)
     hex = ""
     for (i = 1; i <= nf; i++) {

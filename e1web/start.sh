@@ -5,6 +5,7 @@ BASE=/mnt/sdcard/e1-linux/e1web
 AUDIO=/mnt/sdcard/e1-linux/picoloop
 FIFO=/tmp/e1-picoloop-midi.fifo
 PORT=18080
+VMPC_PORT=18097   # independent VMPC status/control page (headless engine)
 
 mkdir -p "$BASE" "$AUDIO/tools"
 
@@ -30,8 +31,11 @@ if [ ! -f "$AUDIO/picoloop_e1_headless" ]; then
 fi
 chmod 755 "$AUDIO/picoloop_e1_headless" "$AUDIO/tools/e1-ble-midi-bridge.sh" 2>/dev/null || :
 
-printf '0.0.0.0:%s stream tcp nowait root /bin/sh sh %s/api.sh %s\n' \
-    "$PORT" "$BASE" "$BASE" > "$BASE/inetd.conf"
+# Two independent listeners: 18080 = e1web (drum/picoloop/launch + control API),
+# 18097 = VMPC's own status/control page (vmpcweb.sh).  VMPC is headless and must
+# not advertise the shared 18080, whose bare / serves PicoLoop's "E1 Stage".
+printf '0.0.0.0:%s stream tcp nowait root /bin/sh sh %s/api.sh %s\n0.0.0.0:%s stream tcp nowait root /bin/sh sh %s/vmpcweb.sh %s\n' \
+    "$PORT" "$BASE" "$BASE" "$VMPC_PORT" "$BASE" "$BASE" > "$BASE/inetd.conf"
 
 # Validate cmdline identity, not just PID: PID reuse must not mask a dead inetd.
 inetd_alive=0
@@ -68,4 +72,5 @@ if [ -n "$IP" ]; then
 else
     printf 'open: unavailable (no LAN IPv4 address; connect WiFi and retry)\n'
 fi
+printf 'vmpc page on port %s (independent)\n' "$VMPC_PORT"
 sh "$BASE/status.sh" | head -20
