@@ -259,6 +259,12 @@ check_key /mnt/sdcard/e1-linux/e1web/drum.html "function btPost"
 # failed install.
 check_key /userdata/system/launcher/run.sh input_nodes
 check_key /userdata/system/e1-lite/start.sh input_nodes
+# The P1-3 equivalent hardening.  A stale run.sh is otherwise invisible: the
+# launcher starts, the network comes up at boot, Bluetooth comes up at boot, and
+# only a mid-session crash or a mid-session drop shows that nothing is watching.
+check_key /userdata/system/launcher/run.sh watchdog_loop
+check_key /userdata/system/launcher/run.sh "re-running ensure_net"
+check_key /userdata/system/launcher/run.sh "handover guard round"
 say "key_strings=ok"
 
 if [ -z "$ROOT" ]; then

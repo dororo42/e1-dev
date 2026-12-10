@@ -17,8 +17,9 @@ REMOTE=${E1_REMOTE_STAGE:-/tmp/e1-stage}
 # "C:/Program Files/Git/tmp/e1-stage".  That string is harmless as a *device*
 # path only by accident, and it is spliced into `adb shell rm -rf $REMOTE`, so
 # refuse it here instead of letting the remote command run with a mangled
-# target.  Call from Git-Bash with MSYS2_ARG_CONV_EXCL='*' if a custom stage is
-# needed; the default is already a plain /tmp path.
+# target.  The script exports MSYS2_ARG_CONV_EXCL itself (see "== push"), so the
+# default /tmp stage works from either host; a custom E1_REMOTE_STAGE that has
+# already been rewritten by an outer shell is caught by these checks.
 case "$REMOTE" in
     /[A-Za-z]:[\\/]*|[A-Za-z]:*)
         echo "DEPLOY_FAIL remote_stage_rewritten:$REMOTE (run with MSYS2_ARG_CONV_EXCL='*')"; exit 1 ;;
@@ -51,9 +52,19 @@ adb -s "$SERIAL" shell true >/dev/null 2>&1 \
 echo "device=$SERIAL"
 
 echo "== push"
+# adb is a native binary, and this script runs under Git-Bash on the Windows
+# host.  Two consequences, both of which bit a real deploy:
+#   - the device paths below ($REMOTE, the install command) are NOT Windows
+#     paths, so MSYS must not rewrite them.  Turning argument conversion off
+#     here means a caller cannot pass a hostile E1_REMOTE_STAGE by accident, and
+#     the sanity checks above are what reject a mangled one.
+#   - with conversion off, a host path has to reach adb in the form adb can
+#     stat.  Pushing from inside the stage directory sidesteps that entirely,
+#     and E1_SHUFFLE_BIN goes through cygpath explicitly.
+export MSYS2_ARG_CONV_EXCL='*'
 adb -s "$SERIAL" shell "rm -rf $REMOTE && mkdir -p $REMOTE" >/dev/null \
     || { echo "DEPLOY_FAIL remote_stage"; exit 1; }
-adb -s "$SERIAL" push "$STAGE/." "$REMOTE/" >/dev/null \
+( cd "$STAGE" && adb -s "$SERIAL" push . "$REMOTE/" ) >/dev/null \
     || { echo "DEPLOY_FAIL push"; exit 1; }
 
 echo "== install"
@@ -72,7 +83,11 @@ rc=${PIPESTATUS[0]}
 if [ "$rc" -eq 0 ] && [ -n "${E1_SHUFFLE_BIN:-}" ]; then
     echo "== shuffle binary"
     [ -f "$E1_SHUFFLE_BIN" ] || { echo "DEPLOY_FAIL shuffle_bin_missing"; exit 1; }
-    adb -s "$SERIAL" push "$E1_SHUFFLE_BIN" /mnt/sdcard/e1-linux/e1web/e1rs.tmp >/dev/null \
+    case $(uname -s 2>/dev/null) in
+        MINGW*|MSYS*|CYGWIN*) bin_src=$(cygpath -w "$E1_SHUFFLE_BIN" 2>/dev/null || printf '%s' "$E1_SHUFFLE_BIN") ;;
+        *) bin_src=$E1_SHUFFLE_BIN ;;
+    esac
+    adb -s "$SERIAL" push "$bin_src" /mnt/sdcard/e1-linux/e1web/e1rs.tmp >/dev/null \
         || { echo "DEPLOY_FAIL shuffle_bin_push"; exit 1; }
     adb -s "$SERIAL" shell "chmod 755 /mnt/sdcard/e1-linux/e1web/e1rs.tmp && mv -f /mnt/sdcard/e1-linux/e1web/e1rs.tmp /mnt/sdcard/e1-linux/e1web/e1rs" \
         || { echo "DEPLOY_FAIL shuffle_bin_chmod"; exit 1; }
