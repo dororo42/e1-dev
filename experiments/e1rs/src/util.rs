@@ -167,3 +167,34 @@ pub fn http_date(secs: u64) -> String {
         s
     )
 }
+
+/// Thread stacks are capped, not defaulted (P2-3).
+///
+/// Rust gives every thread a 2 MiB stack.  e1rs accepts `MAX_CONN` = 64 clients
+/// and each WebSocket connection opens a second thread for the reader, so the
+/// default budget is up to ~128 MiB of stack for one server on a 256 MiB device
+/// that is also carrying the audio engine.  The mappings are created lazily, so
+/// this only bites when many connections are genuinely live -- which is exactly
+/// the situation the connection cap exists for.
+///
+/// 256 KiB is what these loops actually use: they are flat (accept -> read ->
+/// broadcast -> close), there is no recursion anywhere in the crate, and every
+/// large buffer is a heap `Vec` -- the request body is `Vec<u8>` (`http.rs`
+/// `body.resize`), the WebSocket frame is read into a `Vec`, and the biggest
+/// stack objects in the crate are `[u8; 64]` base64 tables and `[u8; 20]`
+/// digests.  Failure mode is unchanged: `std::thread::spawn` itself panics when
+/// the system cannot create a thread, and with `panic = "abort"` that is a
+/// visible crash rather than a silent degradation either way.
+pub const STACK_BYTES: usize = 256 * 1024;
+
+/// `std::thread::spawn` with the E1 stack budget.
+pub fn spawn<F, T>(f: F) -> std::thread::JoinHandle<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    std::thread::Builder::new()
+        .stack_size(STACK_BYTES)
+        .spawn(f)
+        .expect("failed to spawn thread")
+}

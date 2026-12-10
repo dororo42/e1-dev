@@ -96,7 +96,9 @@ pub fn serve(
     // timeout, so a partially consumed frame cannot corrupt the stream.
     let mut rd = stream.try_clone()?;
     let killer = stream.try_clone()?;
-    let reader = std::thread::spawn(move || loop {
+    // crate::util::spawn, not std::thread::spawn: this thread exists once per
+    // live WebSocket, so it is the one that multiplies against MAX_CONN.
+    let reader = crate::util::spawn(move || loop {
         match read_frame(&mut rd) {
             Ok(Frame::Close) => break,
             Ok(_) => {

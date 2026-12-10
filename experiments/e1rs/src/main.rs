@@ -168,7 +168,7 @@ fn main() {
         let hub = hub.clone();
         let midi = midi.clone();
         let live = live.clone();
-        std::thread::spawn(move || {
+        util::spawn(move || {
             handle(stream, peer, &cfg, hub, midi, start);
             live.fetch_sub(1, Ordering::Relaxed);
         });

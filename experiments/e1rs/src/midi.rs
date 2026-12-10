@@ -40,7 +40,9 @@ impl Midi {
 /// Start the reader thread.  `demo` synthesises events so the page and the
 /// WebSocket path can be exercised on the design host without BLE hardware.
 pub fn spawn(path: String, demo: bool, midi: Arc<Midi>) {
-    std::thread::spawn(move || {
+    // Long-lived single reader, but it shares the process budget with every
+    // connection thread, so it gets the same cap (see util::STACK_BYTES).
+    crate::util::spawn(move || {
         if demo {
             demo_loop(&midi);
         } else {
