@@ -210,6 +210,9 @@ prune_backups
 while IFS='|' read -r f dest mode; do
     case "$dest" in ''|'#'*) continue ;; esac
     d=$ROOT$dest
+    # mkdir -p so a payload may land in a directory the mirror (or a fresh
+    # board) does not have yet; without it the whole run fails on install_copy.
+    mkdir -p "$(dirname "$d")" || fail "mkdir_parent:$dest"
     cp "$STAGE/$f" "$d.tmp.$$" || fail "install_copy:$dest"
     chmod "$mode" "$d.tmp.$$" || fail "install_chmod:$dest"
     mv -f "$d.tmp.$$" "$d" || fail "install_move:$dest"
@@ -270,6 +273,23 @@ check_key /userdata/system/launcher/run.sh watchdog_loop
 check_key /userdata/system/launcher/run.sh "re-running ensure_net"
 check_key /userdata/system/launcher/run.sh "handover guard round"
 say "key_strings=ok"
+
+# The MIDI shim file itself is a payload row now, but whether the served page loads
+# it depends on index.html of the offline mirror, which is not repo-tracked.  Report
+# it instead of asserting it: a board whose mirror was re-crawled must still receive
+# the rest of this deploy, and the operator gets the repair path rather than finding
+# a dead "E1 BLE MIDI" port later.
+if [ -z "$ROOT" ]; then
+    WR=/mnt/sdcard/e1-linux/shuffle/webroot
+    if [ ! -f "$WR/index.html" ]; then
+        say "webroot_midi_shim=wire=no_index_html"
+    elif grep -qF 'e1-midi-shim.js' "$WR/index.html"; then
+        say "webroot_midi_shim=wire=present"
+    else
+        say "webroot_midi_shim=wire=absent hint=MODE=shim-only sh experiments/e1rs/deploy-webroot.sh"
+    fi
+fi
+
 
 if [ -z "$ROOT" ]; then
     hex=$(awk -v p="$PORT" 'BEGIN {printf "%04X", p}')
