@@ -24,6 +24,7 @@ Item {
                 tryCompare(app, "webdavGetting", false, 5000)
                 tryCompare(app, "shuffleGetting", false, 5000)
                 tryCompare(app, "vmpcGetting", false, 5000)
+            tryCompare(app, "padwolfGetting", false, 5000)
                 tryCompare(app, "radioGetting", false, 5000)
                 app.destroy(); app = null; wait(50)
             }
@@ -204,8 +205,8 @@ Item {
             compare(app.toolStatus("webdav"), "失败")
             compare(app.toolStatusColor("webdav"), "#ff8888")
             app.webdavErr = ""
-            // VMPC: local audio engine, second line is the ALSA device (no port).
-            compare(app.vmpcAddr(), "hw:0,0")
+            // VMPC: own web control listener, second line is the bare port.
+            compare(app.vmpcAddr(), ":18097")
             app.vmpcRunning = false; app.vmpcErr = ""
             compare(app.vmpcLabel(), "未启动")
             app.vmpcRunning = true
@@ -213,6 +214,23 @@ Item {
             app.vmpcRunning = false; app.vmpcErr = "no_server"
             compare(app.vmpcLabel(), "失败")
             app.vmpcErr = ""
+            // Padwolf: own inetd listener on the fixed port 18091, port only.
+            app.padwolfBusy = false; app.padwolfErr = ""; app.padwolfRunning = false
+            compare(app.padwolfAddr(), ":18091")
+            compare(app.padwolfLabel(), "\u672a\u542f\u52a8")
+            app.padwolfRunning = true
+            compare(app.padwolfLabel(), "\u8fd0\u884c\u4e2d")
+            compare(app.padwolfColor(), "#35e07a")
+            compare(app.padwolfAddrColor(), "#ffd60a")
+            app.padwolfBusy = true
+            compare(app.padwolfLabel(), "\u505c\u6b62\u4e2d\u2026")
+            compare(app.padwolfColor(), "#fbbf24")
+            compare(app.padwolfAddrColor(), "#6b8296")
+            app.padwolfBusy = false; app.padwolfRunning = false
+            app.padwolfErr = "port_busy"
+            compare(app.padwolfLabel(), "\u5931\u8d25")
+            compare(app.padwolfColor(), "#ff8888")
+            app.padwolfErr = ""
             // Unknown tool key stays inert.
             compare(app.toolAddr("nope"), "")
         }
@@ -385,6 +403,42 @@ Item {
                    (rn.x + rn.width) + " right_x=" + rr.x)
             verify(rr.height > 20, "reader right block must stack two lines")
             tp.destroy(); m.destroy(); wait(30)
+        }
+        function test_home_padwolf_row() {
+            var c = Qt.createComponent("qml/pages/HomePage.qml")
+            compare(c.status, Component.Ready, c.errorString())
+            var hp = c.createObject(null, {
+                width: 320, height: 320,
+                drumStatus: "\u8fd0\u884c\u4e2d", drumAddr: ":18080",
+                vmpcStatus: "\u8fd0\u884c\u4e2d", vmpcAddr: ":18097", vmpcAddrColor: "#ffd60a",
+                shuffleStatus: "\u672a\u542f\u52a8", shuffleAddr: ":18090",
+                padwolfStatus: "\u8fd0\u884c\u4e2d", padwolfAddr: ":18091", padwolfAddrColor: "#ffd60a"
+            })
+            verify(hp !== null)
+            wait(150)
+            var pn = findChild(hp, "padwolfName"), pr = findChild(hp, "padwolfRight")
+            var sn = findChild(hp, "shName")
+            verify(pn && pr && sn, "padwolf row name/right-block must exist")
+            // Padwolf is the last row: below ShuffleDrummer, inside the 320 panel.
+            verify(sn.parent.y < pn.parent.y, "Padwolf must be below ShuffleDrummer")
+            verify(pn.parent.y + pn.parent.height <= 320 - 24,
+                   "padwolf row eats the idle caption band: bottom=" +
+                   (pn.parent.y + pn.parent.height))
+            // Same geometry as the other rows.
+            compare(pn.parent.width, 296)
+            compare(pn.parent.height, 52)
+            verify(pr.x + pr.width <= 280.5, "padwolf right block overflows row")
+            verify(pn.x + pn.width <= pr.x + 0.5, "padwolf name overlaps address")
+            verify(pr.height > 20, "padwolf right block must stack two lines")
+            var pst = pr.children[0], pad = pr.children[1]
+            verify(pad.font.pixelSize > pst.font.pixelSize, "padwolf address larger than status")
+            verify(pad.font.bold, "padwolf address must be bold")
+            verify(pad.implicitWidth <= pad.width + 0.5, "padwolf address elided")
+            compare(pad.text, ":18091")
+            // Running row highlights like the drum rows.
+            verify(String(pr.parent.border.color).slice(-6) === "2e5d43",
+                   "running padwolf row must be highlighted, got " + pr.parent.border.color)
+            hp.destroy(); wait(30)
         }
         function test_home_vmpc_row() {
             var c = Qt.createComponent("qml/pages/HomePage.qml")

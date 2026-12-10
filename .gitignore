@@ -33,3 +33,6 @@ tmp/
 *.epub
 *.mobi
 *.azw3
+
+# compiled aarch64 input-injection helper (source launcher/tests/input-check.c stays tracked)
+launcher/tests/input-check

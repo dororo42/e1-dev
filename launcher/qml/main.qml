@@ -5,7 +5,7 @@ import "pages"
 import "components"
 
 // E1 320x320 launcher.
-//   page 1 - 启动器: [Drummer] / [VMPC] / [ShuffleDrummer] (three full rows) / hint + status
+//   page 1 - 启动器: [Drummer] / [VMPC] / [ShuffleDrummer] / [Padwolf] (four rows) / hint + status
 //   page 2 - 工具:   [E1 原生系统] + FTP + WebDAV + ReaderServer + PicoLoop (scrollable list)
 // Swipe right on 启动器 to enter 工具; swipe left on 工具 to return.  The page
 // order in the Flickable is therefore 工具 (x=0) then home (x=320), and the
@@ -34,10 +34,13 @@ Window {
     // ---- idle auto-return to native ----
     // 300 s without any *use* returns to the native UI via Qt.exit(42)
     // (same one-shot semantics as the button).  Use means either a touch/key
-    // on the device (lastTouch, every page calls resetIdle()) or traffic from
-    // a LAN client of the drum/shuffle page (lastNet, read from the activity
-    // stamp that api.sh / e1rs / drumd write).  The newest of the two wins,
-    // so a phone kept busy on the page never reaches the timeout.
+    // on the device (lastTouch, every page calls resetIdle()) or a *user
+    // operation* on one of the projects (lastNet = the activity epoch that
+    // api.sh aggregates: LAN drum/PicoLoop request, padwolf 18091 action,
+    // vmpc 18097 action, drumd pad hit including BLE MIDI).  The newest of the
+    // two wins.  The epoch is the moment of the operation, not the moment of
+    // the poll, so a page that only keeps polling can never hold the launcher
+    // on screen; the timeout still fires.
     // The limit can be shortened for tests through token.js (IDLE, written by
     // run.sh from E1_LAUNCHER_IDLE).
     property int idleLimit: (typeof T.IDLE === "number" && T.IDLE > 0) ? T.IDLE : 300
@@ -119,6 +122,21 @@ Window {
     property bool vmpcGetting: false
     property string vmpcErr: ""
     property string vmpcAlsa: "hw:0,0"
+    property int vmpcGain: 100      // VMPC own output gain %, from API readback
+    property int vmpcVolDir: 0      // +1 / -1 while a volume key is held
+    property bool vmpcVolBusy: false
+
+    // ---- Padwolf state (home page, bottom row) ----
+    // padwolf is the drum-machine web page + its own control CGI, served by a
+    // private inetd listener on the fixed port 18091 (e1-padwolfctl.sh owns it;
+    // the system 18080 listener is untouched).  The row shows the bare port
+    // ":18091", exactly like ShuffleDrummer shows ":18090".  No retry-on-no-IP:
+    // the launcher talks to 127.0.0.1 and the page is used from the LAN.
+    property bool padwolfRunning: false
+    property bool padwolfBusy: false
+    property bool padwolfGetting: false
+    property string padwolfErr: ""
+    property int padwolfPort: 18091
 
     // ---- drum / synth launch state (home + tools rows) ----
     // launchAction/launchMode describe the request in flight so each row can
@@ -268,7 +286,7 @@ Window {
     }
 
     // ---- VMPC (home page row below Drummer) ----
-    // A local audio engine: the second line shows the ALSA device, not a port.
+    // A headless local engine: the second line shows its OWN port 18097.
     function vmpcErrText(c) {
         var m = {
             no_server: "设备缺少 VMPC 程序",
@@ -293,12 +311,20 @@ Window {
         if (win.vmpcErr !== "") return "#ff8888";
         return "#8fa3b5";
     }
-    function vmpcAddr() { return win.vmpcAlsa; }
+    // Address (second) line: VMPC's OWN independent port ":18097", served by
+    // vmpcweb.sh (a dedicated inetd listener).  VMPC is a headless local engine
+    // with no frontend of its own; 18097 hosts its status/control page so the
+    // button advertises a port that actually serves VMPC.  It must NOT show the
+    // shared 18080 (Drummer/PicoLoop): that port's bare / serves PicoLoop's
+    // "E1 Stage", which made VMPC look identical to PicoLoop.  Bare ":port", no
+    // IP, pure ASCII, short enough to never elide in the 92px column.
+    function vmpcAddr() { return ":18097"; }
     function vmpcAddrColor() { return addrColorFromStatus(vmpcColor()); }
     function vmpcApply(j) {
         if (j.activity !== undefined) win.noteNet(j.activity);
         win.vmpcRunning = !!j.running;
         if (j.alsa) win.vmpcAlsa = j.alsa;
+        if (j.gain !== undefined) win.vmpcGain = j.gain;
         if (!j.ok && j.error)
             win.vmpcErr = vmpcErrText(j.error);
         else
@@ -321,6 +347,7 @@ Window {
         x.send();
     }
     function vmpcToggle() {
+        console.log("[vmpctoggle] run=" + vmpcRunning + " busy=" + vmpcBusy + " page=" + win.page)
         win.resetIdle();
         if (vmpcBusy) return;
         vmpcBusy = true;
@@ -334,6 +361,106 @@ Window {
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { win.vmpcErr = "响应格式错误"; return; }
             vmpcApply(j);
+        };
+        x.open("POST", "http://127.0.0.1:18080/api/vmpc?csrf=" + T.TOK, true);
+        x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        x.send("action=" + act);
+    }
+
+    // ---- Padwolf (home page, bottom row) ----
+    // Same presentation rules as the other drum rows: state text right aligned,
+    // green while running, second line is the bare independent port ":18091".
+    // Control goes through api.sh /api/padwolf (token GET, csrf POST), which is
+    // the only place allowed to touch e1-padwolfctl.sh.
+    function padwolfErrText(c) {
+        var m = {
+            no_padwolfctl: "设备缺少 padwolf 控制脚本",
+            start_failed: "Padwolf 启动失败，请查看设备日志",
+            inetd_failed: "Padwolf 端口监听启动失败",
+            bind_failed: "端口 18091 启动失败，请重试",
+            port_busy: "端口 18091 已被占用",
+            stop_failed: "停止失败，请重试",
+            padwolf_failed: "Padwolf 操作失败",
+            bad_csrf: "页面会话已过期",
+            bad_token: "页面会话已过期"
+        };
+        return m[c] || ("Padwolf 操作失败：" + c);
+    }
+    function padwolfLabel() {
+        if (win.padwolfBusy) return win.padwolfRunning ? "停止中…" : "启动中…";
+        if (win.padwolfRunning) return "运行中";
+        return win.padwolfErr !== "" ? "失败" : "未启动";
+    }
+    function padwolfColor() {
+        if (win.padwolfBusy) return "#fbbf24";
+        if (win.padwolfRunning) return "#35e07a";
+        if (win.padwolfErr !== "") return "#ff8888";
+        return "#8fa3b5";
+    }
+    function padwolfAddr() { return ":" + win.padwolfPort; }
+    function padwolfAddrColor() { return addrColorFromStatus(padwolfColor()); }
+    function padwolfApply(j) {
+        if (j.activity !== undefined) win.noteNet(j.activity);
+        win.padwolfRunning = !!j.running;
+        if (j.port > 0) win.padwolfPort = j.port;
+        if (!j.ok && j.error)
+            win.padwolfErr = padwolfErrText(j.error);
+        else
+            win.padwolfErr = "";
+    }
+    function padwolfGet() {
+        if (win.padwolfBusy || win.padwolfGetting) return;
+        win.padwolfGetting = true;
+        var x = new XMLHttpRequest();
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            if (!win) return;   // page destroyed while the request was in flight
+            win.padwolfGetting = false;
+            if (x.status !== 200) { win.padwolfErr = "无法连接本机服务"; return; }
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { win.padwolfErr = "响应格式错误"; return; }
+            padwolfApply(j);
+        };
+        x.open("GET", "http://127.0.0.1:18080/api/padwolf?token=" + T.TOK +
+               "&t=" + Date.now(), true);
+        x.send();
+    }
+    function padwolfToggle() {
+        win.resetIdle();
+        if (win.padwolfBusy) return;
+        win.padwolfBusy = true;
+        win.padwolfErr = "";
+        var act = win.padwolfRunning ? "stop" : "start";
+        var x = new XMLHttpRequest();
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            if (!win) return;   // page destroyed while the request was in flight
+            win.padwolfBusy = false;
+            if (x.status !== 200) { win.padwolfErr = "操作失败 HTTP " + x.status; return; }
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { win.padwolfErr = "响应格式错误"; return; }
+            padwolfApply(j);
+        };
+        x.open("POST", "http://127.0.0.1:18080/api/padwolf?csrf=" + T.TOK, true);
+        x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        x.send("action=" + act);
+    }
+    // One volume step (dir +1/-1).  Adjusts the engine's OWN gain via the API;
+    // throttled so a held key (repeat Timer) never stacks requests.  No-op when
+    // VMPC is not running, so the body keys keep their default behaviour.
+    function vmpcVolStep(dir) {
+        if (!win.vmpcRunning || win.vmpcVolBusy) return;
+        win.vmpcVolBusy = true;
+        var act = dir > 0 ? "volup" : "voldown";
+        var x = new XMLHttpRequest();
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            win.vmpcVolBusy = false;
+            if (x.status !== 200) return;
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { return; }
+            if (j.gain !== undefined) win.vmpcGain = j.gain;
+            win.vmpcRunning = !!j.running;
         };
         x.open("POST", "http://127.0.0.1:18080/api/vmpc?csrf=" + T.TOK, true);
         x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
@@ -1048,11 +1175,14 @@ Window {
         if (page === 1 && !readerBusy && !readerWaiting) readerGet();
         if (page === 0 && !shuffleBusy && !shuffleWaiting) shuffleGet();
         if (page === 0 && !vmpcBusy) vmpcGet();
+        if (page === 0 && !padwolfBusy) padwolfGet();
     }
 
-    // Poll FTP / Reader / ShuffleDrummer status: besides the page state, the
-    // replies carry "activity" for the idle timer, so a phone playing on the
-    // drum page keeps the launcher alive.
+    // Poll FTP / Reader / ShuffleDrummer / VMPC / Padwolf status: besides the
+    // page state, the replies carry "activity" for the idle timer.  That number
+    // is the epoch of the last *user operation* anywhere on the box (LAN drum
+    // request, padwolf/vmpc action, drumd state change), never the moment of
+    // this poll, so polling itself can never keep the launcher on screen.
     Timer {
         interval: 8000
         repeat: true
@@ -1063,6 +1193,7 @@ Window {
             if (!win.readerBusy) win.readerGet()
             if (!win.shuffleBusy) win.shuffleGet()
             if (!win.vmpcBusy) win.vmpcGet()
+            if (!win.padwolfBusy) win.padwolfGet()
         }
     }
 
@@ -1152,13 +1283,49 @@ Window {
         }
     }
     onIdleOnChanged: if (idleOn) resetIdle()
-    Component.onCompleted: { resetIdle(); radioGet() }
+    // Body volume keys are only delivered to an ACTIVE window with keyCatcher
+    // focused.  linuxfb starts inactive, so activate at startup and re-assert
+    // whenever VMPC starts (the only time the volume keys do anything).
+    onVmpcRunningChanged: if (vmpcRunning) { win.requestActivate(); keyCatcher.forceActiveFocus() }
+    Component.onCompleted: { resetIdle(); radioGet(); win.requestActivate() }
 
     Rectangle {
+        id: keyCatcher
+        objectName: "keyCatcher"
         anchors.fill: parent
         color: "#0a0e12"
         focus: true
-        Keys.onPressed: win.resetIdle()   // any key restarts the idle timer
+        // E1 body volume keys arrive here via the Qt evdev keyboard plugin
+        // (run.sh feeds /dev/input/event3 adc-keys).  Raw Linux codes: 5=vol-up,
+        // 6=vol-down; match nativeScanCode OR the Qt key so either mapping works.
+        // Only while VMPC is running do they adjust its gain; otherwise they just
+        // reset idle exactly as before (no behaviour change, no new listener).
+        Keys.onPressed: {
+            win.resetIdle()   // any key restarts the idle timer
+            var sc = event.nativeScanCode
+            var up = (sc === 5 || event.key === Qt.Key_4)
+            var dn = (sc === 6 || event.key === Qt.Key_5)
+            if (win.vmpcRunning && (up || dn)) {
+                event.accepted = true
+                console.log("[volkey] sc=" + sc + " key=" + event.key + " dir=" + (up ? 1 : -1))
+                if (event.isAutoRepeat) return   // repeat Timer already running
+                win.vmpcVolDir = up ? 1 : -1
+                win.vmpcVolStep(win.vmpcVolDir)
+                volRepeat.restart()
+            }
+        }
+        Keys.onReleased: {
+            var sc = event.nativeScanCode
+            if (sc === 5 || sc === 6 || event.key === Qt.Key_4 || event.key === Qt.Key_5)
+                volRepeat.stop()
+        }
+        Timer {
+            id: volRepeat
+            interval: 180      // long-press continuous: ~5 steps/sec
+            repeat: true
+            onTriggered: win.vmpcVolStep(win.vmpcVolDir)
+        }
+        Component.onCompleted: forceActiveFocus()
     }
 
     // ---------- pages 1 and 2 ----------
@@ -1220,9 +1387,14 @@ Window {
             vmpcColor: win.vmpcColor()
             vmpcAddr: win.vmpcAddr()
             vmpcAddrColor: win.vmpcAddrColor()
+            padwolfStatus: win.padwolfLabel()
+            padwolfColor: win.padwolfColor()
+            padwolfAddr: win.padwolfAddr()
+            padwolfAddrColor: win.padwolfAddrColor()
             onDrumClicked: win.drumToggle()
             onShuffleClicked: { win.resetIdle(); win.shuffleToggle() }
             onVmpcClicked: { win.resetIdle(); win.vmpcToggle() }
+            onPadwolfClicked: { win.resetIdle(); win.padwolfToggle() }
             onActivity: win.resetIdle()
         }
 

@@ -5,6 +5,8 @@ import "../components"
 // only draws one row per project: name on the left, state on the right, same
 // geometry and highlight rules as the right-swipe tools page.  Tapping a row
 // starts the program, tapping it again stops it (main.qml owns the toggle).
+// Four rows share the 320x320 panel: header at 8/36, rows 52..278 (52 px
+// tall, 6 px apart), idle caption above the bottom edge.
 Item {
     id: homeRoot
     property bool actionsEnabled: true
@@ -22,14 +24,19 @@ Item {
     property color shuffleAddrColor: "#6b8296"
     property string vmpcStatus: "未启动"
     property color vmpcColor: "#8fa3b5"
-    property string vmpcAddr: "hw:0,0"
+    property string vmpcAddr: ":18097"
     property color vmpcAddrColor: "#6b8296"
+    property string padwolfStatus: "未启动"
+    property color padwolfColor: "#8fa3b5"
+    property string padwolfAddr: ":18091"
+    property color padwolfAddrColor: "#6b8296"
     property bool idleOn: false
     property string idleText: ""
 
     signal drumClicked()
     signal shuffleClicked()
     signal vmpcClicked()
+    signal padwolfClicked()
     signal activity()
 
     TapArea {
@@ -61,7 +68,7 @@ Item {
 
     Rectangle {
         x: 12; y: 52
-        width: 296; height: 58; radius: 8
+        width: 296; height: 52; radius: 8
         color: maD.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (drumStatus === "运行中"
@@ -116,8 +123,8 @@ Item {
     }
 
     Rectangle {
-        x: 12; y: 118
-        width: 296; height: 58; radius: 8
+        x: 12; y: 110
+        width: 296; height: 52; radius: 8
         color: maV.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (vmpcStatus === "运行中"
@@ -172,8 +179,8 @@ Item {
     }
 
     Rectangle {
-        x: 12; y: 184
-        width: 296; height: 58; radius: 8
+        x: 12; y: 168
+        width: 296; height: 52; radius: 8
         color: maSh.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (shuffleStatus === "运行中"
@@ -224,6 +231,62 @@ Item {
             onActivity: homeRoot.activity()
             onContact: homeRoot.contact(down)
             onTapped: homeRoot.shuffleClicked()
+        }
+    }
+
+    Rectangle {
+        x: 12; y: 226
+        width: 296; height: 52; radius: 8
+        color: maP.pressed ? "#1d2a36" : "#12181f"
+        border.width: 1
+        border.color: (padwolfStatus === "运行中"
+                       || padwolfStatus === "启动中…" || padwolfStatus === "停止中…")
+                      ? "#2e5d43" : "#22303d"
+
+        Text {
+            objectName: "padwolfName"
+            anchors.left: parent.left
+            anchors.leftMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Padwolf"
+            color: "#e6f0f6"
+            font.pixelSize: 22
+            font.bold: true
+        }
+        Column {
+            objectName: "padwolfRight"
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+            width: Math.min(Math.max(pwState.implicitWidth, pwPort.implicitWidth), 92)
+            Text {
+                id: pwState
+                width: parent.width
+                horizontalAlignment: Text.AlignRight
+                text: padwolfStatus
+                color: padwolfColor
+                font.pixelSize: 12
+                elide: Text.ElideRight
+            }
+            Text {
+                id: pwPort
+                width: parent.width
+                horizontalAlignment: Text.AlignRight
+                text: padwolfAddr
+                color: padwolfAddrColor
+                font.pixelSize: 17
+                font.bold: true
+                elide: Text.ElideRight
+            }
+        }
+        TapArea {
+            id: maP
+            anchors.fill: parent
+            tapAllowed: homeRoot.actionsEnabled
+            onActivity: homeRoot.activity()
+            onContact: homeRoot.contact(down)
+            onTapped: homeRoot.padwolfClicked()
         }
     }
 
