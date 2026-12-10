@@ -113,24 +113,51 @@ UI_UP=0
 # attempt has no retry, so a controller left by the launcher at 1.5 Mbaud and
 # only 10 ms of power-off can come back as "no hci0 at all", which is the
 # reported "Bluetooth was turned off after the idle return".
-# Repair it from outside the UI instead of changing the vendor path: two
-# self-limiting checks 20 s and 40 s after the handover, using the installed
-# bt-up.sh (idempotent; when hci0 exists it only does hciconfig up + BlueZ
-# power on, and when it is missing it performs the real ~2 s rfkill cycle
-# before re-attaching).  No service is installed, the child exits by itself,
-# and WiFi / the sound card / padwolf / vmpc are not touched.
+# Repair it from outside the UI instead of changing the vendor path: self-
+# limiting checks after the handover, using the installed bt-up.sh (idempotent;
+# when hci0 exists it only does hciconfig up + BlueZ power on, and when it is
+# missing it performs the real ~2 s rfkill cycle before re-attaching).  No
+# service is installed, the child exits by itself, and WiFi / the sound card /
+# padwolf / vmpc are not touched.
+#
+# The window is bounded but no longer fixed at two rounds (40 s, which is what
+# the risk list called P2-5).  Rounds are E1_BT_GUARD_GAP seconds apart and run
+# up to E1_BT_GUARD_ROUNDS times (default 20 s x 9 = ~3 min):
+#   - rounds 1-2 are unconditional, as before.  The vendor's own rk_bt_init is
+#     still finishing there and a transient "no hci0" for 7-14 s is normal, so
+#     the early rounds only ever issue idempotent bring-up.
+#   - from round 3 on the guard stops as soon as hci0 exists again.  A missing
+#     node is the failure signature (the single rtk_hciattach attempt gave up);
+#     a present adapter is a finished handover, and continuing to poke it would
+#     only risk overriding a deliberate "Bluetooth off" in the native UI.
+# So the guarantee becomes "a controller that never came back is re-attached
+# for up to three minutes", not "the launcher keeps Bluetooth on forever".
 bt_handover_guard() {
     [ "${E1_SKIP_BT_GUARD:-0}" = 1 ] && return 0
     [ -f "$WEB/bt-up.sh" ] || return 0
+    rounds=${E1_BT_GUARD_ROUNDS:-9}
+    case "$rounds" in ''|*[!0-9]*) rounds=9 ;; esac
+    gap=${E1_BT_GUARD_GAP:-20}
+    case "$gap" in ''|*[!0-9]*) gap=20 ;; esac
+    # Override point for the health probe: a rehearsal can point it at a scratch
+    # file and exercise the round logic without touching the radio.
+    hci=${E1_BT_HCI_NODE:-/sys/class/bluetooth/hci0}
     setsid sh -c '
         w=$1
+        r=$2
+        g=$3
+        h=$4
         i=1
-        while [ "$i" -le 2 ]; do
-            sleep 20
+        while [ "$i" -le "$r" ]; do
+            sleep "$g"
+            if [ "$i" -gt 2 ] && [ -e "$h" ]; then
+                echo "[bt] handover guard round=$i hci0=present, done"
+                break
+            fi
             echo "[bt] handover guard round=$i $(sh "$w/bt-up.sh" 2>&1 || :)"
             i=$((i + 1))
         done
-    ' _ "$WEB" </dev/null >>"$LOG" 2>&1 &
+    ' _ "$WEB" "$rounds" "$gap" "$hci" </dev/null >>"$LOG" 2>&1 &
     return 0
 }
 
@@ -540,18 +567,58 @@ ensure_net >>"$LOG" 2>&1 &
 # BT comes up in parallel; drum/PicoLoop retry their scan while it attaches.
 ensure_bt >>"$LOG" 2>&1 &
 
-# Keep adb and the BT stack alive for the whole launcher session (e.g. if a
-# USB reconfig or a stray kill takes adbd/bluetoothd down).  Cheap: sleeps
-# 30 s per round, exits with the UI.
-(
-    while kill -0 "$QPID" 2>/dev/null; do
-        sleep 30
-        kill -0 "$QPID" 2>/dev/null || break
+# Keep adb, WiFi and the BT stack alive for the whole launcher session (e.g. if
+# a USB reconfig or a stray kill takes adbd/bluetoothd/wlan0 down).  Cheap: one
+# round per E1_KEEP_GAP (default 30 s).
+#
+# Two changes over the old loop, both from the P1-3 review:
+#   - The condition used to be `while kill -0 "$QPID"`, so every form of UI
+#     death -- including a crash, which is exactly when nobody is watching --
+#     ended all upkeep.  And ensure_net ran once, 6 lines above, never again:
+#     an address lost later in a session was only repaired by the next launcher
+#     start.  The loop now keeps a bounded tail of E1_KEEP_TAIL rounds (default
+#     2, so ~60 s) after the UI is gone and re-asserts the network every round,
+#     so a crash cannot strand a session that was otherwise working.  The tail
+#     is what the handover has to survive; the loop still exits by itself, so it
+#     can never outlive the native app.
+#   - BT upkeep stays gated on the UI.  When hci0 is missing, ensure_bt does a
+#     real rfkill cycle and re-attaches /dev/ttyS4; running that while the
+#     native app is re-initialising the same chip would fight it for the UART.
+#     After the UI is gone the Bluetooth repair belongs to bt_handover_guard
+#     alone, so the tail rounds deliberately skip ensure_bt.
+# Wrapped in a function (and called backgrounded) so launcher/tests can run the
+# real loop under stubs instead of copying it.
+watchdog_loop() {
+    tail=${E1_KEEP_TAIL:-2}
+    case "$tail" in ''|*[!0-9]*) tail=2 ;; esac
+    gap=${E1_KEEP_GAP:-30}
+    case "$gap" in ''|*[!0-9]*) gap=30 ;; esac
+    gone=0
+    net_pid=
+    while : ; do
+        sleep "$gap"
+        if kill -0 "$QPID" 2>/dev/null; then
+            gone=0
+            ensure_bt
+        else
+            gone=$((gone + 1))
+            [ "$gone" -gt "$tail" ] && break
+        fi
         ensure_adb
-        ensure_bt
+        if ! net_ready; then
+            # ensure_net itself waits up to 60 s; keep it off the round path and
+            # let only one instance be in flight, so two dhcpcd clients never
+            # race for the same lease.
+            if [ -z "$net_pid" ] || ! kill -0 "$net_pid" 2>/dev/null; then
+                echo "[run] wlan0 has no address, re-running ensure_net" >>"$LOG"
+                ensure_net >>"$LOG" 2>&1 &
+                net_pid=$!
+            fi
+        fi
         trim_logs
     done
-) >/dev/null 2>&1 &
+}
+watchdog_loop >/dev/null 2>&1 &
 KEEP_PID=$!
 
 # Opening card0 proves nothing: both UIs can hold an fd, only one is master.
