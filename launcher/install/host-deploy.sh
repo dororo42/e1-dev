@@ -11,6 +11,27 @@ TS=$(date +%Y%m%d-%H%M%S)
 STAGE=${E1_STAGE:-/tmp/e1-stage-$TS}
 LOG=${E1_LOG:-/tmp/e1-deploy-$TS.log}
 REMOTE=${E1_REMOTE_STAGE:-/tmp/e1-stage}
+# Git-Bash rewrites POSIX-looking values before they reach a native executable
+# and before they are inherited from the command line, so an
+# "E1_REMOTE_STAGE=/tmp/e1-stage" invocation can arrive as
+# "C:/Program Files/Git/tmp/e1-stage".  That string is harmless as a *device*
+# path only by accident, and it is spliced into `adb shell rm -rf $REMOTE`, so
+# refuse it here instead of letting the remote command run with a mangled
+# target.  Call from Git-Bash with MSYS2_ARG_CONV_EXCL='*' if a custom stage is
+# needed; the default is already a plain /tmp path.
+case "$REMOTE" in
+    /[A-Za-z]:[\\/]*|[A-Za-z]:*)
+        echo "DEPLOY_FAIL remote_stage_rewritten:$REMOTE (run with MSYS2_ARG_CONV_EXCL='*')"; exit 1 ;;
+esac
+case "$REMOTE" in
+    /*) : ;;
+    *) echo "DEPLOY_FAIL remote_stage_not_absolute:$REMOTE"; exit 1 ;;
+esac
+case "$REMOTE" in
+    *' '*|*'*'*|*'\'*|*'$'*|*'`'*|*';'*|*'&'*|*'|'*|*'<'*|*'>'*)
+        echo "DEPLOY_FAIL remote_stage_unsafe_chars:$REMOTE"; exit 1 ;;
+esac
+[ "$REMOTE" != / ] || { echo "DEPLOY_FAIL remote_stage_is_root"; exit 1; }
 
 echo "== stage $TS"
 sh "$HERE/stage.sh" "$REPO" "$STAGE" || { echo "DEPLOY_FAIL stage"; exit 1; }

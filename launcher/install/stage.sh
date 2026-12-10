@@ -51,7 +51,21 @@ cp "$REPO/launcher/install/install.sh" "$STAGE/install.sh"
 (
     cd "$STAGE"
     # shellcheck disable=SC2046
-    sha256sum $(cut -d'|' -f1 files.tsv) >manifest.sha256
+    # Normalise the manifest separator.  GNU coreutils and busybox print
+    # "hash  name"; the Git-Bash build hashes in binary mode and prints
+    # "hash *name", and install.sh reads it with `while read -r h f`, so the
+    # star becomes part of the file name and every payload fails as
+    # payload_missing:*file.  Strip it here so one stage works on either host,
+    # and refuse to emit anything else, because a silently wrong manifest is
+    # the one thing this pipeline must never produce.
+    sha256sum $(cut -d'|' -f1 files.tsv) \
+        | sed 's/^\([0-9a-fA-F]\{64\}\)[ ]*\*\{0,1\}/\1  /' >manifest.sha256
+    bad=$(grep -cv '^[0-9a-f]\{64\}  [^ ].*$' manifest.sha256 || :)
+    [ "$bad" = 0 ] || {
+        echo "stage: manifest has $bad malformed line(s):" >&2
+        grep -v '^[0-9a-f]\{64\}  [^ ].*$' manifest.sha256 | head -3 >&2
+        exit 1
+    }
     sha256sum -c manifest.sha256 >/dev/null
 )
 echo "staged=$(wc -l <"$STAGE/files.tsv") dir=$STAGE"
