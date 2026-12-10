@@ -2054,7 +2054,8 @@ Web MIDI 接线结果：`webroot/e1-midi-shim.js` = `14e10c7a2c650d2c34698c7392e
   `C:\droidlink-tmp\e1-deploy` 推送并复核的（当时 `refs/heads/main` = `9f6a47571918c1561aa55bc0927dac3abaa1362e`）；
   本节这份 ledger 追加（`7c5dc95`）由 `.144` 直推一次成功：`9f6a475..7c5dc95  main -> main`。
   两条路都可用，`git ls-remote origin main` 复核过再收工。`.144` 直连 GitHub 的 gost CONNECT
-  仍会偶发 503（§14 记过），按瞬时故障重试即可，不要去动代理配置。
+  仍会偶发 503（本文「2026-12-10 · 外部风险清单落地」的收尾节记过：连续三次 `CONNECT tunnel
+  failed, response 503`、隔几分钟同一条命令一次即过），按瞬时故障重试即可，不要去动代理配置。
 
 ### 验证
 
@@ -2093,7 +2094,8 @@ Web MIDI 接线结果：`webroot/e1-midi-shim.js` = `14e10c7a2c650d2c34698c7392e
 | --- | --- |
 | 上一份回报里我写的"4 个 webroot 资产永久缺失" | 错读。那串 `missing index/shim/assets/main.js` 是旧版 S19 的**固定标签**，与真实缺失无关。实际只缺 `e1-midi-shim.js`，且仓库与设备旧备份都有同 md5 副本，可完全恢复；真正的 4 个缺失只有上面第 4 条那些抓取遗漏项。S19 已改成逐项点名，不会再误导。 |
 | 交接份 `2026-12-10-191459` 的「验证：Rust 12/12」 | **不成立**（只是未在本轮修）。HEAD 上 `cargo test` 里 `ticket::tests::concurrent_mint_has_one_final_ticket` 连跑 10 次全失败，而该测试在 tag `deploy-2026-12-10` 所指的 `8663805` 并不存在，所以当时的 12/12 与该测试无关。接手方要么修票据并发锁，要么改账，别沿用这个数。 |
-| 本文 §1 的"adb 只在这台机器（.144）上" | 已失效。adb 通道现在只在 Windows 台架 NUC-I5 `192.168.2.150`，`.144` 跑 `host-deploy.sh` 必然 `DEPLOY_FAIL device_not_ready`。正确链路是"构建/提交在 .144，推送在 Windows 克隆 `C:\droidlink-tmp\e1-deploy`"。 |
+| 本文 §1 的"adb 只在这台机器（.144）上" | 已失效。adb 通道现在只在 Windows 台架 NUC-I5 `192.168.2.150`，`.144` 跑 `host-deploy.sh` 必然 `DEPLOY_FAIL device_not_ready`。正确链路是"构建/提交在 .144"；推送两条路本轮都验过：代码 commit 走台架克隆
+  `C:\droidlink-tmp\e1-deploy`，docs commit 走 `.144` 直推。 |
 | "设备上的 41 个文件与仓库漂移" | 不是内容漂移，是签出行尾。`git checkout-index -a -f` 会跳过 stat 一致的条目，`core.autocrlf=true` 的克隆改了 config 也不重刷，于是整片 CRLF 被当成差异。以 `.144` 为准比对；本轮已用 `.gitattributes` + 删后重 checkout 修好（残余 CR 只在 10 个 PNG 的天然 0x0D）。 |
 
 ### 台架 / 主机环境坑（写脚本前先看这条）
