@@ -15,8 +15,23 @@ WEB=/mnt/sdcard/e1-linux/e1web
 PATH=/usr/sbin:/sbin:/usr/bin:/bin:${PATH:-}
 export PATH
 
+# The launcher log is append-only across restarts and also receives qmlscene
+# stderr and bluetoothd debug.  /tmp is tmpfs, but a crash/restart loop can
+# still fill it; keep the newest 64 KiB once it passes 128 KiB.
+trim_log() {
+    tsz=$(wc -c <"$LOG" 2>/dev/null || echo 0)
+    case "$tsz" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$tsz" -gt 131072 ] || return 0
+    ttmp="$LOG.rot.$$"
+    if tail -c 65536 "$LOG" >"$ttmp" 2>/dev/null; then
+        cat "$ttmp" >"$LOG" 2>/dev/null || :
+    fi
+    rm -f "$ttmp" 2>/dev/null || :
+}
+
 touch "$LOG"
 chmod 600 "$LOG"
+trim_log
 # A second UI can open card0 and the same evdev devices without owning the
 # display. Never launch behind native or overwrite a live runtime directory.
 for p in $(pidof SogouE1 qmlscene 2>/dev/null); do
@@ -32,6 +47,41 @@ mkdir -p "$RT"
 chmod 700 "$RT"
 QPID=
 KEEP_PID=
+UI_UP=0
+
+# --- keep Bluetooth alive across the handover to the native app ------------
+# Nothing the launcher runs closes Bluetooth: the hook only stops the web
+# audio engines (stop_web_audio), run.sh's cleanup kills its own UI and
+# keep-alive, and every BT code path (ensure_bt here, bt-up.sh, the MIDI
+# bridge, stop-drum.sh) is bring-up only.  The native UI, however, re-opens
+# the radio its own way when it takes the screen (libDeviceIo rk_bt_init:
+# "echo 0 >/sys/class/rfkill/rfkill0/state && usleep 10000", then one
+# "cat /usr/bin/bt_init.sh | grep rtk_hciattach" attempt, then its own
+# bluetoothd, and it kills the running bluetoothd first).  That single attach
+# attempt has no retry, so a controller left by the launcher at 1.5 Mbaud and
+# only 10 ms of power-off can come back as "no hci0 at all", which is the
+# reported "Bluetooth was turned off after the idle return".
+# Repair it from outside the UI instead of changing the vendor path: two
+# self-limiting checks 20 s and 40 s after the handover, using the installed
+# bt-up.sh (idempotent; when hci0 exists it only does hciconfig up + BlueZ
+# power on, and when it is missing it performs the real ~2 s rfkill cycle
+# before re-attaching).  No service is installed, the child exits by itself,
+# and WiFi / the sound card / padwolf / vmpc are not touched.
+bt_handover_guard() {
+    [ "${E1_SKIP_BT_GUARD:-0}" = 1 ] && return 0
+    [ -f "$WEB/bt-up.sh" ] || return 0
+    setsid sh -c '
+        w=$1
+        i=1
+        while [ "$i" -le 2 ]; do
+            sleep 20
+            echo "[bt] handover guard round=$i $(sh "$w/bt-up.sh" 2>&1 || :)"
+            i=$((i + 1))
+        done
+    ' _ "$WEB" </dev/null >>"$LOG" 2>&1 &
+    return 0
+}
+
 cleanup_ui() {
     if [ -n "$QPID" ] && kill -0 "$QPID" 2>/dev/null; then
         kill -TERM "$QPID" 2>/dev/null || :
@@ -43,6 +93,11 @@ cleanup_ui() {
         kill "$KEEP_PID" 2>/dev/null || :
         wait "$KEEP_PID" 2>/dev/null || :
     fi
+    # The UI is gone and the hook is about to exec the native app: arm the
+    # Bluetooth re-check.  Gated on UI_UP so a refused/never-started instance
+    # (exit 75) and a QA instance that never owned the screen leave the live
+    # stack alone.
+    [ "${UI_UP:-0}" = 1 ] && bt_handover_guard
     rm -rf "$RT"
 }
 trap cleanup_ui EXIT
@@ -305,6 +360,7 @@ ensure_adb
 
 qmlscene "$RT/main.qml" >>"$LOG" 2>&1 &
 QPID=$!
+UI_UP=1
 
 # Network comes up in the background so the UI never waits for it.  The QML
 # side retries the start action with a reason ("wlan0 未就绪" / "等待分配
@@ -323,6 +379,7 @@ ensure_bt >>"$LOG" 2>&1 &
         kill -0 "$QPID" 2>/dev/null || break
         ensure_adb
         ensure_bt
+        trim_log
     done
 ) >/dev/null 2>&1 &
 KEEP_PID=$!
