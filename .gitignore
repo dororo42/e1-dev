@@ -19,6 +19,9 @@ __pycache__/
 # rust build output
 experiments/e1rs/target/
 
+# cross-build artifacts and the assembled E1 sysroot (tools/build-all.sh)
+build/
+
 # device data and large assets - never commit
 readerserver/
 books/
