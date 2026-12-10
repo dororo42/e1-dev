@@ -244,6 +244,12 @@ check_key /mnt/sdcard/e1-linux/e1web/api.sh bt-up.sh
 check_key /mnt/sdcard/e1-linux/e1web/api.sh shufflectl.sh
 check_key /mnt/sdcard/e1-linux/e1web/api.sh webdavctl.sh
 check_key /mnt/sdcard/e1-linux/e1web/api.sh vmpcctl.sh
+check_key /userdata/system/launcher/qml/main.qml padwolfToggle
+check_key /userdata/system/launcher/qml/pages/HomePage.qml padwolfClicked
+check_key /mnt/sdcard/e1-linux/e1web/api.sh "/api/padwolf"
+check_key /mnt/sdcard/e1-linux/e1web/api.sh e1-act-padwolf
+check_key /mnt/sdcard/padwolf/padwolfweb.sh e1-act-padwolf
+check_key /mnt/sdcard/e1-linux/e1web/vmpcweb.sh e1-act-vmpc
 check_key /mnt/sdcard/e1-linux/e1web/shufflectl.sh E1RS_TOKEN_FILE
 check_key /mnt/sdcard/e1-linux/e1web/bt-up.sh rtk_hciattach
 check_key /mnt/sdcard/e1-linux/e1web/drum.html "function btPost"
