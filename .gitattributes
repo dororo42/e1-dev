@@ -1,0 +1,55 @@
+# Line endings and binary handling for the E1 repo.
+#
+# Everything here is authored on Linux/macOS and exec'd on the Sogou E1 by
+# busybox ash 1.27.2, which does not tolerate a trailing CR: `case` patterns and
+# here-doc terminators silently stop matching.  Forcing eol=lf means a Windows
+# clone (core.autocrlf=true by default on that machine) cannot hand the device a
+# CRLF script.
+* text=auto eol=lf
+
+*.sh    text eol=lf
+*.bash  text eol=lf
+*.qml   text eol=lf
+*.conf  text eol=lf
+*.awk   text eol=lf
+*.py    text eol=lf
+*.c     text eol=lf
+*.h     text eol=lf
+*.cpp   text eol=lf
+*.rs    text eol=lf
+*.js    text eol=lf
+*.html  text eol=lf
+*.css   text eol=lf
+*.md    text eol=lf
+*.txt   text eol=lf
+*.ini   text eol=lf
+*.toml  text eol=lf
+*.yml   text eol=lf
+*.json  text eol=lf
+*.lock  text eol=lf
+Dockerfile text eol=lf
+*.webmanifest text eol=lf
+
+# Real binaries: never run text/eol conversion over them, they are compared by
+# md5 against the device copies.
+*.bin   binary
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.bmp   binary
+*.ttf   binary
+*.woff  binary
+*.woff2 binary
+*.gz    binary
+*.tgz   binary
+*.zip   binary
+*.wav   binary
+*.mp3   binary
+*.itdb  binary
+
+# Byte-exact captures of device output taken on 2026-11-29; they legitimately
+# contain CR bytes from the device, so keep them untouched.
+baselines/current_processes_2026-11-29.txt -text
+baselines/pre_flash_original.txt -text
