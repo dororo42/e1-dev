@@ -189,9 +189,122 @@ export QT_QUICK_BACKEND=software
 export QT_QUICK_RENDER_LOOP=basic
 export QT_QPA_FB_DRM=1
 export QT_LINUXFB_DRM_LOGO=/etc/sogou/boot.bmp
-export QT_QPA_PLATFORM=linuxfb:fb=/dev/fb0:size=320x320:mmSize=320x320:offset=0x0:tty=/dev/ttyS4
-export QT_QPA_EVDEV_KEYBOARD_PARAMETERS=/dev/input/event3:/dev/input/event1
-export QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS=/dev/input/event0:rotate=0
+
+# --- input nodes by capability, not by enumeration number -------------------
+# These exports used to name event3 (adc-keys), event1 (rk8xx_pwrkey) and event0
+# (the panel) outright.  Those numbers are registration order, not identity: a
+# USB/BLE HID device, or a kernel that probes the panel after another input
+# driver, moves the panel to a different node and Qt then reports nothing at all
+# -- the launcher just stops answering taps and buttons.  Resolve the same two
+# channels from what each node declares instead: EV_ABS (bit 3 of B: EV) is the
+# touchscreen, EV_KEY (bit 1) without EV_ABS and not an ALSA sound-card jack is
+# the keys.  A name that says so ranks ahead of one that does not, and the
+# historic numbers stay in the list, so a kernel that numbers them the old way
+# gets byte-for-byte the previous value -- which is pinned, along with the
+# renumbered case, by launcher/tests/run-input-probe-test.sh.  The table is
+# parsed with awk because a `while read` loop over a block file hangs this
+# shell; E1_INPUT_TABLE points the probe at a captured table for that test and
+# for bench diagnosis, and defaults to the kernel's own view.
+input_nodes() { # input_nodes touch|key -> "eventN eventM ..." in preference order
+    awk -v want="${1:-key}" '
+        function evbit(hexv, b,  d) {
+            # Busybox awk builds exist with no math support at all (no ^, no
+            # int()) and awk has no and()/or() anywhere, so the B: EV bitfield is
+            # tested the only portable way left: bits 0-3 are the last hex digit,
+            # and a bit is then just membership in that digit set.  EV_KEY is
+            # bit 1 and EV_ABS is bit 3, which is all this probe needs.
+            d = toupper(substr(hexv, length(hexv), 1))
+            if (d == "") return 0
+            if (b == 1) return index("2367ABEF", d) > 0
+            if (b == 3) return index("89ABCDEF", d) > 0
+            return 0
+        }
+        function note() {
+            if (ev == "") return
+            if (want == "touch") {
+                if (evbit(evhex, 3)) {
+                    nabs = nabs + 1
+                    if (name ~ /touch|[Gg]oodix|gt[0-9]|fts|cap|st16|panel/) {
+                        if (hit == "") hit = ev; else hit = hit " " ev
+                    } else if (miss == "") miss = ev; else miss = miss " " ev
+                }
+            } else if (evbit(evhex, 1) && !evbit(evhex, 3) && phys !~ /ALSA/) {
+                if (name ~ /keys/) {
+                    if (hit == "") hit = ev; else hit = hit " " ev
+                } else if (miss == "") miss = ev; else miss = miss " " ev
+            }
+            ev = ""; evhex = ""; phys = ""; name = ""
+        }
+        BEGIN { ev = ""; evhex = ""; phys = ""; name = ""; hit = ""; miss = ""; nabs = 0 }
+        /^N: / { if (match($0, /Name="[^"]*"/)) name = substr($0, RSTART + 6, RLENGTH - 7) }
+        /^P: / { phys = substr($0, index($0, "=") + 1) }
+        /^H: / { h = $0; sub(/^H: Handlers=/, "", h); nh = split(h, ha, " "); for (j = 1; j <= nh; j++) if (ha[j] ~ /^event[0-9]+$/) { ev = ha[j]; break } }
+        /^B: EV=/ { evhex = substr($0, 7); sub(/[ \t]+$/, "", evhex) }
+        /^[ \t]*$/ { note() }
+        END {
+            note()
+            # A gamepad also declares EV_ABS, and Qt reading two touchscreen
+            # nodes turns its axes into taps.  So an EV_ABS device whose name
+            # says nothing about touch is only used when it is the one and only
+            # absolute device on the board.
+            if (want == "touch") {
+                if (hit == "" && nabs == 1) hit = miss
+                printf "%s\n", hit
+            } else {
+                if (hit == "") printf "%s\n", miss
+                else if (miss == "") printf "%s\n", hit
+                else printf "%s %s\n", hit, miss
+            }
+        }
+    ' "${E1_INPUT_TABLE:-/proc/bus/input/devices}" 2>/dev/null || :
+}
+
+# dev_join SEP NODES... -> SEP-joined /dev/input/<node> for nodes that exist,
+# duplicates dropped, order preserved.
+dev_join() {
+    dj_sep=$1; shift; dj_out=""
+    for dj_n in "$@"; do
+        [ -n "$dj_n" ] || continue
+        [ -c "/dev/input/$dj_n" ] || continue
+        dj_new="/dev/input/$dj_n"
+        case "$dj_sep$dj_out$dj_sep" in
+            *"$dj_sep$dj_new$dj_sep"*) continue ;;
+        esac
+        if [ -z "$dj_out" ]; then dj_out="$dj_new"; else dj_out="$dj_out$dj_sep$dj_new"; fi
+    done
+    printf '%s' "$dj_out"
+}
+
+TS_PROBED=$(input_nodes touch)
+KBD_PROBED=$(input_nodes key)
+# The channels this file has always used, kept as the fallback list.
+TS_ORIG=${E1_INPUT_TOUCH:-event0}
+KBD_ORIG=${E1_INPUT_KEYS:-event3 event1}
+TS_PARAM=$(dev_join : $TS_PROBED $TS_ORIG)
+KBD_PARAM=$(dev_join : $KBD_PROBED $KBD_ORIG)
+printf '[input] probed touch=[%s] keys=[%s] -> touch="%s" keys="%s"\n' \
+    "$TS_PROBED" "$KBD_PROBED" "$TS_PARAM" "$KBD_PARAM" >>"$LOG"
+if [ -z "$TS_PARAM" ]; then
+    # No touchscreen node at all: a 320x320 UI you cannot touch is worse than the
+    # native app, so hand the screen back for this boot instead of guessing.
+    echo "[input] no touchscreen evdev node, going native" >>"$LOG"
+    exit 42
+fi
+
+# This board routes one serial to two jobs: the linuxfb console below and the
+# rtk_h5 Bluetooth UART in bt_attach.  Overridable, default unchanged; named
+# only when the node exists, because a linuxfb that is told to use a missing tty
+# fails to open the console instead of just having no console.
+TTY_DEV=${E1_LAUNCHER_TTY:-/dev/ttyS4}
+QT_PLAT=linuxfb:fb=/dev/fb0:size=320x320:mmSize=320x320:offset=0x0
+if [ -c "$TTY_DEV" ]; then
+    QT_PLAT="$QT_PLAT:tty=$TTY_DEV"
+else
+    echo "[run] $TTY_DEV absent, starting linuxfb without a tty" >>"$LOG"
+fi
+export QT_QPA_PLATFORM=$QT_PLAT
+export QT_QPA_EVDEV_KEYBOARD_PARAMETERS=$KBD_PARAM
+export QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS=$TS_PARAM:rotate=0
 export LC_CTYPE=C.UTF-8
 export LD_LIBRARY_PATH=/data/system/lib:/data:$LD_LIBRARY_PATH
 
@@ -325,13 +438,18 @@ bt_ldisc() {
 }
 
 bt_attach() {
+    # Without the UART node there is nothing to attach and the wait below would
+    # burn 10 s on every watchdog round; say so once and let ensure_bt report it.
+    [ -c "$TTY_DEV" ] || { echo "[bt] $TTY_DEV absent, cannot attach the BT UART" >>"$LOG"; return 1; }
     if ! pidof rtk_hciattach >/dev/null 2>&1 && [ -x /usr/bin/rtk_hciattach ]; then
-        echo "[bt] starting rtk_hciattach (/dev/ttyS4 rtk_h5)" >>"$LOG"
+        echo "[bt] starting rtk_hciattach ($TTY_DEV rtk_h5)" >>"$LOG"
         if command -v setsid >/dev/null 2>&1; then
-            setsid sh -c 'exec /usr/bin/rtk_hciattach -n -s 115200 /dev/ttyS4 rtk_h5' \
-                >>"$LOG" 2>&1 </dev/null &
+            # Passed as a positional, not spliced into the script text, so a
+            # path with metacharacters in E1_LAUNCHER_TTY stays data.
+            setsid sh -c 'exec /usr/bin/rtk_hciattach -n -s 115200 "$1" rtk_h5' \
+                x "$TTY_DEV" >>"$LOG" 2>&1 </dev/null &
         else
-            /usr/bin/rtk_hciattach -n -s 115200 /dev/ttyS4 rtk_h5 \
+            /usr/bin/rtk_hciattach -n -s 115200 "$TTY_DEV" rtk_h5 \
                 >>"$LOG" 2>&1 </dev/null &
         fi
     fi

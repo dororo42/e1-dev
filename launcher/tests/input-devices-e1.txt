@@ -1,0 +1,40 @@
+I: Bus=0018 Vendor=0000 Product=0000 Version=0000
+N: Name="st16xx"
+P: Phys=I2C
+S: Sysfs=/devices/virtual/input/input0
+U: Uniq=
+H: Handlers=event0 cpufreq 
+B: PROP=2
+B: EV=b
+B: KEY=400 0 0 c000 0 0
+B: ABS=260800000000000
+
+I: Bus=0000 Vendor=0000 Product=0000 Version=0000
+N: Name="rk8xx_pwrkey"
+P: Phys=rk8xx_pwrkey/input0
+S: Sysfs=/devices/platform/ff050000.i2c/i2c-1/1-001a/input/input1
+U: Uniq=
+H: Handlers=event1 cpufreq 
+B: PROP=0
+B: EV=3
+B: KEY=80
+
+I: Bus=0000 Vendor=0000 Product=0000 Version=0000
+N: Name="rockchip,rk3308-acodec Headphones"
+P: Phys=ALSA
+S: Sysfs=/devices/platform/acodec-sound/sound/card0/input2
+U: Uniq=
+H: Handlers=event2 
+B: PROP=0
+B: EV=21
+B: SW=4
+
+I: Bus=0019 Vendor=0001 Product=0001 Version=0100
+N: Name="adc-keys"
+P: Phys=adc-keys/input0
+S: Sysfs=/devices/platform/adc-keys/input/input3
+U: Uniq=
+H: Handlers=event3 cpufreq 
+B: PROP=0
+B: EV=3
+B: KEY=7c
