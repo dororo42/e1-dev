@@ -1857,11 +1857,11 @@ api.sh 回包里的 `activity` 字段，即四个"用户主动操作"源的**最
 | P1-4 附带发现 | 属实且更严重：`/api/cmd` 在 FIFO 不存在时把命令**写成普通文件**并回 200 ok | 写前 `[ -p "$CMD_FIFO" ]`，否则 503 `engine_not_running/cmd_fifo_missing` | `ee92382` |
 | P1-5 无前置限幅 | 属实（`vol 110 × vel 127` 叠加即撞 ±32767 硬削顶） | drumd 软膝 + 可选前置增益，见下 | 本次 |
 | 设备↔仓库漂移 | 属实：9 处不一致 + e1-lite 整棵树不在矩阵里 | 设备版回写（`946dbad`）+ 矩阵补全（`59b9200`）+ stager 按源路径命名（`546ac63`） | 三个 |
-| P2-4 零 tag / main 无 upstream | 属实 | 真机全绿后打 deploy tag、设 upstream | 本次批次尾 |
+| P2-4 零 tag / main 无 upstream | 属实 | 已收：首个 annotated tag `deploy-2026-12-10`（tag 对象 `86f065c` → commit `8663805`）+ `git branch --set-upstream-to=origin/main main`，`git status -sb` 现为 `## main...origin/main` | 本轮 |
 | P2-1 `config.ini` | 属实（来源与用途无说明） | 归档为 `archive/rockchip/rkdevtool-rk3288.ini`，`archive/README.md` 说明它是 RKDevTool 的 RK3288 打包参数文件、无任何引用方 | `82e4115` `eed4910` |
 | P2-2 缺构建配方 | 属实，且本轮当场复现了后果 | `tools/build-all.sh`（五个目标 + 产物门 + sysroot 门）+ `tools/Dockerfile` + 内置 `third_party/qrcodegen` | `6c0450a` `eed4910` |
 | P2-3 e1rs 线程栈 2 MB | 属实（`MAX_CONN=64` × 2 MB 虚拟栈） | `util.rs` 里 `Builder::stack_size(256 KiB)` 包住三处 spawn 点；板上门禁 `P23_PROBE_PASS`（栈形区域 8388608 → 1048576 B，残留 2 MB 区已证明是 glibc arena 预留而非栈） | `26a48ff` |
-| P2-5 守卫只覆盖 40 s | 属实（上面 §遗留风险 第 2 条） | 与 P1-3 等价加固一起做 | 本次批次尾 |
+| P2-5 守卫只覆盖 40 s | 属实（上面 §遗留风险 第 2 条） | 守卫窗口不再写死两轮：前 2 轮无条件，之后只在 `hci0` 缺失时修复，上限 `E1_BT_GUARD_ROUNDS × E1_BT_GUARD_GAP`（默认 9 × 20 s）；适配器一出现即收窗，不剥夺原生主动关蓝牙的权利 | `99da14a` |
 
 ### P1-5：drumd 输出软限幅（不改现有音量语义）
 
@@ -1951,3 +1951,27 @@ shim 仍留在 `tools/`，只作为"必须使用宿主头文件"时的兜底。
    与 e1rs 无关；e1rs 只有一个实例族，`shufflectl.sh` 用 18090、`readerctl.sh` 用 18095
    （`proc_is_shuffle` 正是靠 `E1RS_BIND=0.0.0.0:18090` 区分两者，互不误杀）。
 
+### 收尾：deploy tag、upstream、统一推送（12-10）
+
+- deploy tag：`deploy-2026-12-10`，仓库首个 tag（annotated）。tag 对象
+  `86f065cc485753d1fcf7e126210d04f54e541660` → commit
+  `866380546c542f0a14f968c0607dc96ace6b1d1e`。打 tag 前的真机门禁全部为绿：
+  设备↔仓库 `aligned=53 drift=0 total=53`、守卫套件 24 tests OK、QML 套件
+  `Totals: 22 passed, 0 failed` + `QML_SUITE_OK`、蓝牙 `Powered: yes` 且 `hci0 UP RUNNING`、
+  `18080`/`18097` 在听、引擎全停、`/tmp` 回落到 364 KB（P0-2 上限生效）。
+- upstream：`main` 已 `--set-upstream-to=origin/main`。此前 §14.6 记的「该分支没有配置
+  upstream」从本节起失效（那段是 12-07 的历史快照，不回改）。
+- 推送：`git push origin main` 与 `git push origin refs/tags/deploy-2026-12-10` 各一次成功；
+  `git ls-remote origin` 复核 `refs/heads/main` = `866380546c...`，与本地一致，无未推送残留。
+- 本批 18 个 commit（旧 → 新）：`946dbad f69d3c1 43a64b8 532c3e9 59b9200 ca197e0 3319d1c
+  ee92382 546ac63 04d6e0a 99da14a 4141df5 3b0ab96 26a48ff 6c0450a 82e4115 eed4910 8663805`。
+- 推送路径的履历：`.144` 的 gost（`127.0.0.1:10800`，chain 节点是 `virtual/direct`，
+  其实就是本机直连）对 `github.com` 的 CONNECT 会闪断：本轮 `git fetch` 连续三次
+  `CONNECT tunnel failed, response 503`，隔几分钟同一条命令一次即过。所以 fetch/push
+  报 503 先按瞬时故障重试，不要去动代理配置。
+- 不在 `targets.conf` 管辖内的两个二进制（口径如下，不算漂移）：
+  设备 `drumd` = `b9bcaf34f43c806b722e8ee480b4766b`（93,056 B，12-10 14:07 部署，本批真机验证的就是它），
+  配方重建产物去符号后 = `6320b25006a04c1346ab4a99ab829ae1`（93,096 B）——两者差 40 B，BuildID 互不相同，
+  但 `knee=3 shaped=1 trim=3 pre_gain=0 headroom=0` 的字符串计数逐项相等，即**同一个 P1-5 软限幅构建**，
+  差别只是两次编译产物不同源；设备 `e1rs` = `86918e01544d2d2d19dd3091bca22fdd`，与配方重建产物
+  逐字节相同，这是工具链锁定正确的目前最强证据。
