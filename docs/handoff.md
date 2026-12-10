@@ -203,7 +203,7 @@ api.sh、shufflectl.sh、bt-up.sh、drum.html），目标路径与真机一致�
   不能代表手机真实换行，排版以真机为准。
 - **QML `FlipY`**：抓屏/离屏渲染时注意坐标系翻转；320 图需人眼确认方向。
 - **e1rs 必须静态链接**：动态构建会要求 GLIBC 2.28–2.34，设备只有 2.26。
-  构建配方见 §8。
+  构建配方见 §8，脚本是 `tools/build-all.sh`（P2-2 起不再是口口相传的临时命令）。
 - **busybox 1.27 工具缺口**：没有 `stat/nc/curl/python`，`wget` 不支持 POST；
   设备侧 POST 可用 `{ cat req; sleep 2; } | telnet 127.0.0.1 <port>`（stdin
   保持打开才会发送），或直接用页面/启动器。
@@ -240,6 +240,36 @@ api.sh、shufflectl.sh、bt-up.sh、drum.html），目标路径与真机一致�
 ---
 
 ## 8. 关键命令速查
+
+### 交叉构建五个二进制（drumd / e1ftpd / e1webd / e1qr / e1rs）
+
+配方在 `tools/build-all.sh`，容器版本在 `tools/Dockerfile`。在 144 上直接跑：
+
+```sh
+cd /home/doro/E1-dev
+tools/build-all.sh --keep-going            # 产物 + 门检查写入 build/aarch64/
+```
+
+它需要两份固定输入，都不在仓库里（`tools/Dockerfile` 写清来源与哈希）：
+
+- `oldcrt`：解包后的 Ubuntu Xenial `libc6-dev_2.24-9ubuntu2.2_arm64.deb`
+  （sha256 `1c8034d3711ec1ab8af7028ca7e37be3fa415be8e7cc5f01804062e806cc7c82`，
+  old-releases.ubuntu.com 仍可下载）。本机现成副本在
+  `/home/doro/vmpc-spike/oldcrt/root`，脚本会自行探测。
+- `devlib`：从 **E1 本体** pull 的 7 个运行库（`libc-2.26.so`、`libpthread-2.26.so`、
+  `libm/librt/libdl-2.26.so`、`ld-2.26.so`、`/usr/lib/libasound.so.2.0.0`）。
+  设备的 glibc 在扁平的 `/lib` 下，没有 `aarch64-linux-gnu` 子目录，所以随便找一个
+  rootfs 解包都会出错——本轮就遇到一个路径看起来对、实际是 glibc 2.38 的 rootfs，
+  它连得出来但设备上跑不起来，`gate_sysroot_libc` 就是为这个加的。
+
+脚本自带的门（每个产物都要过）：AArch64、静态产物无 `NEEDED`、动态产物只允许
+`libasound.so.2 libpthread.so.0 libc.so.6`、`Type: EXEC`（非 PIE）、未定义符号的
+glibc 版本上限 ≤ 2.26、无 `__isoc23_*`、无 `__stack_chk_*`；另外用编译期数组断言确认
+头文件确实是 2.20–2.26 那一份，而不是靠路径猜。本轮实测：`e1rs` 产物与设备在跑的
+那份**逐字节一致**（`86918e01544d2d2d19dd3091bca22fdd`），`drumd` 产物过全部门并在设备上
+用 `--device null` 起停正常（`9a60577d3752cfe2940cf479b5c19c00`）。三个静态 C 目标能重建出
+过门的产物，但与设备上那份不是同一串字节——它们当年是另一个 gcc 编的。
+
 
 部署一个文件（在 144 上执行；先备份、再看旧→新 md5）：
 
@@ -1828,9 +1858,9 @@ api.sh 回包里的 `activity` 字段，即四个"用户主动操作"源的**最
 | P1-5 无前置限幅 | 属实（`vol 110 × vel 127` 叠加即撞 ±32767 硬削顶） | drumd 软膝 + 可选前置增益，见下 | 本次 |
 | 设备↔仓库漂移 | 属实：9 处不一致 + e1-lite 整棵树不在矩阵里 | 设备版回写（`946dbad`）+ 矩阵补全（`59b9200`）+ stager 按源路径命名（`546ac63`） | 三个 |
 | P2-4 零 tag / main 无 upstream | 属实 | 真机全绿后打 deploy tag、设 upstream | 本次批次尾 |
-| P2-1 `config.ini` | 属实（来源与用途无说明） | 归档改名 + 说明 | 本次批次尾 |
-| P2-2 缺构建配方 | 属实，且本轮当场复现了后果 | `tools/build-all.sh` + `tools/shim_isoc23.c` | 本次 |
-| P2-3 e1rs 线程栈 2 MB | 属实（`MAX_CONN=64` × 2 MB 虚拟栈） | 降到 256 KB | 本次批次尾 |
+| P2-1 `config.ini` | 属实（来源与用途无说明） | 归档为 `archive/rockchip/rkdevtool-rk3288.ini`，`archive/README.md` 说明它是 RKDevTool 的 RK3288 打包参数文件、无任何引用方 | `82e4115` `eed4910` |
+| P2-2 缺构建配方 | 属实，且本轮当场复现了后果 | `tools/build-all.sh`（五个目标 + 产物门 + sysroot 门）+ `tools/Dockerfile` + 内置 `third_party/qrcodegen` | `6c0450a` `eed4910` |
+| P2-3 e1rs 线程栈 2 MB | 属实（`MAX_CONN=64` × 2 MB 虚拟栈） | `util.rs` 里 `Builder::stack_size(256 KiB)` 包住三处 spawn 点；板上门禁 `P23_PROBE_PASS`（栈形区域 8388608 → 1048576 B，残留 2 MB 区已证明是 glibc arena 预留而非栈） | `26a48ff` |
 | P2-5 守卫只覆盖 40 s | 属实（上面 §遗留风险 第 2 条） | 与 P1-3 等价加固一起做 | 本次批次尾 |
 
 ### P1-5：drumd 输出软限幅（不改现有音量语义）
@@ -1900,6 +1930,12 @@ undefined reference to `__isoc23_strtol'   （以及 __isoc23_sscanf）
 产物 `NEEDED = libasound/libpthread/libc`、符号版本上限 `GLIBC_2.17`、`__stack_chk` 引用 0，
 与 §12 记录的依赖画像一致。
 
+12-10 补充：`tools/build-all.sh` 已经不需要这个 shim。它直接按住 `__isoc23_*` 的成因
+（头文件版本）——`-nostdinc` 加显式 include 顺序，把 Xenial 2.24 的头排在 Debian 交叉树的
+2.4x 头之前（`gcc` 搜头时 `/usr/aarch64-linux-gnu/include` 优先于 `--sysroot`，这是那批
+"连得上却跑不起来"的二进制的真正来源），并用编译期数组断言证明头文件版本落在 2.20–2.26。
+shim 仍留在 `tools/`，只作为"必须使用宿主头文件"时的兜底。
+
 ### 这批的验证缺口（如实）
 
 1. **真声卡路径本轮没跑**：只验了 `--device null` 与 `hw:7,0`（loopback 固定 48 kHz，
@@ -1909,5 +1945,9 @@ undefined reference to `__isoc23_strtol'   （以及 __isoc23_sscanf）
    渲染结果逐字节比对（无输出抓取通路）。
 3. 闲置回原生链路本轮未重跑：本批只换 drumd 二进制，`run.sh`/`SogouE1` hook 未动；
    端口与蓝牙现网复核为 `18080=1 18097=2 18091=0 18090=0`、`hci0 UP RUNNING PSCAN`、
-   `SogouE1 pid 14757` 仍在前台。18091 需要起 e1rs 才有监听。
+   `SogouE1 pid 14757` 仍在前台。
+   **更正（12-10 复核）**：上一句原写作"18091 需要起 e1rs 才有监听"，不成立。
+   18091 是 padwolf 的端口，监听者是 `/mnt/sdcard/padwolf/e1-padwolfctl.sh` 起的进程，
+   与 e1rs 无关；e1rs 只有一个实例族，`shufflectl.sh` 用 18090、`readerctl.sh` 用 18095
+   （`proc_is_shuffle` 正是靠 `E1RS_BIND=0.0.0.0:18090` 区分两者，互不误杀）。
 

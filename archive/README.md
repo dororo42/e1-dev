@@ -8,9 +8,9 @@ scanning for configuration) does not mistake them for live input.
 
 Formerly `config.ini` in the repository root, added by `19cd601` ("Publish E1
 headless-audio research baseline", 2026-11-30) and never referenced by anything since:
-`git grep` finds no caller, and a recursive scan of `/mnt/sdcard/e1-linux`,
-`/mnt/sdcard/padwolf` and `/userdata/system/launcher` on the device finds no reader
-either.  Its name is what made it look important.
+`git grep` finds no caller, and on the device none of the shell/QML scripts under
+`/mnt/sdcard/e1-linux` (18 in `e1web` alone), `/mnt/sdcard/padwolf` or
+`/userdata/system/launcher` mentions it.  Its name is what made it look important.
 
 What it actually is: a Rockchip **RKDevTool / RKBatchTool** packaging parameter file.
 Those Windows tools read a `config.ini` next to the loader blobs to decide how to
