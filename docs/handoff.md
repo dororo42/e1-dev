@@ -2050,9 +2050,11 @@ Web MIDI 接线结果：`webroot/e1-midi-shim.js` = `14e10c7a2c650d2c34698c7392e
 - 对齐：54 行载荷设备 md5 == 仓库 md5，`same=54 differ=0 missing=0`（表在
   `C:\droidlink-tmp\repo54.txt` / `dev54.txt`）。
 - 标签：`deploy-2026-12-10b` → `158f7e1`，`deploy-2026-12-10c` → `9f6a47571918c1561aa55bc0927dac3abaa1362e`。
-- 推送路径：`.144` 直连 GitHub 的 gost CONNECT 仍会偶发 503（§14 记过，按瞬时故障重试即可）；本轮
-  主推送与远端复核从台架 `C:\droidlink-tmp\e1-deploy` 走，`git ls-remote origin main` =
-  `9f6a47571918c1561aa55bc0927dac3abaa1362e`，与本地一致。
+- 推送路径：死锁与接线那五个 commit（`3976487`…`9f6a475`）是从台架克隆
+  `C:\droidlink-tmp\e1-deploy` 推送并复核的（当时 `refs/heads/main` = `9f6a47571918c1561aa55bc0927dac3abaa1362e`）；
+  本节这份 ledger 追加（`7c5dc95`）由 `.144` 直推一次成功：`9f6a475..7c5dc95  main -> main`。
+  两条路都可用，`git ls-remote origin main` 复核过再收工。`.144` 直连 GitHub 的 gost CONNECT
+  仍会偶发 503（§14 记过），按瞬时故障重试即可，不要去动代理配置。
 
 ### 验证
 
