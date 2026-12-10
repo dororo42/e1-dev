@@ -1812,3 +1812,102 @@ api.sh 回包里的 `activity` 字段，即四个"用户主动操作"源的**最
 2. 守卫只覆盖交接后 40 s（两轮）。若原生 UI 被人为关掉蓝牙，超出窗口就不会再被拉起。
 3. 若原生侧后续把蓝牙做成"必须关"，守卫会在窗口内又把它开回来（预期行为，但需知晓）。
 4. 带 SMC-PAD 通电状态下的现场重连仍待人工确认一次。
+
+## 2026-12-10 · 外部风险清单落地：P0-2 / P1-1 / P1-2 / P1-4 / P1-5 + 设备↔仓库漂移清零
+
+外部那份 12 项风险清单先逐条核实（属实 / 部分属实 / 不成立，含文件与行号），再按结论修复。
+本节只记这一批；每项的完整理由在对应 commit message 里。
+
+| 项 | 结论 | 落点 | commit |
+| --- | --- | --- | --- |
+| P0-2 /tmp 无界日志 | 属实（实测 ble-midi-bridge.log 30 MB） | 统一 `LOG_MAX/LOG_KEEP` 就地截断 + `e1web/logcap.sh` 进程绑定看门狗 | `f69d3c1` |
+| P1-1 here-doc 未加引号 | 部分属实（无实际注入，`set -eu` 下 `$` 会让请求直接死） | 模板加引号 + 动态行改 `printf`；静态门 `HereDocHygieneTests` | `532c3e9` |
+| P1-2 硬编码 event0/1/3、ttyS4 | 属实（节点号=注册顺序，不是身份） | 按 `/proc/bus/input/devices` 的 EV_ABS/EV_KEY 探测，保留原通道回退、探测结果打日志、探测不到退 42 走原生 | `ca197e0` |
+| P1-4 70 s deadline 对不上 | 部分属实（70 s 只管 `/api/cmd` 的入队，启动器等的是 `/api/launch`，75 s 只是把按钮变成假死） | `E1_CMD_DEADLINE` 默认 10 夹 1–15、`E1_LAN_IP_WAIT` 默认 8 夹 1–12、QML `x.timeout` 20 s、超时按 `busy` 显示"引擎忙" | `3319d1c` |
+| P1-4 附带发现 | 属实且更严重：`/api/cmd` 在 FIFO 不存在时把命令**写成普通文件**并回 200 ok | 写前 `[ -p "$CMD_FIFO" ]`，否则 503 `engine_not_running/cmd_fifo_missing` | `ee92382` |
+| P1-5 无前置限幅 | 属实（`vol 110 × vel 127` 叠加即撞 ±32767 硬削顶） | drumd 软膝 + 可选前置增益，见下 | 本次 |
+| 设备↔仓库漂移 | 属实：9 处不一致 + e1-lite 整棵树不在矩阵里 | 设备版回写（`946dbad`）+ 矩阵补全（`59b9200`）+ stager 按源路径命名（`546ac63`） | 三个 |
+| P2-4 零 tag / main 无 upstream | 属实 | 真机全绿后打 deploy tag、设 upstream | 本次批次尾 |
+| P2-1 `config.ini` | 属实（来源与用途无说明） | 归档改名 + 说明 | 本次批次尾 |
+| P2-2 缺构建配方 | 属实，且本轮当场复现了后果 | `tools/build-all.sh` + `tools/shim_isoc23.c` | 本次 |
+| P2-3 e1rs 线程栈 2 MB | 属实（`MAX_CONN=64` × 2 MB 虚拟栈） | 降到 256 KB | 本次批次尾 |
+| P2-5 守卫只覆盖 40 s | 属实（上面 §遗留风险 第 2 条） | 与 P1-3 等价加固一起做 | 本次批次尾 |
+
+### P1-5：drumd 输出软限幅（不改现有音量语义）
+
+事实来源：`drum/drumd.c` 的混音是 `gl * vel * vol / (127*127)` 逐声部累加进 `int32_t mix[]`，
+然后一次性 `> 32767 / < -32768` 硬夹。默认 `vol=110` 时单发满刻度采样到 28349（不削），
+两发同时到就 56698 → 直接削顶。上面 §13 的真机 BLE 采样里 `peak` 多次到 28xxx–32768，
+即这条路径确实在被使用。
+
+改法（保持"只在真撞天花板时才动手"）：
+
+- 软膝是有理曲线 `knee + span*ex/(ex+span)`，`span = 32767 - knee`、`ex = |m| - knee`。
+  膝点处斜率正好 1（值与导数都连续），渐近 32767 且取不到，所以**任何输入都不会产出削顶样本**。
+  无前视、无状态、无泵感；`knee=100%` 时 `span=0` → 退化为原来的硬夹，这是"限幅关闭"角。
+- **链接立体声**：按同一对里较响的那一路算缩放系数，两路同比例缩。分通道各削会把硬 pan 的
+  击点往中间拉，听起来像鼓组在左右漂。
+- 前置增益 `trim_pct` 默认 100（整数乘 100 再除 100 是恒等，所以默认路径逐样本不变）。
+  增益作用在**求和之后**：与逐声部线性缩放等价，但避免 `gl*vel*vol*trim` 溢出 int32。
+- 默认膝 **95% = 31128**，不是审美选择：默认 `vol=110` 下单发最高 28349，膝在 86% 以下就会
+  开始动那些老引擎根本没削的样本，等于偷偷改了音量。这条约束写成断言
+  （`tests/test_drumd_units.c` 的 `knee > DRUM_CEIL*110/127` + 单发恒等 + 双发更响且不削），
+  改默认值必须先过测试。
+- 旋钮：环境变量 `E1_DRUM_KNEE` / `E1_DRUM_TRIM`（`env_pct()` 只收纯数字，空值/垃圾回落默认，
+  不会变成 `atoi` 的 0），FIFO 命令 `knee <0-100>` / `trim <50-150>` 可在线调（`start-drum.sh`
+  是子 shell `exec`，所以 `E1_DRUM_KNEE=88 sh start-drum.sh` 直接生效，无需改脚本）。
+- 状态 JSON 新增 `peak_in`（限幅前的真实需求）、`shaped`（被处理的样本对数，每块 ≤256）、
+  `knee`、`trim`；`peak` 语义不变仍是输出峰值，`drum.html` 目前不读这些字段，向后兼容。
+
+真机验证（`--device null`，不占声卡；`E1_ACTIVITY_FILE` 指向临时文件，避免顺手延长闲置续命）：
+
+```
+startup_log=drumd: device=null kit=r808 base=/mnt/sdcard/e1-linux/drum knee=95% (31128) trim=100%
+vol110  peak=25288 peak_in=25288 shaped=0      ← 默认音量单发：逐样本不变
+single  peak=29197 peak_in=29197 shaped=0      ← vol 127 单发：仍在膝下，不处理
+burst   peak=32762 peak_in=660081 shaped=80412 ← 24 发叠加：需求≈满量程 20 倍，输出未碰顶
+off     peak=32767 peak_in=687040 shaped=81045 knee=32767  ← knee 100 精确复现老硬夹
+trim50  peak=32634 peak_in=343520 shaped=77525 trim=50     ← 前置增益把需求正好减半
+trim_after_garbage=50                                      ← `trim abc` 被拒，不回落 0
+```
+
+离线门：`sh tests/run-drumd-units.sh` 主机端 **1924 checks, 0 failures**（ASan 开），
+基线 46 checks 的其余分组无退化；`tests/test_e1web.py` 129 项、输入探测套件三 awk 实现全过。
+
+部署：设备 `/mnt/sdcard/e1-linux/drum/drumd` 93008 B md5 `af07ba3346463669b7ec23f1f4c52cb5`
+→ 93056 B md5 `b9bcaf34f43c806b722e8ee480b4766b`（+48 B）。先 `adb pull` 原二进制并经
+md5 对拍确认字节一致，归档在 `.144:/home/doro/tmp/e1-p15/prev-from-device/`；新文件先落
+`drumd.new` 校验 md5 再 `mv -f`，全程未重启、未停原生应用（`pidof drumd` 测试前后都为空）。
+验证脚本与它在 `/tmp` 留下的 FIFO/state/log 已全部删除（`leftovers=0`）。
+
+### 构建链回归（P2-2 的直接证据）
+
+按 handoff §12 记录的配方交叉编译 drumd 时**链接失败**：
+
+```
+undefined reference to `__isoc23_strtol'   （以及 __isoc23_sscanf）
+```
+
+原因不是源码：`.144` 的 `aarch64-linux-gnu-gcc` 已升到 15.2 / glibc 2.41 头文件，而
+`features.h` 在 `_GNU_SOURCE` 下顺带定义了 `_ISOC23_SOURCE`，于是 `stdlib.h/stdio.h` 把
+`strtol`/`sscanf` 重定向到 C23 变体——设备那份 glibc 2.26 没有这些符号。`-std=gnu11` 无效，
+因为重定向看的是特性宏而不是 `__STDC_VERSION__`。同一份源码在 12 月初的旧包下能连。
+
+落 `tools/shim_isoc23.c`（沿用 `/home/doro/vmpc-spike/shim.c` 里已经验证过的做法）把
+`__isoc23_*` 绑回 2.26 的原函数。C23 变体只多认 `0b` 前缀和 `%b` 转换，本项目解析的
+数字全部来自自家语法（pad 号、velocity、`vol 0-127`、`note:N`/`cc:N`、端口、`/proc/net/tcp`
+十六进制），没有二进制字面量，所以转发生效是等价的——理由与失效条件写在文件头。
+产物 `NEEDED = libasound/libpthread/libc`、符号版本上限 `GLIBC_2.17`、`__stack_chk` 引用 0，
+与 §12 记录的依赖画像一致。
+
+### 这批的验证缺口（如实）
+
+1. **真声卡路径本轮没跑**：只验了 `--device null` 与 `hw:7,0`（loopback 固定 48 kHz，
+   `snd_pcm_set_params` 按 44100 拒绝——老二进制同样拒绝，不是回归）。限幅在
+   `snd_pcm_writei` 之前，与具体 PCM 无关，但"接真卡出声后听感音量不变"仍待下次引擎真跑时确认。
+2. 新二进制的 A/B 只做到"同一份 PCM 参数下 shaped=0 即逐样本恒等"，没有对老二进制做
+   渲染结果逐字节比对（无输出抓取通路）。
+3. 闲置回原生链路本轮未重跑：本批只换 drumd 二进制，`run.sh`/`SogouE1` hook 未动；
+   端口与蓝牙现网复核为 `18080=1 18097=2 18091=0 18090=0`、`hci0 UP RUNNING PSCAN`、
+   `SogouE1 pid 14757` 仍在前台。18091 需要起 e1rs 才有监听。
+

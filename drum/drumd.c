@@ -11,6 +11,8 @@
  *        hit <pad 0-15> [velocity]
  *        kit <name>
  *        vol <0-127>
+ *        knee <0-100>   soft-knee threshold as % of full scale (100 = off)
+ *        trim <50-150>  pre-gain in % applied to the summed mix (100 = as set)
  *        learn <pad 0-15> | learn prev | learn next | learn off
  *        ctrl prev|next <note:N|cc:N|->
  *        snd <pad 0-15> <kit:N|preset:KIT/N|file:/abs/path.wav>
@@ -50,6 +52,24 @@
 #define DRUM_MIDI_FIFO "/tmp/e1-drum-midi.fifo"
 #define DRUM_STATE     "/tmp/e1-drum-state.json"
 #define MAX_SAMPLE_FRAMES (44100 * 8)
+/* P1-5: the ceiling the sound card can play, and where the soft knee starts by
+ * default.  The knee is a percentage of full scale rather than a sample count so
+ * E1_DRUM_KNEE reads the same way the pad page's volume does.
+ *
+ * 95% is not an aesthetic choice: a single voice at the shipped default volume
+ * can reach DRUM_CEIL * 110 / 127 = 28349 (a full-scale sample, velocity 127),
+ * so any knee at or below 86% would start pulling down hits that the old engine
+ * never clipped.  95% = 31128 keeps every single voice untouched up to vol 120
+ * and only ever engages where two or more voices push the mix at or past the
+ * ceiling -- which is the case the hard clamp used to distort.  See the
+ * single_voice_cannot_reach_knee assertion in tests/test_drumd_units.c. */
+#define DRUM_CEIL      32767
+#define DRUM_KNEE_PCT  95
+/* Pre-gain bounds: 50% is -6 dB, 150% is +3.5 dB.  Narrow on purpose -- the
+ * knee already buys back the headroom, and past this range the knob stops being
+ * a trim and becomes a second volume control competing with the page's. */
+#define TRIM_MIN       50
+#define TRIM_MAX       150
 #define MAX_PRESETS  256
 #define PRESET_JSON_MAX 24576
 
@@ -90,6 +110,17 @@ static char   kit_name[64]   = "r808";
 static char   base_dir[256]  = "/mnt/sdcard/e1-linux/drum";
 static char   device[64]     = "default";
 static int    vol            = 110;
+/* P1-5 output shaping.  knee_pct/knee are the soft-knee threshold (percent and
+ * the derived sample value), trim_pct is a pre-gain applied to the summed mix --
+ * scaling the sum is the same linear operation as scaling every voice before it
+ * is added, and it keeps the per-voice product inside int32 (see shape_frame).
+ * Both defaults mean "do nothing until the mix really is over the ceiling":
+ * trim 100 leaves vol/vel exactly as the pad page sets them, and the knee only
+ * touches magnitudes above DRUM_KNEE_PCT of full scale, so normal playing stays
+ * bit-identical to the old engine. */
+static int    knee_pct       = DRUM_KNEE_PCT;
+static int    knee           = (int)((long)DRUM_CEIL * DRUM_KNEE_PCT / 100);
+static int    trim_pct       = 100;
 static int    learning       = -1;
 /* Preset transport: 0 = prev (<), 1 = next (>).  Control keys live in the same
  * exclusive-key space as pad keys but never trigger a sound: drumd only counts
@@ -125,6 +156,12 @@ static char  last_ev[64];
 static char  events[MAX_EVENTS][64];
 static int   ev_n;
 static int   peak_now;
+/* Reporting for the shaper, reset with peak_now in write_state_locked():
+ * peak_in_now is the loudest sample *before* shaping, so the pad page can show
+ * how much headroom the mix actually wanted; shaped_now counts the 16-frame
+ * blocks where the knee was entered.  Underrun/peak semantics are unchanged. */
+static int   peak_in_now;
+static unsigned long shaped_now;
 
 /* ---------- small helpers ---------- */
 
@@ -236,11 +273,13 @@ static void write_state_locked(void)
                "\"vol\":%d,\"learning\":%d,\"learnctl\":\"%s\","
                "\"ctrl\":{\"prev\":\"%s\",\"next\":\"%s\",\"pn\":%lu,\"nn\":%lu},"
                "\"last\":\"%s\",\"last_pad\":%d,"
-               "\"hits\":%lu,\"peak\":%d,\"map\":[",
+               "\"hits\":%lu,\"peak\":%d,\"peak_in\":%d,\"shaped\":%lu,"
+               "\"knee\":%d,\"trim\":%d,\"map\":[",
             running, seq_no, midi_seq, ek, vol, learning,
             learnctl == 0 ? "prev" : (learnctl == 1 ? "next" : ""),
             ctrl_key[0], ctrl_key[1], ctrl_cnt[0], ctrl_cnt[1],
-            el, last_pad, hit_count, peak_now);
+            el, last_pad, hit_count, peak_now, peak_in_now, shaped_now,
+            knee, trim_pct);
     for (i = 0; i < MAX_PADS; i++)
         fprintf(f, "%s\"%s\"", i ? "," : "", mapping[i]);
     fprintf(f, "],\"sounds\":[");
@@ -273,6 +312,8 @@ static void write_state_locked(void)
     fclose(f);
     rename(DRUM_STATE ".tmp", DRUM_STATE);
     peak_now = 0;
+    peak_in_now = 0;
+    shaped_now = 0;
     seq_no++;
 }
 
@@ -391,6 +432,92 @@ static int digits_only(const char *s)
     for (; *s; s++)
         if (*s < '0' || *s > '9') return 0;
     return 1;
+}
+
+/* ---------- P1-5 output shaping ---------- */
+
+/* Read a percentage-valued knob.  The engine is started from ash with values
+ * that can be empty or garbage, and both of these defaults matter: an empty
+ * E1_DRUM_KNEE must not become knee=0 (which would squash every hit), so a
+ * non-numeric value falls back to the default instead of to atoi()'s 0. */
+static int env_pct(const char *name, int dflt, int lo, int hi)
+{
+    const char *v = getenv(name);
+    int n;
+    if (!digits_only(v)) return dflt;
+    n = atoi(v);
+    if (n < lo) return lo;
+    if (n > hi) return hi;
+    return n;
+}
+
+/* Knee in samples from knee in percent. */
+static void set_knee_pct(int pct)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    knee_pct = pct;
+    knee = (int)((long)DRUM_CEIL * pct / 100);
+}
+
+/* Soft knee for one sample magnitude already known to be above the knee.
+ *   out = knee + span*ex / (ex + span),  span = DRUM_CEIL - knee
+ * Slope is exactly 1 at the knee (so the transition is continuous in value and
+ * in derivative, which is why this does not audibly pump the way a hard clip or
+ * a fixed-ratio compressor does) and the curve approaches DRUM_CEIL without ever
+ * reaching it, so no input can produce a clipped sample.  knee == DRUM_CEIL gives
+ * span == 0 and therefore the old hard clamp, which is the "limiter off" corner.
+ * Pure and stateless: no lookahead, nothing to warm up, unit-testable as is. */
+static int shape_above(int mag)
+{
+    int span = DRUM_CEIL - knee;
+    long ex;
+    if (span <= 0) return DRUM_CEIL;
+    ex = (long)mag - knee;
+    if (ex <= 0) return mag;
+    return knee + (int)(((long long)span * ex) / (ex + span));
+}
+
+/* Absolute value that stays defined at INT32_MIN.  The 64-voice sum can only
+ * reach about 2.1e6, so the special case is unreachable in the mixer; it is
+ * here so the unit tests can feed the helper anything. */
+static int32_t mag32(int32_t v)
+{
+    if (v == INT32_MIN) return INT32_MAX;
+    return v < 0 ? -v : v;
+}
+
+/* Shape one 256-frame block in place.  The two channels are scaled by the same
+ * factor, taken from the louder of the pair (linked stereo): scaling each axis
+ * on its own would pull a hard-panned hit toward the centre every time only one
+ * side saturated, which is audible as the kit moving around while you play.
+ * The block's pre-shape demand and the number of shaped pairs come back through
+ * the caller's locals, because the audio loop is not allowed to touch the
+ * reported counters without slock -- same reason peak is a local below. */
+static void shape_frame(int32_t *mix, int *peak_in, unsigned long *shaped)
+{
+    int i2;
+    int hi_seen = 0;
+    unsigned long hit = 0;
+    for (i2 = 0; i2 < FRAMES * 2; i2 += 2) {
+        int32_t l = mix[i2], r = mix[i2 + 1];
+        int32_t a = mag32(l), b = mag32(r);
+        int32_t hi = a > b ? a : b;
+        if (hi > hi_seen) hi_seen = hi;
+        if (hi <= knee) continue;          /* below the knee: untouched */
+        {
+            int soft = shape_above((int)hi);
+            /* hi > knee >= 0 means hi >= 1, so the division is safe.  The
+             * louder axis lands on soft exactly, the quieter one keeps its
+             * ratio to within one LSB, which is what "pan does not drift"
+             * means for a 16-bit stream. */
+            mix[i2]     = (int32_t)(((long long)l * soft) / hi);
+            mix[i2 + 1] = (int32_t)(((long long)r * soft) / hi);
+            if (soft < hi) hit++;
+        }
+    }
+    if (peak_in) *peak_in = (int)hi_seen;
+    if (shaped)  *shaped  = hit;
 }
 
 /* Turn one persisted source spec into a real path.
@@ -1143,6 +1270,25 @@ static void cmd_line(char *line)
         vol = v;
         seq_no++;
         pthread_mutex_unlock(&slock);
+    } else if ((!strcmp(av[0], "knee") || !strcmp(av[0], "trim")) && ac > 1) {
+        /* P1-5 shaping, tunable live so the pad page can A/B the knee without a
+         * restart (a restart would drop the kit and the learned map).  Written
+         * under slock like vol: the audio loop reads these every block, and the
+         * values are single ints, so the only thing the lock has to keep
+         * consistent is knee_pct/knee moving together. */
+        if (!digits_only(av[1])) return;
+        {
+            int v = atoi(av[1]);
+            pthread_mutex_lock(&slock);
+            if (av[0][0] == 'k') set_knee_pct(v);
+            else {
+                if (v < TRIM_MIN) v = TRIM_MIN;   /* -6 dB */
+                if (v > TRIM_MAX) v = TRIM_MAX;   /* +3.5 dB */
+                trim_pct = v;
+            }
+            seq_no++;
+            pthread_mutex_unlock(&slock);
+        }
     } else if (!strcmp(av[0], "learn") && ac > 1) {
         int ci = !strcmp(av[1], "prev") ? 0 : (!strcmp(av[1], "next") ? 1 : -1);
         int pad = -1;
@@ -1284,6 +1430,12 @@ int main(int argc, char **argv)
     signal(SIGINT, on_signal);
     signal(SIGPIPE, SIG_IGN);
 
+    /* P1-5: shaping defaults, overridable from the launcher's environment.
+     * knee=100 is the old hard clamp and trim=100 is no pre-gain, so leaving
+     * both unset reproduces the previous engine exactly. */
+    set_knee_pct(env_pct("E1_DRUM_KNEE", DRUM_KNEE_PCT, 0, 100));
+    trim_pct = env_pct("E1_DRUM_TRIM", 100, 50, 150);
+
     load_map();
     dedupe_map();
     seed_default_map();
@@ -1313,8 +1465,8 @@ int main(int argc, char **argv)
     }
     snd_pcm_prepare(pcm);
 
-    fprintf(stderr, "drumd: device=%s kit=%s base=%s\n",
-            device, kit_name, base_dir);
+    fprintf(stderr, "drumd: device=%s kit=%s base=%s knee=%d%% (%d) trim=%d%%\n",
+            device, kit_name, base_dir, knee_pct, knee, trim_pct);
     push_event("sys", "start");
     write_state();
 
@@ -1325,6 +1477,8 @@ int main(int argc, char **argv)
         int32_t mix[FRAMES * 2];
         int n, v, i2;
         long peak = 0;
+        int block_peak_in = 0;
+        unsigned long block_shaped = 0;
         int pr = poll(pfd, 2, 20);
 
         if (pr > 0) {
@@ -1371,17 +1525,32 @@ int main(int argc, char **argv)
         }
         pthread_mutex_unlock(&vlock);
 
+        /* P1-5 pre-gain, then the soft knee.  The trim divides exactly when it
+         * is the default 100, so the untouched path is bit-identical; it is
+         * applied to the sum rather than per voice so the intermediate product
+         * (which already carries vel*vol) stays inside int32. */
+        if (trim_pct != 100) {
+            for (i2 = 0; i2 < FRAMES * 2; i2++)
+                mix[i2] = (int32_t)(((long long)mix[i2] * trim_pct) / 100);
+        }
+        shape_frame(mix, &block_peak_in, &block_shaped);
+
         for (i2 = 0; i2 < FRAMES * 2; i2++) {
             int32_t s = mix[i2];
+            /* Last-resort guard: shape_frame keeps every sample at or under
+             * DRUM_CEIL, so this only ever fires with E1_DRUM_KNEE=100 (the
+             * limiter-off corner, which is deliberately the old hard clamp). */
             if (s > 32767) s = 32767;
             if (s < -32768) s = -32768;
             out[i2] = (int16_t)s;
             if (s < 0) s = -s;
             if (s > peak) peak = s;
         }
-        if (peak > 0) {
+        if (peak > 0 || block_peak_in > 0) {
             pthread_mutex_lock(&slock);
             if ((int)peak > peak_now) peak_now = (int)peak;
+            if (block_peak_in > peak_in_now) peak_in_now = block_peak_in;
+            shaped_now += block_shaped;
             pthread_mutex_unlock(&slock);
         }
 

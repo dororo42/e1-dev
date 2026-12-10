@@ -1,8 +1,10 @@
 /* Host-side unit tests for drum/drumd.c (no ALSA device, no FIFO, no network).
  *
  * The harness includes drumd.c with main() renamed so the static helpers can
- * be exercised directly: load_wav chunk bounds, key_ok range, and the cmd_line
- * learn/map/ctrl branches (armed-learn cancel, over-long list rejection).
+ * be exercised directly: load_wav chunk bounds, key_ok range, the cmd_line
+ * learn/map/ctrl branches (armed-learn cancel, over-long list rejection), and
+ * the P1-5 soft knee (identity below the threshold, no output at or past the
+ * ceiling above it, linked-stereo pan ratio preserved, knob bounds).
  *
  * Build + run:  sh tests/run-drumd-units.sh
  * Requires gcc and the ALSA headers/lib (libasound2-dev).  AddressSanitizer is
@@ -213,6 +215,124 @@ static void test_cmd_learn_and_map(const char *dir)
     CHECK(strcmp(ctrl_key[1], "cc:26") == 0);
 }
 
+/* P1-5: the soft knee must be invisible below the threshold and must never
+ * output a clipped sample above it.  These are the properties the pad page's
+ * volume semantics depend on: the fix may not change how loud a normal hit is. */
+static void test_limiter(void)
+{
+    int32_t mix[FRAMES * 2];
+    int32_t keep[FRAMES * 2];
+    int i, m, prev;
+
+    /* --- the shipped default must be transparent for one voice ------------ */
+    /* DRUM_KNEE_PCT has to sit above the loudest a single voice can reach at
+     * the default vol (110): full-scale sample, velocity 127.  If it does not,
+     * the limiter quietly re-voices every hit instead of only catching
+     * pile-ups, which is the volume-semantics change P1-5 must not make. */
+    set_knee_pct(DRUM_KNEE_PCT);
+    CHECK(DRUM_KNEE_PCT > 0 && DRUM_KNEE_PCT <= 100);
+    CHECK(knee > (int)((long)DRUM_CEIL * 110 / 127));
+    CHECK(trim_pct == 100);
+    /* One voice at default volume must pass through untouched. */
+    memset(mix, 0, sizeof(mix));
+    mix[0] = (int32_t)((long)DRUM_CEIL * 110 / 127);
+    shape_frame(mix, NULL, NULL);
+    CHECK(mix[0] == (int32_t)((long)DRUM_CEIL * 110 / 127));
+    /* Two of them must not be clipped, and must still be louder than one. */
+    memset(mix, 0, sizeof(mix));
+    mix[0] = 2 * (int32_t)((long)DRUM_CEIL * 110 / 127);
+    shape_frame(mix, NULL, NULL);
+    CHECK(mix[0] <= DRUM_CEIL && mix[0] > (int32_t)((long)DRUM_CEIL * 110 / 127));
+
+    /* --- knee percent -> samples, and the knobs' bounds ------------------ */
+    set_knee_pct(80);
+    CHECK(knee_pct == 80);
+    CHECK(knee == (int)((long)DRUM_CEIL * 80 / 100));
+    set_knee_pct(100);
+    CHECK(knee == DRUM_CEIL);          /* the "limiter off" corner */
+    set_knee_pct(-5);
+    CHECK(knee_pct == 0 && knee == 0); /* out of range clamps, never wraps */
+    set_knee_pct(80);
+
+    /* --- env_pct: a garbage value keeps the default, it is not atoi()'s 0 - */
+    putenv("E1_DRUM_KNEE=");
+    CHECK(env_pct("E1_DRUM_KNEE", 80, 0, 100) == 80);
+    putenv("E1_DRUM_KNEE=x7");
+    CHECK(env_pct("E1_DRUM_KNEE", 80, 0, 100) == 80);
+    putenv("E1_DRUM_KNEE=33");
+    CHECK(env_pct("E1_DRUM_KNEE", 80, 0, 100) == 33);
+    putenv("E1_DRUM_TRIM=999");
+    CHECK(env_pct("E1_DRUM_TRIM", 100, TRIM_MIN, TRIM_MAX) == TRIM_MAX);
+    putenv("E1_DRUM_TRIM=10");
+    CHECK(env_pct("E1_DRUM_TRIM", 100, TRIM_MIN, TRIM_MAX) == TRIM_MIN);
+    unsetenv("E1_DRUM_TRIM");           /* unset -> default, i.e. unity gain */
+    CHECK(env_pct("E1_DRUM_TRIM", 100, TRIM_MIN, TRIM_MAX) == 100);
+
+    /* --- the curve: monotonic, never above the ceiling, never louder ------ */
+    prev = 0;
+    for (m = knee; m < 300000; m += 997) {
+        int s = shape_above(m);
+        CHECK(s >= knee && s < DRUM_CEIL);
+        CHECK(s <= m);                  /* shaping only ever pulls down */
+        CHECK(s >= prev);               /* monotonic: no folding, no pumping */
+        prev = s;
+    }
+    CHECK(shape_above(knee) == knee);   /* continuous at the knee */
+    CHECK(shape_above(knee + 1) >= knee && shape_above(knee + 1) <= knee + 1);
+    CHECK(shape_above(1000000) < DRUM_CEIL);
+    CHECK(shape_above(2000000000L) < DRUM_CEIL);
+    /* Limiter off must reproduce the hard clamp, not a soft curve. */
+    set_knee_pct(100);
+    CHECK(shape_above(DRUM_CEIL + 500) == DRUM_CEIL);
+    set_knee_pct(80);
+
+    /* --- below the knee: bit-identical, including the knee itself --------- */
+    for (i = 0; i < FRAMES * 2; i++)
+        mix[i] = (int32_t)(((i * 7919) % (2 * knee + 1)) - knee);
+    memcpy(keep, mix, sizeof(mix));
+    shape_frame(mix, NULL, NULL);
+    CHECK(memcmp(keep, mix, sizeof(mix)) == 0);
+
+    /* --- above the knee: every sample lands inside int16 ------------------ */
+    {
+        int peak_in = 0;
+        unsigned long shaped = 0;
+        for (i = 0; i < FRAMES * 2; i++)
+            mix[i] = (i % 3 == 0) ? 60000 : -50000;
+        shape_frame(mix, &peak_in, &shaped);
+        CHECK(peak_in == 60000);        /* the page can see the demand */
+        CHECK(shaped == FRAMES);        /* one count per pair, not per channel */
+        for (i = 0; i < FRAMES * 2; i++) {
+            CHECK(mix[i] <= DRUM_CEIL && mix[i] >= -DRUM_CEIL);
+            if (i % 3 == 0) CHECK(mix[i] > 0); else CHECK(mix[i] < 0);
+        }
+    }
+
+    /* --- linked stereo: a hard-panned hit must not drift to the centre ---- */
+    memset(mix, 0, sizeof(mix));
+    mix[0] = 30000;   /* left loud   */
+    mix[1] = 15000;   /* right half  -> ratio 2:1 is the pan */
+    shape_frame(mix, NULL, NULL);
+    CHECK(mix[0] == shape_above(30000));
+    CHECK(mix[0] > knee && mix[0] < 30000);
+    /* 2*right must still equal left to within one LSB. */
+    CHECK(2 * mix[1] <= mix[0] && 2 * mix[1] + 1 >= mix[0]);
+
+    /* --- extremes do not overflow or divide by zero ----------------------- */
+    memset(mix, 0, sizeof(mix));
+    mix[0] = INT32_MIN;
+    mix[1] = INT32_MAX;
+    shape_frame(mix, NULL, NULL);
+    CHECK(mix[0] <= 0 && mix[0] >= -DRUM_CEIL);
+    CHECK(mix[1] >= 0 && mix[1] <= DRUM_CEIL);
+    set_knee_pct(0);                    /* knee == 0: the hardest curve */
+    memset(mix, 0, sizeof(mix));
+    mix[0] = 1;
+    shape_frame(mix, NULL, NULL);
+    CHECK(mix[0] >= 0 && mix[0] < DRUM_CEIL);
+    set_knee_pct(80);
+}
+
 int main(int argc, char **argv)
 {
     char tmpl[256];
@@ -231,6 +351,7 @@ int main(int argc, char **argv)
     if (!*only || !strcmp(only, "wav_oob")) test_wav_chunk_oob(dir);
     if (!*only || !strcmp(only, "key")) test_key_bounds();
     if (!*only || !strcmp(only, "cmd")) test_cmd_learn_and_map(dir);
+    if (!*only || !strcmp(only, "limiter")) test_limiter();
 
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
