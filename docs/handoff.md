@@ -1234,3 +1234,581 @@ git rev-list --left-right --count origin/main...main → 24  61
   （md5 `9a621360b82b49a2c696dcf4d4142e48`，未提交 M），与设备 261→270 行 lineage
   不同源；本轮以**设备上实测可用的 270 行修复版**覆盖，旧变体已另存
   `/home/doro/bridge-repo-worktree-9a621360.sh` 与会话 `device/bridge-repo-worktree.sh`。
+
+
+---
+
+## 14. 2026-12-09 阶段快照：VMPC 延迟显式 100 ms、启动器闲置/开机事实、并行线与下步计划（08:55 撰写，13:30 事实版更新）
+
+同日快照在 `handoffs/2026-12-09-085500-e1-vmpc-latency/HANDOFF.md`（`handoffs/` 被
+`.gitignore:2` 整目录忽略，仅本机流转、永不 commit）。
+本轮**未 commit、未 push、未重启设备、未触碰启动链**。本节写于 08:55（当时 E1 离线，144 与
+Windows 本机 `adb devices` 都为空，故凡标「设备」的项都是待验证）；**13:30 追加 14.11 事实版，
+设备已上线并完成 P0 部署实测，同时发现设备脚本是比仓库更新的一条血缘**。凡本节正文与 14.11
+冲突的句子，一律以 14.11 为准（保留旧叙述只为留下推理过程）。
+
+### 14.1 代码改动（只在工作区）——08:55 的 8 行版**已作废**，最终版见下
+
+> 08:55 的判断前提（「仓库那份是基线、设备是旧的」）在 13:20 被推翻。下面表格描述的是**已作废**
+> 的 8 行改动，保留只为留下过程；最终落盘产物是后面的「13:20 反向同步版」。
+
+文件：`e1web/vmpcctl.sh`，8 行新增、0 行删除（作废）。
+
+| 位置 | 内容 |
+| --- | --- |
+| 21–23 行 | 头部注释新增一段：`--alsa-latency-us` 始终显式传入，默认 100000 µs（100 ms），可用 `E1_VMPC_LATENCY_US` 覆盖，不再回落到二进制内置的 20000 µs |
+| 39 行 | `LATENCY=${E1_VMPC_LATENCY_US:-100000}` |
+| 40 行 | `case "$LATENCY" in ''\|*[!0-9]*) LATENCY=100000 ;; esac`（非法值回落，与 `run.sh` 的 `IDLE` 校验同风格） |
+| 126 行 | `setsid` 分支追加 `--alsa-latency-us="$LATENCY" \` |
+| 134 行 | 无 `setsid` 的回退分支追加同一行 |
+
+其余参数原样：`--device` / `--documents` / `--midi-fifo` / `--ctl-fifo` / `--fifo-format=ble` / `--duration=0`。
+
+字节与摘要（144 仓库侧，13:30 事实版）：
+
+```
+git HEAD   :e1web/vmpcctl.sh → md5 99546de7a643adf47e9f996e16fff410   6285 B / 180 行  （陈旧线性）
+08:55 工作区（作废）         → md5 2cefdf888f3d46428db3555fb72004ff   6692 B / 189 行
+设备原文件（已备份）         → md5 7f38d84755edafb56d4691d87a7f80ed  11299 B / 282 行  （新线性）
+13:20 工作区 = 设备现行      → md5 e97ecb5e7a7ad4f8b9a074f3d8ac45af  11619 B / 286 行
+sh -n e1web/vmpcctl.sh     → rc=0（ASCII、LF、755）
+```
+
+最终版 = **以设备 282 行版为基线**，只动两处：第 75 行 `LATENCY=${E1_VMPC_LATENCY_US:-100000}`
+（原 50000），第 68–73 行注释改写为同时记下 50 ms 的历史结论与本轮 100 ms 的真机实测值。设备侧
+`vmpcctl.sh` 行号：`FRAMES=` 74、`LATENCY=` 75、`RUN_PRE` 79–80、`--frames … --alsa-latency-us`
+183 与 192（两个分支）、`--gain-file` 185/194、`trim_file "$DATA/vmpc.log"` 174、
+`cap_log_loop` 201。作废原因（陈旧线性推上去会 `die no_server`）见 14.11。
+
+### 14.2 VMPC 现状事实（今日核对）
+
+> 13:30 校正：下面「改动前脚本不传帧数/延迟」「脚本期望 `e1web/vmpc-headless`」两句只对**仓库陈旧
+> 线性**成立；设备现行 282 行版一直显式传 `--frames=512 --alsa-latency-us`（默认 50000）并用
+> `VMPC_HOME` + 自带 loader。真机事实见 14.11。
+
+- 调用链：启动器 `launcher/qml/main.qml` 的 VMPC 行（270 行起）→ `e1web/api.sh:1878`
+  执行 `sh "$BASE/vmpcctl.sh" "$vaction"`（不附加任何参数）→ `e1web/vmpcctl.sh` 的
+  `do_start`（108–134 行，参数行在 126 与 134）。
+- 改动前脚本**不传**采样率/帧数/延迟，实际值全部来自二进制内置默认（源码在项目外
+  `/home/doro/vmpc-spike/headless-host/main.cpp`）：`sampleRate = 44100`（100 行）、
+  `frames = 256`（101 行）、`alsaLatencyUs = 20000`（106 行）；应用处 648–649 行
+  （`setSampleRate` / `resizeBuffers`）、876–879 行（`snd_pcm_set_params`）、
+  886–890 行（`snd_pcm_get_params` 后打印 `alsa:` 行）。
+- 现在生效值：44100 Hz / block 256 帧 / 目标延迟 **100 ms**（脚本显式传入）。
+  buffer 与 period 仍不是显式参数，由 ALSA 按延迟目标协商，真机值只看
+  `/tmp/e1-vmpc/vmpc.log` 的 `alsa:` 行。
+- 二进制不在仓库、不在部署矩阵：`launcher/install/targets.conf:7` 只装 `vmpcctl.sh`；
+  脚本期望 `/mnt/sdcard/e1-linux/e1web/vmpc-headless`（47–49 行的 `SELF_DIR` / `BIN` 推导，
+  可用 `E1_VMPC_BIN` 覆盖），数据目录默认 `/mnt/sdcard/e1-linux/vmpc/documents`（37 行）。
+  缺件时 `start` 报 `no_server` / `bad_root`（114–115 行），按钮显示「失败」。
+
+### 14.3 启动器「无操作回原生」= 已实现
+
+- 阈值默认 **300 s**：`launcher/run.sh:54-55`（`E1_LAUNCHER_IDLE`，非数字回落 300）→
+  `run.sh:60-61` 写 `token.js` → `main.qml:43` 的 `idleLimit`。
+- 计时器：`main.qml:1136-1153`，1 s 周期，`idleLeft = idleLimit - (now - max(lastTouch, lastNet))`，
+  到 0 调 `requestNative("idle")`（1150 行）。
+- 起点与重置：`Component.onCompleted`（1155 行）启动即起算；`resetIdle()`（480–483 行）由
+  触屏/按键（`noteContact` 485–489，挂接 1208/1232/1283 行；`Keys.onPressed` 1161 行）触发；
+  局域网客户端活动经 `noteNet`（520–524 行）用状态回包的 `activity` 时间戳续期；按住不放或
+  翻页未落定期间不截止（1141 行）。
+- 退出动作：`requestNative` → `Qt.exit(42)`（490–498 行）；`hook/SogouE1:60-63` 见 42 即
+  `touch /tmp/e1launcher.session-native`，本次开机后续都走原生。
+- 范围：只在启动器 QML 进程内，原生 UI 无此计时；启动器两个页面都生效。
+- **事实缺口**：闲置退出时 hook 的 `stop_web_audio` 只 `control.sh stop` + `stop-drum.sh`
+  （`hook/SogouE1:24-34`），**不停 vmpc**；`hook/SogouE1` 属用户已确认不改动范围，处理方式见 P3。
+- 真机旧证据（2026-12-05，见本节所在文件）：第 21 行「启动器已按空闲退出」、第 99 行
+  `PASS S10 ... (idle exit)`、第 142 行 `qml: idle 12s reached: returning to native`（缩短阈值实测）。
+
+### 14.4 开机行为（保持不动）
+
+- 现状：`/usr/bin/SogouLunch.sh` 优先执行 `/userdata/system/SogouE1` hook，hook 默认拉起
+  `/userdata/system/launcher/run.sh`（`hook/SogouE1:51-54`、`launcher/run.sh:2-3`），
+  失败/退出码 42/连续 3 次快退则 `exec /usr/bin/SogouE1`（37-49、60-76、80 行）。
+- 该 hook **不由安装器管理**：`launcher/install/targets.conf` 1–14 行无 hook 条目，
+  `launcher/install/install.sh:99-100` 只用 `/usr/bin/SogouE1` 的 sha256 做固件身份门。
+  仓库内的 `hook/SogouE1` 是参考副本（提交 `8878793`，从设备回收）。
+- 文档侧证据：本节所在文件第 529-530 行（`/etc/inittab`、`/usr/bin/SogouLunch.sh`、
+  `/userdata/system/SogouE1` 三项 startup md5 核对 OK）、第 565 行链路
+  `SogouLunchProbe.sh → SogouLunch.sh → /userdata/system/SogouE1 → launcher/run.sh`。
+- **用户已确认**：不新增任何开机自启（不加 `.desktop`/init 脚本/autostart 项/默认 Activity），
+  也不改动该 hook。已备未装的 `e1web/tools/install-headless-wrapper.sh` 继续不装
+  （`e1web/HEADLESS.md`：「脚本已写入仓库，但未在真机执行」）。
+
+### 14.5 并行线状态（今日取证范围，含未取证项）
+
+| 线 | 仓库/主机证据 | 状态 |
+| --- | --- | --- |
+| padwolf 桥接（E1 出声 / 蓝牙 MIDI / 局域网导出）第一阶段 | 未跟踪目录 `e1web/padwolf/`：`e1-padwolfctl.sh`（18091 独立 inetd，第 4 行声明不碰 drumd/picoloop/VMPC/e1web/启动器）、`padwolfweb.sh`（静态站 + `/e1/hit\|bank\|activate\|restore\|export\|status\|log`，写 `/tmp/e1-drum.cmd`，**无 token、LAN 信任**）、`padwolf-e1.js`（native-shell shim：浏览器不出声，全部转 E1 drumd）、`prepare.py`（144 上用 ffmpeg 转 44.1k 单声道 16-bit kit）。产物在 `/home/doro/padwolf_work/`：`padwolf-site.tar.gz` 5,081,476 B（12-08 08:48）、`pw-trap1.tar.gz` 944,999 B（12-08 08:48）、`kit/pw-trap1/`、`stage/` | **第一阶段=已落码未接入**：`grep -rI padwolf` 在整个仓库（除该目录自身）零命中，即 `api.sh`、`launcher/install/targets.conf`、`selfcheck.sh`、启动器都没引用它。真机 18091 端到端**无证据**（设备离线，主机侧也没有留下 log/report 文件）。蓝牙 MIDI 输入与浏览器触发是两条不同链路，padwolf 这条只覆盖「浏览器→drumd→ALSA」。 |
+| VMPC web 控制页 | `grep -i vmpc` 命中仅 `launcher/qml/main.qml`、`launcher/qml/pages/HomePage.qml`、`e1web/api.sh`、`e1web/vmpcctl.sh`、`launcher/install/{targets.conf,install.sh}`；`e1web/drum.html` 与首页模板无 vmpc 字样 | **未实现**。现状只有启动器上的一行（启停 + `hw:0,0` 显示）和 `POST/GET /api/vmpc`；没有浏览器侧控制页。 |
+| RemoteFM1 1.0.0 离线包 | `/home/doro/E1-dev` 内 `grep -i 'remotefm\|fm1'` 只在 `handoffs/2026-11-28-224951-e1-phase-b-ready/HANDOFF.md` 命中（与该线无关）；144 全盘 `find -maxdepth 4 -iname '*remotefm*'` 零命中；只有无关的 `/home/doro/sloop-fm1`（VAVE FM1 刷机线，10-23 起未动） | **本仓库无法取证**。该产物不在 E1-dev，也不在 144。要写进 handoff 需给出所在仓库/机器路径，否则任何「1.0.0 已完成/已验证」的描述都是推测。 |
+| 常驻引擎日志封顶修复 | E1-dev 内无轮转/封顶实现：各 ctl 只有启动时 `: >"$LOG"` 截断与失败时 `tail -n 2` 取原因（如 `vmpcctl.sh:142`、`ftpctl.sh:252`、`readerctl.sh:190`、`shufflectl.sh:363`、`webdavctl.sh:206`）；`grep -E '封顶\|log.?cap\|MAX_LOG'` 无实现命中 | **未在本仓库落码，但设备上已经活着**（13:30 更正）：设备现行 282 行 `vmpcctl.sh` 已实现封顶——`LOG_MAX=262144` / `LOG_KEEP=65536` / `METRICS=60` / `--quiet-midi`（51–58 行），启动前 `trim_file "$DATA/vmpc.log"`（174 行）截引擎自己追加的 `documents/vmpc.log`，起进程后 `cap_log_loop` 每 60 s 截 `/tmp` 侧日志（148–153、201 行）。仓库那份 189 行版没有这段，属于「设备领先仓库」的一条。实测见 14.11。原「仓库内无实现」结论保留：E1 上会持续增长的日志至少包括 `/mnt/sdcard/e1-linux/drum/net-events.log`、MIDI hex 与 `midi_seq` 日志（`e1web/status.sh:37-39` 读其尾行）、`/tmp/padwolf-events.log`（tmpfs，掉电即清但吃 512 MB 内存）。该修复应在别的会话/仓库，需指认路径后再并线。 |
+
+### 14.6 环境与仓库状态
+
+- `ssh -o BatchMode=yes doro@192.168.2.144` 正常（主机 `doroubuntu`）。
+- 08:55 E1 不在线：144 上 `adb devices -l` 空；Windows 本机
+  `C:\Users\Administrator\Downloads\Nuc_software\scrcpy-win64-v3.2\adb.exe devices -l` 亦空。
+  本轮**未**做 LAN 探测（192.168.2.194 的 18080 未复核）。
+- 13:20 起 E1 在 **Windows 本机** adb 上线（不在 144）：`9bf85236432e9459 device`，
+  adb 1.0.41 / 35.0.2。设备 `uname` = `Linux rockchip 4.4.143 #7 SMP PREEMPT aarch64`、无
+  `getprop`、声卡 `rockchip,rk3308-acodec`（card0）；Git Bash 下必须
+  `export MSYS2_ARG_CONV_EXCL='*'`，否则 `E1_VMPC_STATE=/tmp/...` 这类赋值会被改写成
+  `C:/Users/.../Temp/...`。设备 RTC 比 144 快约 4 h（设备 `date` 13:23 vs 144 09:00），
+  备份名按设备侧 `date` 取。
+- **设备领先仓库的 drift（13:30 新增，接手必读）**：`e1web/vmpcctl.sh`（设备 282 行 vs 仓库
+  189 行）、`e1web/api.sh`（设备 `e2820ff8ce32a2d12a263b6fc7ccf2ad` vs 仓库
+  `27664a09adc65c14e3e5f80ac270d9e7`，设备多 `volume` 路由）、启动器（设备在
+  `/userdata/system/launcher/`，`run.sh` `32d86164da5443d499cb861dc1850e79`、`qml/main.qml`
+  `124baf26a604aad253b6bd357a6f04c1`；仓库 `cf18c2939144232ff2958307ac730f56` /
+  `1b69a0b6e97795e8ae27c827acc7c731`）。仓库路径 `/mnt/sdcard/e1-linux/launcher` 在设备上不存在。
+  凡要以设备为准改这些文件，先按 14.11 的「拉回基线」做法，别直接推仓库版。
+- `git status --porcelain`（13:30）：`M docs/handoff.md`、`M e1web/vmpcctl.sh`、
+  `?? e1web/padwolf/`（4 个文件）、
+  `?? launcher/tests/input-check`（aarch64 静态 ELF，710,400 B，12-07 21:07，12-05 触屏注入验证用的工具）。
+- `git status -sb` 显示 `## main`，**该分支没有配置 upstream**；按最后一次 fetch 的
+  `origin/main`（`6bf4421`，12-06 21:07；`.git/FETCH_HEAD` mtime 12-06 21:11）计算
+  `origin/main...main` = `0 6`，即本地领先 6。远端真实状态本轮未复核（不 fetch、不 push）。
+
+### 14.7 下步计划（按优先级）
+
+每条给「目标 / 前置 / 验证 / 完成标准」。P0 起就是设备上线后的第一件事。
+
+> **13:30 状态**：P0 **已完成**（含部署与真机 `alsa:` 实测，见 14.11）；P1 **已完成**（二进制与
+> documents 齐备，且比预期多一套自带 sysroot）；P2 **部分**（120 s 静默无 xrun，32 音压力未做）；
+> P3 仍未决；P4 仍按用户要求不 commit/不 push。
+
+**P0 — 把 vmpcctl.sh 推到设备并实测 100 ms 协商结果**
+
+- 目标：设备端 `/mnt/sdcard/e1-linux/e1web/vmpcctl.sh` 与工作区 md5 一致，真机 ALSA 按 100 ms 协商。
+- 前置：E1 通过 adb 上线（`adb devices` 出现 `9bf85236432e9459 ... device`）。
+- 验证：`/tmp/e1-vmpc/vmpc.log` 的 `alsa:` 行（`main.cpp:886-890` 打印）。44100 Hz 下 100 ms
+  目标对应 **buffer≈4410 帧**，period 由 ALSA 按硬件约束拆分，以日志实测值为准，不预设。
+- 完成标准：日志出现 `buffer=<约 4410> frames (≈100 ms)`，且设备文件 md5 与工作区
+  `e97ecb5e7a7ad4f8b9a074f3d8ac45af` 相同（推送前留 `.bak-<ts>` 与旧 md5）。
+  **08:55 写的 `2cefdf888f3d46428db3555fb72004ff` 作废**：那是陈旧线性，推上去设备会起不来。
+- 命令（144 上）：见 14.10。
+
+**P1 — 确认 vmpc 真机是否可跑（缺件即定性）**
+
+- 目标：查清 `/mnt/sdcard/e1-linux/e1web/vmpc-headless` 与 `/mnt/sdcard/e1-linux/vmpc/documents`
+  是否已在设备上；不在就明确记为「按钮必然报 `no_server`/`bad_root`」，而不是当成延迟问题。
+- 前置：P0 的 adb 通道。
+- 验证：`adb shell ls -l` 两处路径 + `sh vmpcctl.sh start` 输出的 `error=` 码。
+- 完成标准：要么 `running=1`，要么给出缺件清单与补齐方案（二进制+sysroot 库+documents，见
+  `vmpcctl.sh:21-23` 注释）。
+- 注意：声卡互斥——drumd/picoloop 与 vmpc 抢同一 ALSA 设备（提交 `8cd39f2` 就是为 synth 前让开
+  声卡），实测前先确认当前引擎状态。
+
+**P2 — 100 ms 的实际听感与稳定性判定**
+
+- 目标：确认放宽到 100 ms 后无 underrun、无敲击延迟投诉；同时给 20 ms 是否仍需保留一个可选项。
+- 前置：P0、P1 通过，SMC-PAD 或 MIDI 能触发 VMPC。
+- 验证：`vmpc.log` 的 metrics 行（默认每 5 s，`main.cpp:105`）与人工连打 32 同发（`--stress` 等价场景）。
+- 完成标准：连续 ≥5 分钟演奏无 underrun/xrun 记录；若出现，改试 `E1_VMPC_LATENCY_US=50000`
+  并记录两侧数值，而不是改脚本默认。
+
+**P3 — 闲置退出不停 vmpc 的缺口（需用户选择，不擅自动 hook）**
+
+- 目标：决定「回原生后 vmpc 是否应继续出声」。
+- 前置：用户口径。`hook/SogouE1` 已被明确列为**不改动**，所以可选路径只剩：
+  (a) 维持现状并接受 vmpc 常驻出声；(b) 在 `api.sh` 的原生退出/引擎互斥路径里加 vmpc stop；
+  (c) 启动器 `Qt.exit(42)` 之前先 `POST /api/vmpc action=stop`（改 QML）。
+- 验证： whichever 方案落地后，实测闲置回原生 → 声卡释放（`/proc/asound/card0/pcm0p0/sub0/status`
+  或再次 `start` 不报设备忙）。
+- 完成标准：文档与本节 14.3 的「事实缺口」条目被更新为已处理，或明确记为「按用户决定保留」。
+
+**P4 — commit / push 决策**
+
+- 目标：把工作区改动落到历史并同步远端。
+- 前置：**用户明确批准**（本轮被要求不 commit、不 push）；push 前需先 `git fetch` 复核远端，
+  因为最后的 remote ref 停留在 12-06 21:11，且 12-05 曾因 non-fast-forward 被拒（见 §13.10）。
+- 验证：`git status -sb` 出现 `## main...origin/main` 且无 `ahead`。
+- 完成标准：一次 plain push 成功，不强推、不 rebase；出口失败按既有退避重试纪律继续。
+
+**P5 — padwolf 线接入部署矩阵 + 真机端到端**
+
+- 目标：把 `e1web/padwolf/` 四件纳入 `launcher/install/targets.conf` 与 `install.sh` 的
+  关键串校验，并跑通浏览器→drumd→ALSA 出声、kit 导出（`/e1/export`、`/e1/export?kind=kit`）。
+- 前置：设备上线；决定 18091 是否保持「无 token、LAN 信任」（当前是）；`/mnt/sdcard/padwolf`
+  站点与 kit 推送（两个 tar.gz 已在 144）。
+- 验证：`GET /e1/status` 返回 drumd 状态、`POST /e1/hit?pad=1&vel=100` 后 `/e1/log` 出现增量、
+  导出的 WAV 可在 PC 端解出非静音波形。
+- 完成标准：三项（出声、蓝牙 MIDI 关系说明、局域网导出）各有实测证据或明确写「不适用」，
+  且 padwolf 端口不撞 18080/18090/18095/2121。
+
+**P6 — VMPC web 控制页（若要）**
+
+- 目标：LAN 浏览器可启停/查看 VMPC（当前仅启动器本机操作）。
+- 前置：产品决定是否做，以及是否复用 `drum.html` 还是新页；与 P5 的端口/免登录策略一致。
+- 验证：浏览器点启动→`/api/vmpc` 回 `running:true`，停止→`released:1`。
+- 完成标准：页面 + 一次真机往返实测记录进 handoff。
+
+**P7 — RemoteFM1 离线包 / 引擎日志封顶：先指认仓库**
+
+- 目标：把这两条并行线纳入同一份状态表。
+- 前置：给出仓库路径（E1-dev 与 144 上均无证据，见 14.5）。
+- 验证：读该仓库的构建产物版本号与打包清单（1.0.0 的 `离线包` 内容物 md5 清单）；日志封顶则
+  看实现是否有行数/字节上限与截断测试。
+- 完成标准：两条线各自有「已验证/未验证」条目，而不是靠记忆描述。
+
+### 14.8 明确不做（本阶段约束）
+
+- **不新增开机自启**：不加 `.desktop` 自启项、不加 init/inittab/init.d 脚本、不改
+  `SogouLunch.sh`、不改 `/userdata/system/SogouE1` hook、不改默认 Activity；
+  `e1web/tools/install-headless-wrapper.sh` 继续不装。
+- **不扩大授权范围**：不新建或外发 token、不把 `e1web/token` 的语义放宽、不给 padwolf 18091
+  之外的新端口加免登录面（若加端口必须在本节留痕）、不把任何本机服务暴露到公网。
+- **未经确认不动系统/设备**：不重启设备、不重启或新增系统服务（inetd 配置、wpa_supplicant、
+  dhcpcd、蓝牙栈）、不 `killall SogouE1`（同名可能是监督 shell，按 `/proc/PID/exe` 区分）。
+- 本轮不 commit、不 push、不改 `hook/SogouE1`、不改 `launcher/install/targets.conf`。
+
+### 14.9 关键命令速查（可照抄）
+
+P0 全序（13:30 事实版，**在 Windows 本机 adb 执行**，不是在 144；Git Bash 先
+`export MSYS2_ARG_CONV_EXCL='*'`）：
+
+```sh
+# 0) 确认设备在线（必须出现 9bf85236432e9459  device）
+export MSYS2_ARG_CONV_EXCL='*'
+adb devices -l
+
+# 1) 设备侧备份 + 旧 md5（改真机文件前必做；本轮实际生成 vmpcctl.sh.bak-20261209-132302）
+adb -s 9bf85236432e9459 shell 'cp -p /mnt/sdcard/e1-linux/e1web/vmpcctl.sh /mnt/sdcard/e1-linux/e1web/vmpcctl.sh.bak-$(date +%Y%m%d-%H%M%S); ls -l /mnt/sdcard/e1-linux/e1web/vmpcctl.sh.bak-*; md5sum /mnt/sdcard/e1-linux/e1web/vmpcctl.sh'
+# 旧值应为 md5 7f38d84755edafb56d4691d87a7f80ed（282 行 / 11299 B）；若不是，先停下核对血缘再决定
+
+# 2) 推送新脚本（工作区与设备统一 md5 e97ecb5e7a7ad4f8b9a074f3d8ac45af）
+adb -s 9bf85236432e9459 push <本机路径>/vmpcctl.sh /mnt/sdcard/e1-linux/e1web/vmpcctl.sh
+adb -s 9bf85236432e9459 shell 'chmod 755 /mnt/sdcard/e1-linux/e1web/vmpcctl.sh; sh -n /mnt/sdcard/e1-linux/e1web/vmpcctl.sh; echo sh_n_rc=$?; md5sum /mnt/sdcard/e1-linux/e1web/vmpcctl.sh'
+
+# 3) 只读确认引擎树在位（设备版用 VMPC_HOME，二进制不在 e1web/）
+adb -s 9bf85236432e9459 shell 'ls -l /mnt/sdcard/e1-linux/vmpc/vmpc-headless /mnt/sdcard/e1-linux/vmpc/lib/ld-linux-aarch64.so.1; ls -d /mnt/sdcard/e1-linux/vmpc/documents'
+
+# 4) 走 inetd API 重启 vmpc。POST 必须带 csrf=<token>：只带 ?token= 会 403 bad_csrf。
+#    token 只在设备内读取，不打印。start 的 POST 回包可能因 cap_log_loop 占住 CGI 管道而不结束，
+#    所以一律加 -T，并用第 5 步的 GET 判定，不要靠 POST 是否返回。
+adb -s 9bf85236432e9459 shell 'T=$(cat /mnt/sdcard/e1-linux/e1web/token); wget -q -T 8 -O - --post-data="action=stop&csrf=$T" "http://127.0.0.1:18080/api/vmpc"; echo'
+adb -s 9bf85236432e9459 shell 'T=$(cat /mnt/sdcard/e1-linux/e1web/token); wget -q -T 8 -O - --post-data="action=start&csrf=$T" "http://127.0.0.1:18080/api/vmpc"; echo'
+
+# 5) 判定：GET status 要 token；alsa: 行给协商值
+adb -s 9bf85236432e9459 shell 'T=$(cat /mnt/sdcard/e1-linux/e1web/token); wget -q -T 8 -O - "http://127.0.0.1:18080/api/vmpc?token=$T"; echo'
+adb -s 9bf85236432e9459 shell 'grep -E "vmpc-headless start|alsa:|METRIC" /tmp/e1-vmpc/vmpc.log | tail -6'
+# 期望：rate=44100 frames=512；alsa: buffer=4410 frames (100.00 ms) period=882 frames (20.00 ms)；METRIC 行 xruns=0 werr=0
+
+# 6) 失败回滚（换回备份后重复第 4 步）
+adb -s 9bf85236432e9459 shell 'cp -p /mnt/sdcard/e1-linux/e1web/vmpcctl.sh.bak-20261209-132302 /mnt/sdcard/e1-linux/e1web/vmpcctl.sh'
+```
+
+非侵入对照法（13:30 用过：不改设备文件、只在隔离状态目录跑一次引擎，测完自清）：
+
+```sh
+P='E1_VMPC_STATE=/tmp/e1-vmpc-probe E1_VMPC_MIDI_FIFO=/tmp/e1-vmpc-probe-midi.fifo E1_VMPC_CTL_FIFO=/tmp/e1-vmpc-probe-ctl.fifo E1_VMPC_METRICS=5'
+adb -s 9bf85236432e9459 shell "$P E1_VMPC_LATENCY_US=100000 sh /mnt/sdcard/e1-linux/e1web/vmpcctl.sh start"
+adb -s 9bf85236432e9459 shell 'sleep 45; grep -E "alsa:|METRIC" /tmp/e1-vmpc-probe/vmpc.log | tail -3'
+adb -s 9bf85236432e9459 shell "$P sh /mnt/sdcard/e1-linux/e1web/vmpcctl.sh stop"
+adb -s 9bf85236432e9459 shell 'rm -rf /tmp/e1-vmpc-probe /tmp/e1-vmpc-probe-midi.fifo /tmp/e1-vmpc-probe-ctl.fifo'
+```
+
+本轮在 144 上做过的离线参数验证（桩程序，**不是**真机）：
+
+```sh
+mkdir -p /tmp/vmpc-argcheck/{bin,docs,state}
+# 桩：printf '%s\n' "$@" > /tmp/vmpc-argcheck/argv; sleep 20   →  /tmp/vmpc-argcheck/bin/vmpc-headless
+env E1_VMPC_BIN=/tmp/vmpc-argcheck/bin/vmpc-headless E1_VMPC_DATA=/tmp/vmpc-argcheck/docs \
+    E1_VMPC_STATE=/tmp/vmpc-argcheck/state sh e1web/vmpcctl.sh start
+grep alsa-latency /tmp/vmpc-argcheck/argv      # 默认 → --alsa-latency-us=100000
+# E1_VMPC_LATENCY_US=250000 → 250000 ；E1_VMPC_LATENCY_US=12x → 回落 100000
+```
+
+启动器闲置阈值的临时缩短（真机调试用，**不动文件**）：
+
+```sh
+# 设备侧以 E1_LAUNCHER_IDLE=<秒> 启动一次启动器实例即可（run.sh:54-55 读该变量）
+# 判定：/tmp/e1launcher.log 出现 "qml: idle <N>s reached: returning to native"
+```
+
+### 14.10 已验证 / 未验证（13:30 事实版）
+
+**已验证（真机命令与输出，见 14.11）**
+
+- 设备端 ALSA 按 100 ms 协商成功：`alsa: device=hw:0,0 buffer=4410 frames (100.00 ms) period=882 frames (20.00 ms)`，`rate=44100 frames=512`。
+- 部署链路：设备备份 → 推送 → `chmod 755` → 设备侧 `sh -n` rc=0 → 设备 md5 与工作区 md5 完全一致（`e97ecb5e7a7ad4f8b9a074f3d8ac45af`）。
+- 经 inetd API 的 stop/start 生效，`GET /api/vmpc` 回 `running:true pid=20704 error:""`，marker 门控能扫到引擎、`/proc/<pid>/fd` 显示独占 `/dev/snd/pcmC0D0p`。
+- 120 s 静默运行内全部 METRIC 行 `xruns=0 werr=0`；50 ms 对照段（20 s）同样 `xruns=0`。
+- 设备启动器闲置阈值仍是 **300 s**（`/userdata/system/launcher/run.sh:69`），未被本次改动触碰；未重启设备、未动系统服务。
+- 144 仓库侧：`sh -n e1web/vmpcctl.sh` rc=0，ASCII/LF/755，`git status` 只有预期的 `M docs/handoff.md`、`M e1web/vmpcctl.sh`。
+
+**已验证（主机侧，非真机）**
+
+- 08:55 桩测三种取值（100000 默认 / 250000 覆盖 / 非法回落）；该桩针对已作废的 189 行版，仅作历史留痕。
+- 开机 hook 与闲置逻辑的**代码事实**（14.3/14.4 的行号）。
+
+**未验证 / 待办**
+
+- 100 ms 下的 **32 音压力**（`--stress`）与真人连打听感：本轮只跑了 `noteOns=0 active=0` 的静默段。
+- 闲置回原生时 vmpc 是否继续占用声卡（P3 缺口，仍未处理，仍未改 `hook/SogouE1`）。
+- `POST /api/vmpc` 的 start 回包为何不结束（疑 `cap_log_loop` 子 shell 继承 CGI 管道 fd，14.11 现场已记录），以及启动器按钮在真机上的实际等待表现。
+- 144 之外的 `api.sh` / 启动器 drift 何时回写仓库（14.6）。
+- padwolf 18091 端到端、VMPC web 控制页、RemoteFM1 离线包：本仓库内**无证据**，状态如 14.5。
+
+### 14.11 P0 真机部署实测（2026-12-09 13:20–13:30，Windows 本机 adb）
+
+**先推翻一条前提**：设备上的 `/mnt/sdcard/e1-linux/e1web/vmpcctl.sh` 不是仓库那份的旧版，而是
+**更新的另一条血缘**——282 行 / 11299 B / md5 `7f38d84755edafb56d4691d87a7f80ed` / mtime Dec 8 06:17，
+里面已有：独立引擎树 `VMPC_HOME=/mnt/sdcard/e1-linux/vmpc` + 自带 loader 隔离
+（`ld-linux-aarch64.so.1 --library-path`，第 63–65、79–80 行）、`--frames=512`（74 行）、
+默认 `E1_VMPC_LATENCY_US:-50000`（原 71 行，**不是内置 20 ms**）、`volup/voldown/volume` +
+`--gain-file`、以及 `METRICS`/`--quiet-midi`/`trim_file`/`cap_log_loop` 日志封顶。
+仓库那份 189 行版把 `BIN` 默认推成 `$SELF_DIR/vmpc-headless`，而设备上
+`/mnt/sdcard/e1-linux/e1web/vmpc-headless` 不存在 → **照原计划推会 `die no_server`，vmpc 直接起不来，
+并顺带丢掉 volume 控制与日志封顶**。所以 08:55 的 8 行改动作废，改为「设备为基线」的反向同步。
+仓库 git 历史只有 180 行的 blob（`99546de7…`），全仓库 `grep E1_VMPC_HOME|E1_VMPC_METRICS|volup` 零命中，
+证实这条新线性从未回写仓库。
+
+**执行序与证据**
+
+1. preflight：设备 `9bf85236432e9459 device`；`uname` `Linux rockchip 4.4.143 #7 SMP PREEMPT aarch64`；
+   无 `getprop`；`/proc/asound/cards` card0 = `rockchip,rk3308-acodec`（另有 card1 pcm、card2 pdm-mic、
+   card7 Loopback）；固件身份 `/usr/bin/SogouE1` md5 `becf023dd30a7e82f9b8e78c104d6129`
+   （sha256 前缀 `802e70e60bb8ca4e`）、`/usr/bin/SogouLunch.sh` md5 `6a56054a3b31884a83794f77d852a64f` —— 均未触碰。
+2. 非侵入对照（先不改文件，用设备自己的脚本 + env 覆盖 + 隔离 `/tmp/e1-vmpc-probe` 与独立 FIFO）：
+   100 ms → `alsa: buffer=4410 frames (100.00 ms) period=882 frames (20.00 ms)`，45 s 内
+   `cpu=36.1%→13.3% rss=83.4MB temp=28.2–33.6C xruns=0 werr=0 render_max=4.66ms`，
+   blocks 86.2/s（=44100/512，自洽）；50 ms → `buffer=2205 frames (50.00 ms) period=735 frames (16.67 ms)`，
+   20 s 内 `xruns=0`。跑完 stop（`released=1`）→ marker 门控扫描无残留 → 删探针目录/FIFO →
+   设备 md5 仍是 `7f38d847…`。探针期间唯一遗留是启动器轮询 `status` 时 `mkdir -p` 出的空 `/tmp/e1-vmpc`（既有行为）。
+3. 反向同步落盘：设备 282 行版 → 144 `/home/doro/tmp/vmpcctl.device-7f38d847.sh` → 派生
+   `vmpcctl.merged-100ms.sh`（`diff` 对基线只 1 行，`sh -n` rc=0）→ 本机加注释校正 →
+   写回 `/home/doro/E1-dev/e1web/vmpcctl.sh`（**286 行 / 11619 B / md5 `e97ecb5e7a7ad4f8b9a074f3d8ac45af`**，
+   ASCII、LF、755、`sh -n` rc=0；`git diff --numstat` 对该文件 = 122 insertions / 16 deletions
+   （因为是整份替换）。
+4. 设备部署：`cp -p` → `vmpcctl.sh.bak-20261209-132302`（11299 B，Dec 8 06:17 时间戳保留）→ `adb push` →
+   `chmod 755` → 设备侧 `sh -n` rc=0 → **设备 md5 `e97ecb5e7a7ad4f8b9a074f3d8ac45af` 与工作区逐字节一致**。
+5. API 重启：POST 只带 `?token=` → **403 `bad_csrf`**（`api.sh:981` 的 `has_csrf` 门，POST 要 `csrf=`，
+   GET 才要 `token=`；`api.sh:977-986`）。改 `--post-data="action=stop&csrf=$T"` 后成功。
+   start 的 POST 回包不结束，`-T 8` 断开后引擎仍在（pid 20704 由 setsid 起、ppid=1）。
+6. 结果：`/tmp/e1-vmpc/vmpc.log` → `vmpc-headless start: … frames=512 rate=44100`、
+   `alsa: device=hw:0,0 buffer=4410 frames (100.00 ms) period=882 frames (20.00 ms)`、
+   `created midi fifo /tmp/e1-vmpc-midi.fifo`、`created ctl fifo /tmp/e1-vmpc-ctl.fifo`；
+   METRIC t=60 s `cpu=12.2% rss=83.4MB temp=31.4C blocks=5174 xruns=0 werr=0 render_max=5.57ms`；
+   METRIC t=120 s `cpu=11.1% blocks=10342 xruns=0 werr=0`。`GET /api/vmpc` →
+   `{"ok":true,"running":true,"pid":20704,"alsa":"hw:0,0","root":"/mnt/sdcard/e1-linux/vmpc/documents","released":0,"gain":100,"error":"","activity":0}`。
+   日志封顶侧：`documents/vmpc.log` 40,057 B（远小于 `LOG_MAX=262144`），`/tmp/e1-vmpc/vmpc.log` 1,023 B，
+   `cap_log_loop` 子 shell 在跑（pid 20749）。
+7. 闲置：设备 `/userdata/system/launcher/run.sh:69` `IDLE=${E1_LAUNCHER_IDLE:-300}`、
+   `qml/main.qml:43` `idleLimit` 兜底 300 —— **300 s 不变**，与本次改动无关。
+
+**顺带挖到的一个既有缺陷（未修，需单独决定）**：`vmpcctl.sh:201` 的
+`cap_log_loop "$p" </dev/null >/dev/null 2>&1 &` 是 `vmpcctl.sh` 的子 shell，只重定向了 0/1/2，
+**fd 11/12 仍指向 CGI 的管道**（`ls -l /proc/20749/fd` 实证 `pipe:[51906]`）。于是 api.sh 里
+`vout=$(sh "$BASE/vmpcctl.sh" start)` 永远等不到 EOF，`POST /api/vmpc` 的挂断行为取决于客户端超时——
+启动器那个「启动 VMPC」按钮大概率会等到自己超时才刷新。修法候选（都属设备侧第二处改动，未经用户口径不动）：
+用 `setsid` 另起一个干净进程跑封顶循环，或 `cap_log_loop "$p" 11>&- 12>&-` 之类显式关继承 fd，
+或改 api.sh 用 `-T` + 事后 GET 判定。
+
+**回滚（一条命令）**：
+
+```sh
+adb -s 9bf85236432e9459 shell 'cp -p /mnt/sdcard/e1-linux/e1web/vmpcctl.sh.bak-20261209-132302 /mnt/sdcard/e1-linux/e1web/vmpcctl.sh; md5sum /mnt/sdcard/e1-linux/e1web/vmpcctl.sh'
+# 期望回到 7f38d84755edafb56d4691d87a7f80ed，然后按 14.9 第 4 步用 csrf POST 重启 vmpc
+```
+
+---
+
+## 2026-12-09 15:00–15:45 · padwolf 页面精简 / 启动器 Padwolf 按钮 / idle 口径修正（真机已验）
+
+未 commit、未 push、未重启设备、未改系统服务。两次安装各自留了备份：
+`/userdata/e1-install-backup/20261209-152328`（首次 15 件）、
+`/userdata/e1-install-backup/20261209-153456`（只改 api.sh 的第二次）。
+仓库 ↔ 设备 md5 一致：`main.qml e343f039…`、`HomePage.qml 5a22d62b…`、
+`api.sh 4e7c0a44…`、`padwolfweb.sh ba787ba3…`、`vmpcweb.sh a9eabcf5…`。
+
+### 1. padwolf 页面精简（按范围修正：保留 "Keep going"）
+
+核实事实：**之前未实施**。`.144:/home/doro/padwolf_work/` 只有原始镜像 + `prepare.py`，
+设备 `/mnt/sdcard/padwolf/index.html` 仍是 157,478 B 的原版，也没有任何裁剪记录。
+
+改法三层（全程离线，不依赖构建机）：SSR HTML 从 "Why Padwolf" 起截到页尾；RSC flight
+里这些区块对应的 `T<hex>,` 行就地中和（`self.__next.f.push` 的分帧结构不破）；再注入一段
+运行时 guard（script + CSS，`var BAN = ["Why Padwolf","Want to make beats on your phone",
+"Frequently Asked Questions"]`），防客户端 hydration 把区块画回来。
+
+最终保留顺序：标题/H1 区 → **Keep going**（含 `/808-drum-machine/` 链接与其依赖脚本、样式）
+→ 注入的 guard。被删的是 "Why Padwolf" 整段及其之后除 Keep going 以外的内容，以及只有这些
+段落才引用的链接/脚本/模块/图片。
+
+验证：`GET http://192.168.2.194:18091/` → 200、134,372 B（−23,106 B / −14.7%），
+`__next.__PAGE__.txt` 8,185 B（−5,256 B）；app 区逐字节与原版相同（16 pad、状态行、
+导出/上传、紧凑布局都在）；渲染 DOM 只剩 H1 + Keep going、footerCount=0；61 个资源请求
+零 4xx/5xx，逐个候选 URL 均 200，Keep going 的链接不是死链。整份 HTML 里 "Why Padwolf"
+只剩 guard 数组里那 1 处字符串（非渲染内容）。
+
+复核（同日 15:50，直接与设备自己的裁剪前备份对比）：备份在
+`/mnt/sdcard/padwolf/pre-trim-backup-20261209-150019/`（`index.html` 157,478 B、
+`__next.__PAGE__.txt` 13,441 B），上面两个差值就是相对它算的。CSS 侧零改动：三份
+`<style>` 前后字节数完全相同（613 + 14,235 + 67,893 = 82,741 B），`@media` 71 次、
+`grid-template-columns` 1 次、"compact" 12 次都不变 —— 320 px 紧凑布局、16 pad 网格、
+状态行、导出/上传是原样保留。真正少掉的只有页尾 `<footer>`（1→0）、被删段落里的营销
+文案（"16 pad" 提及 18→12、"Export" 4→2）与 flight 里中和掉的行（内联脚本
+43,135 → 40,213 B；块数 29 → 30 是新增的那段 guard）。
+
+### 2. 启动器 Padwolf 按钮
+
+- `launcher/qml/pages/HomePage.qml`：第四行 y=226（296×52，与 drum/vmpc/shuffle 同几何），
+  名称左、状态+端口右（`padwolfRight`，端口固定显示 `:18091`，不显示 IP），
+  `border.color` 在运行中/启动中/停止中时高亮 `#2e5d43`，交互走同一个 `TapArea`
+  （`onActivity`/`onContact`/`onTapped`）。位置在 ShuffleDrummer 之下、底边 278 < 320。
+- `launcher/qml/main.qml`：`padwolfRunning/Busy/Getting/Err/Port` +
+  `padwolfLabel/padwolfColor/padwolfAddr/padwolfGet/padwolfToggle`，首页切回与 8 s 轮询里
+  各刷一次；`onPadwolfClicked: { win.resetIdle(); win.padwolfToggle() }`。
+- `e1web/api.sh`：`/api/padwolf` 门（GET 要 token、POST 要 csrf、其它 405）+ 处理器
+  （`sh e1-padwolfctl.sh start|stop` 后**总是**重新读 `status` 再回 JSON）。
+
+**真机挖到并修掉的缺陷**：`e1-padwolfctl.sh status` 把所有键印在**一行**
+（`running=1 pid=N port=18091 user=root root=… state=…`），而处理器的 `pget` 用
+`sed "s/^key=//p"` 按行首匹配 —— 于是 `running` 取到的是 `1 pid=4127 port=…` 整串、
+永远 ≠ `1`，其它键全为空。表现就是：**按钮永远显示"未启动"，第二次点击又会发一次
+start**。修法：`pget` 先 `tr ' \n' '\n\n'` 拆 token 再匹配，并给两处 ctl 调用补
+`</dev/null`（CGI 的 stdin 是那条 socket，不能让子进程读走）。
+
+按钮↔实况各验一次（`/tmp/e1-input-check --swipe 160 252 162 252 200`，2 px 位移躲过
+TapArea 的 10 px 位移否决；0 位移的假 swipe 不会产生 clicked，这是之前点不动的原因）：
+
+- 运行中(pid 4127) → 点一次 → `running=0`、18091 无监听、api `running:false`；
+- 停止 → 再点一次 → `running=1 pid=31982`、18091 监听、页面 200、api `running:true`。
+- 布局/翻页未破：注入的 2 px 点击没有触发任何 `[nav]`，右滑进工具页仍正常
+  （`[nav] page=1 offset=0` / `page=0 offset=320`）。
+- 设备本机 QML 套件（真字体、`/userdata/system/launcher`）：
+  `Totals: 22 passed, 0 failed` + `QML_SUITE_OK`，含新增 `test_home_padwolf_row`；
+  在 .144 桌面上失败的两条字体度量用例（`test_tools_ftp_address_fits`、
+  `test_two_line_rows_do_not_overflow`）在设备上通过。
+
+### 3. idle 回原生口径
+
+口径（写进代码注释）：`max(lastTouch, lastNet) + IDLE` 到期才回原生，`lastNet` 取的是
+api.sh 回包里的 `activity` 字段，即四个"用户主动操作"源的**最新时刻**：
+
+1. `/tmp/e1-activity` —— api.sh 只对**非 loopback** 对端盖章（socket inode →
+   /proc/net/tcp{,6} 查对端，`0100007F` 直接丢弃）；
+2. `/tmp/e1-act-padwolf` —— padwolfweb.sh 只在 `POST /e1/*`、`GET /e1/export`、
+   `GET|HEAD /|/index.html|/exports/` 时盖章，`/e1/status`、`/e1/log` 一律不盖；
+3. `/tmp/e1-act-vmpc` —— vmpcweb.sh 只在 `/control` 的 action ∉ {status,detail} 与
+   `GET /` 时盖章，页面每 1.5 s 的 `/detail` 轮询不盖；
+4. `/tmp/e1-drum-state.json` 的 mtime（drumd 的 hit/activate/params 落盘点），
+   并对时钟漂移做钳制（未来时刻不计入）。
+
+`noteNet()` 单调（只增不减），轮询再多也不会把 `activity` 推到"现在"，所以不会被
+状态轮询永久续命；同时 idle 的 1 s 计时器逻辑未动，闲置仍会触发。
+
+真机证据（一次性实例 `E1_LAUNCHER_RT=/tmp/e1idle-test E1_LAUNCHER_IDLE=20`，与屏上实例共存；
+第二块 UI 拿不到 DRM master，故用一个只在 /tmp 的 run.sh 副本经 `E1_SKIP_DRM=1` 跳过那条
+断言，被测的 main.qml/api.sh/两个 CGI 都是已部署原件；副本已删）：
+
+- 只轮询：`idle 8s reached … (touch=1796802002 net=0 now=1796802010)` → `[exit] native
+  reason=idle` → `qmlscene pid=2841 exit=42`，42 号契约生效、`/tmp/e1idle-test` 自清；
+  期间屏上实例每 8 s 一轮（6 条 loopback 请求）却完全没有给它"续命"。
+- 聚合值冻结：连着两次 loopback 读 `activity` 都是 1796801747（age 209→215），
+  一次 LAN 打开 padwolf 页 → 1796801956，一次 LAN 打开 vmpc 页 → 1796801958。
+  四个源各自独立可归因，`/tmp/e1-drum-state.json` 空闲 11 s mtime 不变（14:44）——
+  证明 drumd 静默时不喂计时器。
+- 持续操作 > 阈值：padwolf 页连续 12 次 LAN 访问（1796802132→1796802182，50 s = 2.5×阈值），
+  实例始终存活、日志无 idle 行。
+- 停止操作 → 正常回原生：`idle 20s reached … (net=1796802174 now=1796802194)` → `exit=42`。
+  注意 `net` 比最后一次真实操作旧 8 s —— 计时器读的是"最近一次轮询送达的 activity"，
+  所以回原生最多比 `最后操作 + IDLE` 早一个轮询周期（≤8 s；IDLE=300 时占比 2.7%）。
+- 回原生是否会误停项目：`/userdata/system/SogouE1` 的 `stop_web_audio()` 未改动，只调
+  `control.sh stop` + `stop-drum.sh`（只杀 drumd 与 BLE 桥），两者都不提 padwolf/vmpc ——
+  改前改后 padwolf 的 18091 与 vmpc 都不会被原生回退停掉。**改前**的问题是：padwolf/vmpc
+  页面上忙碌、启动器却只看到 loopback 轮询，300 s 后照样回原生并把 drumd 桥拆掉；
+  **改后**这些真实操作会把计时器按住，只有真的没人动了才回退。
+
+### 仍待现场确认
+
+1. 320×320 实屏外观（`/dev/fb0` 在 DRM 输出下全零，远程截不了图）：Padwolf 行的
+   状态/端口两行是否顺眼，是否与 ShuffleDrummer 行视觉一致。
+2. padwolf 实际出声、MIDI/BLE 配对、导出落盘（页面/接口都通，声音需人耳）。
+3. `https://feedback.padwolf.app/` 头部外链按原样保留（外部依赖，未删）。
+4. payload 元数据里仍留 FAQPage JSON-LD（不影响渲染，删它要动 flight 结构）。
+5. 仓库与设备存在漂移：`vmpcAddr()` 设备返回 `:18097`，而仓库用例原本期望 `hw:0,0`，
+   已把用例改成设备行为；`vmpcweb.sh` 在本次之前仓库里没有副本。
+
+## 2026-12-10 08:20 · 闲置回原生后蓝牙"被关闭"：根因是原生侧重开射频无重试，启动器加交接自愈守卫（真机已验）
+
+**现象**：用户反馈启动器闲置 300 s 自动转入原生系统后蓝牙被关闭，要求蓝牙一直保持开启。
+
+### 排查事实（逐条，都带出处）
+
+1. **启动器侧没有任何关蓝牙的动作**。闲置退出链是：`qml: [exit] native reason=idle`
+   → qmlscene 退 42 → hook `/userdata/system/SogouE1`（3008 B，md5
+   `12c17f058e879894901584b1f56e0318`，本次未改）写 `/tmp/e1launcher.session-native`
+   并执行 `stop_web_audio()` —— 该函数只在 `/tmp/e1-cmd.fifo` 或 `/tmp/e1-drum.cmd`
+   存在时调 `control.sh stop` + `stop-drum.sh`，全文件零条蓝牙语句（无 rfkill、无
+   `svc bluetooth disable`、无 kill bluetoothd）。`run.sh` 的 `cleanup_ui` 只杀自己的
+   qmlscene 与 keep-alive 子 shell，然后 `rm -rf $RT`。`bt-up.sh`（md5
+   `4663e9694c6cb2eaf435ec019f38d10c`）、`e1-ble-midi-bridge.sh`（cleanup 只杀自己的
+   BT_PID/TEE_PID/AWK_PID/READER_PID，不 `power off`）、`api.sh`、`poweroff.sh` 全部
+   审过，都是"只起不停"。
+2. **关蓝牙的是原生应用自己的重开流程**。`/usr/lib/libDeviceIo.so` 里有
+   `rk_bt_init` / `rk_bt_deinit` / `rk_bt_control` / `led_bt_close`，内嵌命令串可见：
+   `echo 0 > /sys/class/rfkill/rfkill0/state` + `usleep 10000`（10 ms）、
+   `cat /usr/bin/bt_init.sh | grep rtk_hciattach`（一次 attach，无重试）、
+   `/usr/libexec/bluetooth/bluetoothd -C -n -d -E &`、`hciconfig hci0 up/down/piscan/
+   noscan/class`、`bluealsa --profile=a2dp-source`；开蓝牙前会先杀掉在跑的
+   bluetoothd/attach。真机日志印证：我们的 attach 在交接那一刻打出
+   `signal term.` / `Restore TTY line discipline`。
+3. **设备实测的两次量级**：
+   - 正常交接：每次都有约 7–14 s 的 `hci0=no bd=none` 窗口（1 Hz 采样
+     `/tmp/e1-btsample2.log`）——活着的 BLE MIDI 链在这个窗口必然掉。
+   - 故障注入（不放守卫）：原生应用接管后再手工 `rfkill0=0/1` 把控制器打残，连续
+     12 次采样（78 s）全是 `hci0=no attach=none bd=8424`，原生应用**从不补救**，
+     适配器和 `bd_addr` 就此永久缺失。 vendor 脚本（`SogouInitBT.sh`、`bt_init.sh`、
+     `bt_realtek_start`、`bt_load_rtk_firmware`）都是 2 s 的 rfkill 周期，而编译进去
+     的路径只有 10 ms——控制器留在 1.5 Mbaud 上、掉电只有 10 ms，就容易出现
+     `OP_H5_SYNC Transmission timeout` → `open bt server error: rtk_hciattach failed!`
+     （无重试，终态）。
+4. `dumpsys bluetooth_manager` 在本平台不存在（Android 专用）。等价证据改用
+   `/sys/class/rfkill/*`、`/sys/class/bluetooth`、`hciconfig -a`、
+   `bluetoothctl show/devices/info`、`ps`、`/tmp/e1launcher.log`、`/userdata/log/e1.log`。
+
+### 改动（只一个文件，不动厂商路径、不装服务、不改系统服务）
+
+`launcher/run.sh`（设备 `/userdata/system/launcher/run.sh`，md5
+`32d86164da5443d499cb861dc1850e79` 14990 B → `128ca11cb13801633d577f0fe35f8ddf` 17002 B）：
+
+- 新增 `bt_handover_guard()`（70–83 行）：交接后 +20 s、+40 s 各跑一次已安装的
+  幂等 `bt-up.sh`，`setsid` 脱离、自带轮数上限、子进程自行退出。可用
+  `E1_SKIP_BT_GUARD=1` 关闭，`$WEB/bt-up.sh` 不在就直接返回。
+- `cleanup_ui` 里在 `rm -rf "$RT"` 之前加 `[ "${UI_UP:-0}" = 1 ] && bt_handover_guard`
+  （100 行），用 `UI_UP` 门控：退出 75 的并发拒绝实例、从未拿到过屏幕的 QA 实例都
+  不会去动现网蓝牙栈。
+- 启动 UI 后置 `UI_UP=1`（363 行）。`IDLE=${E1_LAUNCHER_IDLE:-300}`（109 行）未动。
+
+### 部署与验证
+
+部署：`.144` 上 `launcher/install/stage.sh` 打 stage → 设备上
+`sh install.sh /tmp/e1-stage`，两次都 `INSTALL_OK`、`payload=ok files=15`、
+`key_strings=ok`（含 `check_key .../run.sh ensure_bt`），安装器备份
+`/userdata/e1-install-backup/20261210-080539`、`20261210-080955`。改动前的原始副本另存在
+`/userdata/bt-fix-backup-20261210/{run.sh,SogouE1.hook}`（故意放在安装器 prune 路径之外，
+已复核未被删除）。仓库未 commit、未 push；设备未重启。
+
+真机验证（临时 `E1_LAUNCHER_IDLE=25` 复现，测后恢复 300）：
+
+- 交接日志：`qml: [exit] native reason=idle page=0` → `qmlscene pid=… exit=42` →
+  `[hook] user requested native` → `[bt] handover guard round=1 hci0=1` →
+  `round=2 hci0=1`；新 attach pid 13950、bluetoothd 13794、`Powered: yes`、
+  SMC-PAD 仍 `Paired: yes Trusted: yes`。
+- 空转安全性：栈健康时手工 `sh bt-up.sh` 3 s 返回 rc=0，
+  `attach_before=13950 attach_after=13950`、`bd_before=13794 bd_after=13794`（不杀不重启）。
+- 无回归：`/tmp/e1launcher/token.js` 仍是 `var IDLE = 300;`，`wlan0`
+  `inet addr:192.168.2.194`，`/api/status` 正常应答，无残留进程，声卡互斥与网络逻辑
+  代码零改动，`diff` 备份与现网文件只有上述三处。
+
+### 遗留风险
+
+1. 厂商那次 10 ms rfkill 微周期 + 单次 attach 仍在，交接瞬间约 7–14 s 内**已连接**的
+   BLE MIDI 仍会掉——不改厂商二进制无法物理避免；保证的是适配器与服务恢复、配对保留，
+   手柄重连即可用。
+2. 守卫只覆盖交接后 40 s（两轮）。若原生 UI 被人为关掉蓝牙，超出窗口就不会再被拉起。
+3. 若原生侧后续把蓝牙做成"必须关"，守卫会在窗口内又把它开回来（预期行为，但需知晓）。
+4. 带 SMC-PAD 通电状态下的现场重连仍待人工确认一次。
