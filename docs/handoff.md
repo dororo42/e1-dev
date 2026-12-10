@@ -1997,3 +1997,140 @@ shim 仍留在 `tools/`，只作为"必须使用宿主头文件"时的兜底。
 验证：Rust 12/12、Python 131（1 skipped）、installer selftest OK、drumd 1924 checks/0 failures、
 shell 语法 OK、`cargo fmt --check` OK。QML host runner 为 20 passed / 2 failed，这两项在修改前的
 HEAD 上同样失败（字体度量差异），不是本轮回归；设备侧历史基线为 22/0。
+
+## 2026-12-10 22:50 · ShuffleDrummer 永久"启动中"死锁修复上机 + Web MIDI shim 接线与部署矩阵补口（真机已验）
+
+用户报"ShuffleDrummer 一直显示启动中、点按钮无法停止"。本轮把根因链挖到底并分三层修复、上机验证，
+随后闭环 Web MIDI 接线（shim 文件 + 页面标签），并把这类"页面缺资产但自检说不清缺哪个"的漏洞从
+部署链路上堵死。设备与仓库 54/54 逐字节一致，`origin/main` = `9f6a475`。
+
+### 根因（三层叠加，服务端那层才是死锁）
+
+| 层 | 事实 | 证据 |
+| --- | --- | --- |
+| 服务端死锁（真正卡点） | `api.sh` 用命令替换 `sout=$( sh xctl.sh start … )` 捕获控制脚本输出；busybox ash 1.27.2 上"后台化的 shell 函数"（`cap_log_loop &`）是一个**永不 exec 的 fork**，继承命令替换管道的写端（真机看到 fd 11/12 仍开）→ `api.sh` 卡在 `pipe_wait` → HTTP 响应永不发出 → launcher 的 XHR 回调永不执行 → `shuffleBusy` 永久 true，此后连 stop 都被前端吞掉 | 真机 `/tmp/exp-fd.sh` 复现矩阵；`/tmp/verify-fd.sh` 修后 `VERDICT_START/STOP/START2=PASS`、裁剪器 `pipes=0` |
+| 就绪竞态 | `sleep 1` 是固定就绪窗口，而 e1rs 1.2 MB 在 /mnt/sdcard 上冷读一次就超过它；过期后失败分支反过来 TERM 掉正要起来的引擎，报**假** `bind_failed` | 改 6×0.5 s 有界轮询后，冷启-停-启各 1–2 s 正常返回；`/tmp/verify2.sh` reader 首点 rc=0 / 1.6 s |
+| 客户端无上限 | 除 `post()` / `radioGet()` / radio 探测外，其余行与轮询都没有超时上限；服务端不回就永久挂行 | 已给 XHR 上限：动作 25000 / 轮询 8000 / volStep 5000 ms，`ontimeout` 清 busy 并提示"再点一次确认真实状态" |
+
+关键反直觉点：**显式关 fd 不管用**。`cap_log_loop 3>&- 4>&- … 15>&- &` 在真机上仍然握住管道；
+只有经 exec 的程序才释放（ash 把这些管道标 CLOEXEC）。所以写法固定为
+`setsid sh logcap.sh …` / `setsid sh -c …`，并把共享日志裁剪器抽成 `e1web/logcap.sh`。
+
+### 改动与真机 md5
+
+| 文件 | 真机 md5 | 作用 |
+| --- | --- | --- |
+| `e1web/shufflectl.sh` | `e0cdc531e84b305b9a36250996d4c50d` | exec 化裁剪 + ≤3 s 有界就绪轮询 |
+| `e1web/readerctl.sh` | `00f4e507e0f6640a229e476c887cb1ee` | 同上 |
+| `e1web/vmpcctl.sh` | `2893ae8a2c8cda2f8311798650cc1b55` | 同上 + `trim_file` 先 `[ -f ] \|\| return 0` |
+| `e1web/control.sh` | `313667eafa4f730d266a15b13c65b98b` | cmd-fifo 写入改 exec 出的 setsid 子进程 |
+| `e1web/logcap.sh` | （新增，随矩阵上机） | 三 ctl 共用的日志裁剪器；`-watch` 按引擎名识别，不碰状态文件 mtime |
+| `launcher/qml/main.qml` | `4dd2fedbf8a7a237b1596774f53f10e1` | XHR 上限。**已暂存未生效**（见下） |
+| `.gitattributes` | — | 文本源强制 `eol=lf`、二进制标 `binary`、两份 baselines 保 CR |
+| `e1web/selfcheck.sh` | `39495e146e61ed067d4e77a6105829c4` | S19 改为逐项点名 + 接线判定 |
+| `launcher/install/targets.conf` | — | 第 54 行：`experiments/e1rs/web/e1-midi-shim.js\|/mnt/sdcard/e1-linux/shuffle/webroot/e1-midi-shim.js\|644` |
+| `launcher/install/install.sh` | `d5f14f8767dc13ceba2168e2ff226d7a` | `mkdir -p` 目标父目录；非致命 `webroot_midi_shim=wire=…` 报告 |
+| `experiments/e1rs/deploy-webroot.sh` | 主机侧 md5 `af7fd7d8fc5053c45f9a1aebe8b223a7` | 新增 `MODE=shim-only`：只补 shim 文件与页面标签，不动其余 675 个镜像文件 |
+
+Web MIDI 接线结果：`webroot/e1-midi-shim.js` = `14e10c7a2c650d2c34698c7392e1665b`（3134 B，与仓库逐字节
+相同）；`webroot/index.html` 从 `3608182f09a6e9d7c21b33e0e85d2a51`（171278 B）变为
+`9e3cb8a787c009987ea705ca1f2fdfb0`（171318 B），差值恰为 `<script src="/e1-midi-shim.js"></script>` 的 40
+字节，注入点在 `</head>` 之前、e1rs 运行时注入的 PWA 标签之外。改前页备份在
+`/mnt/sdcard/e1-linux/shuffle/index.html.bak-20261210-214554`（服务根之外，不被 install 剪）。
+
+### 提交与部署
+
+- 提交（旧 → 新）：`3976487`（exec 化 detach）→ `1ef075e`（XHR 上限）→ `158f7e1`（.gitattributes）→
+  `545762f`（shim 进矩阵 + install 报告）→ `0bfa087`（S19 点名 + MODE=shim-only）→ `99c698d`
+  （相对临时文件名）→ `895d31a`（改 perl）→ `9f6a475`（补 already-wired 分支与 cygpath）。
+- 装机：`INSTALL_OK files=54 backup=/userdata/e1-install-backup/20261210-215554`，
+  `key_strings=ok`、`webroot_midi_shim=wire=present`、`port_listen=yes:18080`、
+  `launcher_pid=846 (running UI is not restarted by this deploy)`；`SELFTEST_OK (matrix, success, tamper,
+  rollback, lock, stager refusals)`。
+- 对齐：54 行载荷设备 md5 == 仓库 md5，`same=54 differ=0 missing=0`（表在
+  `C:\droidlink-tmp\repo54.txt` / `dev54.txt`）。
+- 标签：`deploy-2026-12-10b` → `158f7e1`，`deploy-2026-12-10c` → `9f6a47571918c1561aa55bc0927dac3abaa1362e`。
+- 推送路径：`.144` 直连 GitHub 的 gost CONNECT 仍会偶发 503（§14 记过，按瞬时故障重试即可）；本轮
+  主推送与远端复核从台架 `C:\droidlink-tmp\e1-deploy` 走，`git ls-remote origin main` =
+  `9f6a47571918c1561aa55bc0927dac3abaa1362e`，与本地一致。
+
+### 验证
+
+已机器实测：`bash -n` 全过、设备上 busybox `sh -n` 对 `selfcheck.sh` / `install.sh` 通过、QML 套件
+`22 passed / 0 failed`（改前改后同基线）、7 次真实 `POST /api/shuffle?token=…`（inetd :18080）全 HTTP 200
+且 0.5–2.5 s 返回、`GET /` 服务态 171772 B = 171278 + 40(标签) + 454(e1rs 注入的 PWA 标签) 且标签计数恰
+为 1、`GET /e1-midi-shim.js` → 200 / 3134 B、浏览器（`adb forward tcp:18199 tcp:18090` 后走
+`http://127.0.0.1:18199/`）实测 `window.__e1MidiShim === true` 且 `navigator.requestMIDIAccess()` 返回
+`e1-ble-midi` / "E1 BLE MIDI" / `state=connected`、页面 204 个资源请求里只有 4 个 404、
+`selfcheck.sh` → `SUMMARY pass=17 fail=1 skip=1`（唯一 FAIL 是既有的 `S09 midi_map mapped=14/16`，非本轮
+引入）、`hci0 … UP RUNNING PSCAN`、drumd 冒烟后已停且 `/proc/asound/card0/pcm0p/substatus/hw` 不存在
+（声卡已释放）、`drum.padwolf-state.json` mtime 仍是 Dec 9 14:24（未被刷新）。
+
+只能现场确认：启动器界面里 ShuffleDrummer 行"点一下真进 running、再点真 stop"；手机/平板打开镜像页看
+到 `E1 BLE MIDI` 且敲 SMPC 垫子有声音；闲置 300 s 自动回原生那条链路（本轮 `main.qml` 该分支未改逻辑，
+但没实测）。
+
+### 未生效与遗留
+
+1. **`main.qml` 要下次启动器重启才生效**：`run.sh` 第 197 行才把 qml 拷到 `/tmp/e1launcher`，
+   `watchdog_loop` 只 `wait "$QPID"` 不重启 qmlscene，且第 97–102 行拒绝并发 UI。判据：
+   `/tmp/e1launcher/main.qml` = `2ea98466…`（旧）、`/userdata/system/launcher/qml/main.qml` =
+   `4dd2fedb…`（新）。本轮没有重启 UI（会打断用户当前会话），也不重启设备。
+2. **`clients` 读数会虚高**：关掉验证用的浏览器标签、撤掉 `adb forward` 之后 `/api/state` 仍报
+   `clients:1`，而设备上 :18090 只有 TIME_WAIT、e1rs(pid 557) 只剩监听那一个 socket fd。说明 hub 没回收
+   异常断开的死订阅。功能无影响，但别把 `clients>0` 当"还有活客户端"的判据，真实性要看
+   `/proc/<pid>/fd` 的 socket 计数或 `netstat` 的 ESTABLISHED。Rust 侧 `hub.subscribe` 清理路径待复核。
+3. `S09 midi_map mapped=14/16` 仍待收口（恢复 `pad0=note:52 … pad15=note:67` 或在 `/drum` 页重置）。
+4. 4 个真缺资源：`/assets/perso/lvl6.png lvl7.png lvl8.png`、`/assets/tooltips/bubble-01-click-play.png`
+   —— 镜像抓取时就没抓到，**任何本地副本都没有**，需要重抓或接受 404 并记录。
+5. webroot 镜像本体（676 文件）不在 git 里，目前靠 `deploy-webroot.sh` 的文件计数 + 抽样 md5 兜底。
+
+### 本轮被更正的旧说法
+
+| 旧说法 | 更正 |
+| --- | --- |
+| 上一份回报里我写的"4 个 webroot 资产永久缺失" | 错读。那串 `missing index/shim/assets/main.js` 是旧版 S19 的**固定标签**，与真实缺失无关。实际只缺 `e1-midi-shim.js`，且仓库与设备旧备份都有同 md5 副本，可完全恢复；真正的 4 个缺失只有上面第 4 条那些抓取遗漏项。S19 已改成逐项点名，不会再误导。 |
+| 交接份 `2026-12-10-191459` 的「验证：Rust 12/12」 | **不成立**（只是未在本轮修）。HEAD 上 `cargo test` 里 `ticket::tests::concurrent_mint_has_one_final_ticket` 连跑 10 次全失败，而该测试在 tag `deploy-2026-12-10` 所指的 `8663805` 并不存在，所以当时的 12/12 与该测试无关。接手方要么修票据并发锁，要么改账，别沿用这个数。 |
+| 本文 §1 的"adb 只在这台机器（.144）上" | 已失效。adb 通道现在只在 Windows 台架 NUC-I5 `192.168.2.150`，`.144` 跑 `host-deploy.sh` 必然 `DEPLOY_FAIL device_not_ready`。正确链路是"构建/提交在 .144，推送在 Windows 克隆 `C:\droidlink-tmp\e1-deploy`"。 |
+| "设备上的 41 个文件与仓库漂移" | 不是内容漂移，是签出行尾。`git checkout-index -a -f` 会跳过 stat 一致的条目，`core.autocrlf=true` 的克隆改了 config 也不重刷，于是整片 CRLF 被当成差异。以 `.144` 为准比对；本轮已用 `.gitattributes` + 删后重 checkout 修好（残余 CR 只在 10 个 PNG 的天然 0x0D）。 |
+
+### 台架 / 主机环境坑（写脚本前先看这条）
+
+- Windows 上 `python3` 与 `python` 解析到 Microsoft Store 的 app-execution alias：`command -v` 通过，
+  实跑 exit 49 且**没有任何输出**，`set -eu` 下就表现为"静默死掉"。要么探测能不能跑
+  （`python3 -c 'pass'`），要么改用 perl（本机 `/usr/bin/perl` 可用，`Digest::MD5` 是核心模块）。
+- `MSYS_NO_PATHCONV=1` 下 `adb.exe` 既不认 `/tmp/…` 也不认 `/c/…`（`cannot stat`）。设备侧参数必须禁
+  用路径转换，主机侧文件就得用**裸相对文件名**或先 `cygpath -w`；同一脚本里两个方向要分开处理。
+- Git-Bash 里 `grep -c $'\r' file` 会退化成"整文件匹配"（`$"\r"` 是 locale 翻译，不是 ANSI-C 引用）。
+  判行尾用 `tr -dc $'\r' | wc -c` 或 `od -c`。
+- 设备 busybox 限制：无 `timeout` applet、`wget` 无 `--post-data`、`awk` 无 `strtonum`、`ps -o` 的数值
+  列不是 etime。POST 类测试从台架用 curl 打。
+- 设备镜像有域名锁：`src/main.js` 只允许 shuffledrummer.com / localhost / 127.0.0.1，用 LAN IP 打开会
+  换成 "unauthorized copy"。浏览器验证必须 `adb forward` 后用 `127.0.0.1`。
+
+### 回滚
+
+```sh
+# 只撤 Web MIDI 接线（期望 index.html=3608182f…，文件数 675）
+adb -s 9bf85236432e9459 shell "cp -p /mnt/sdcard/e1-linux/shuffle/index.html.bak-20261210-214554 \
+  /mnt/sdcard/e1-linux/shuffle/webroot/index.html && \
+  rm -f /mnt/sdcard/e1-linux/shuffle/webroot/e1-midi-shim.js && \
+  md5sum /mnt/sdcard/e1-linux/shuffle/webroot/index.html && \
+  find /mnt/sdcard/e1-linux/shuffle/webroot -type f | wc -l"
+
+# 重新接线（幂等，已接线也返回 DEPLOY_OK shim-only）
+cd /c/droidlink-tmp/e1-deploy && MODE=shim-only sh experiments/e1rs/deploy-webroot.sh 9bf85236432e9459
+```
+
+控制脚本回滚用 `*.bak-pre-158f7e1-*`（`ls /mnt/sdcard/e1-linux/e1web/*.bak-pre-158f7e1-*` 取时间戳）；
+整包回滚用归档 stage。注意 `install.sh` 跑完会把 `/userdata/e1-install-backup` 剪到只剩最新一代，
+手工 pristine 备份必须放在该目录之外——本轮归档在台架
+`C:\droidlink-tmp\prev-install-backup-20261210-144039.tar`（md5 `6588727324f1acc7a80904e3f550e641`）与
+`prev-install-backup-20261210-205342.tar`（md5 `e6d08beee3e6b0ecff846e1d5d30a82c`）。
+
+### 一条与本轮无关但要留档的设备事实
+
+设备在 2026-12-10 20:28:24 自行有序断电关机过：`/sys/fs/pstore/console-ramoops-0` 结尾是
+`rk816-bat: shutdown` + `rk808 1-001a: System power off`，无 panic / OOM / watchdog 痕迹。本轮所有命令
+里没有电源或重启写入，`control.sh` 也不含此类路径，**无法归因**，记录在此以免下次误判成软件问题。
+若再次出现，先取 `/sys/fs/pstore/console-ramoops-0` 与 `/proc/uptime`，不要先怀疑软件。
