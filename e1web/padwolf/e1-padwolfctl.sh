@@ -97,13 +97,28 @@ do_start() {
 
     printf '0.0.0.0:%s stream tcp nowait %s /bin/sh sh %s/padwolfweb.sh %s\n' \
         "$PORT" "$RUNAS" "$ROOT" "$ROOT" > "$CONF"
-    setsid sh -c "exec /usr/sbin/inetd -f -e $CONF >/tmp/padwolf-inetd.log 2>&1" </dev/null &
+    # P0-2: this inetd runs with -f (foreground) inside setsid and keeps the log
+    # open for the life of the padwolf page, so truncate once and then append --
+    # an O_APPEND writer is what lets a cap trim free space instead of punching a
+    # sparse hole.  launcher/run.sh also trims this path while the UI is up.
+    : >/tmp/padwolf-inetd.log 2>/dev/null || :
+    setsid sh -c "exec /usr/sbin/inetd -f -e $CONF >>/tmp/padwolf-inetd.log 2>&1" </dev/null &
     sleep 1
     pid=$(pidof inetd | tr ' ' '\n' | while read -r p; do
         tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q "$CONF" && { echo "$p"; break; }
     done)
     [ -n "$pid" ] || { echo "inetd failed to start" >&2; tail -5 /tmp/padwolf-inetd.log >&2; return 1; }
     printf '%s\n' "$pid" > "$PIDF"
+    # Ceiling that outlives this shell: bound it to the daemon pid.  This script
+    # is deployed under /mnt/sdcard/padwolf while logcap.sh lives in e1web, so try
+    # the e1web path first and fall back to a sibling copy.
+    pw_lc=/mnt/sdcard/e1-linux/e1web/logcap.sh
+    [ -f "$pw_lc" ] || pw_lc="$(dirname "$0")/logcap.sh"
+    if [ -f "$pw_lc" ]; then
+        setsid sh "$pw_lc" "$pid" /tmp/padwolf-inetd.log \
+            "${E1_LOG_MAX:-262144}" "${E1_LOG_KEEP:-65536}" \
+            </dev/null >/dev/null 2>&1 &
+    fi
     ip=$(ip -4 addr show wlan0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1)
     echo "padwolf on :$PORT pid=$pid user=$RUNAS state=$STATE_DIR url=http://${ip:-<no-ip>}:$PORT/"
 }

@@ -61,6 +61,17 @@ done
 # notification; both live in tmpfs, so an unbounded tail eats RAM over a long
 # session.  Past 128 KiB keep only the newest 64 KiB.  Best effort: a failed
 # rotation must never kill the bridge.
+#
+# Trim in place, never by rename.  `tail > tmp; mv -f tmp log` orphans the
+# writers that hold the old inode -- LOG is fed by `tee -a`, HEXLOG by the
+# reader subshell's `printf >>`, both of which keep the pre-rename file open.
+# On tmpfs an unlinked-but-open file also keeps every block resident, so the
+# rename version grew RAM instead of freeing it.  O_APPEND writers resume at
+# offset 0 after the in-place truncate, so the space is really returned.
+LOG_MAX=${E1_BRIDGE_LOG_MAX:-131072}
+LOG_KEEP=${E1_BRIDGE_LOG_KEEP:-65536}
+case "$LOG_MAX" in ''|*[!0-9]*) LOG_MAX=131072 ;; esac
+case "$LOG_KEEP" in ''|*[!0-9]*) LOG_KEEP=65536 ;; esac
 rotate_log() {
     # Guard against a missing file: `wc -c < "$1"` on an absent path makes the
     # SHELL print "can't open ...: no such file" to stderr before wc's own
@@ -69,11 +80,14 @@ rotate_log() {
     [ -f "$1" ] || return 0
     rl_sz=$(wc -c < "$1" 2>/dev/null || echo 0)
     case "$rl_sz" in ''|*[!0-9]*) return 0 ;; esac
-    if [ "$rl_sz" -gt 131072 ]; then
-        tail -c 65536 "$1" > "$1.rot.$$" 2>/dev/null \
-            && mv -f "$1.rot.$$" "$1" 2>/dev/null \
-            || rm -f "$1.rot.$$" 2>/dev/null || :
+    rl_max=${2:-$LOG_MAX}
+    rl_keep=${3:-$LOG_KEEP}
+    [ "$rl_sz" -gt "$rl_max" ] || return 0
+    rl_tmp=/tmp/.e1bridgerot.$$
+    if tail -c "$rl_keep" "$1" >"$rl_tmp" 2>/dev/null; then
+        cat "$rl_tmp" >"$1" 2>/dev/null || :
     fi
+    rm -f "$rl_tmp" 2>/dev/null || :
 }
 rotate_logs() {
     rotate_log "$LOG"
@@ -187,6 +201,11 @@ children_alive() {
 
 run_once() {
     rotate_logs
+    # DISCOVERY is opened with a truncate redirect, not O_APPEND, so trimming it
+    # while bluetoothctl holds the fd would leave a stale write offset and punch
+    # a sparse hole.  This point in the loop is the only moment no discovery
+    # writer can exist: cleanup() has already stopped the previous session.
+    rotate_log "$DISCOVERY" 65536 16384
     MAC=$(current_mac)
     session_allowed || return 1
     # Never fall through after a timed scan wait; the supervisor retries later.

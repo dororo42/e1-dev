@@ -46,11 +46,30 @@ rm -f "$CMD" "$FIFO" /tmp/e1-drum-state.json
 mkfifo "$CMD" "$FIFO"
 
 # 3. Drum daemon.  /tmp is RAM: the state file is cheap to rewrite per hit.
+#
+# Log ceiling (P0-2): drumd logs one line per event/underrun and is meant to run
+# for days, so the log is truncated here and then opened for APPEND, and
+# logcap.sh trims it in place for as long as the daemon lives.  Truncate + `>>`
+# is deliberate: with a plain `>` the writer keeps a non-append file offset, so
+# trimming the file would make the next write punch a sparse hole instead of
+# freeing space.  /tmp/e1-drum-state.json is not a log and is never touched by
+# either: its mtime is the launcher idle keep-alive (api.sh activity_now).
+LOGCAP="$BASE/logcap.sh"
+LOG_MAX=${E1_DRUM_LOG_MAX:-262144}
+LOG_KEEP=${E1_DRUM_LOG_KEEP:-65536}
+case "$LOG_MAX" in ''|*[!0-9]*) LOG_MAX=262144 ;; esac
+case "$LOG_KEEP" in ''|*[!0-9]*) LOG_KEEP=65536 ;; esac
+: >"$BASE/drumd.log" 2>/dev/null || :
 (
     cd "$DRUM"
     exec setsid nohup ./drumd --device "$DEV" --base "$DRUM" --kit "$KIT"
-) >"$BASE/drumd.log" 2>&1 &
-printf '%s\n' "$!" > "$BASE/drumd.pid"
+) >>"$BASE/drumd.log" 2>&1 &
+DPID=$!
+printf '%s\n' "$DPID" > "$BASE/drumd.pid"
+if [ -f "$LOGCAP" ]; then
+    setsid sh "$LOGCAP" "$DPID" "$BASE/drumd.log" "$LOG_MAX" "$LOG_KEEP" \
+        </dev/null >/dev/null 2>&1 &
+fi
 sleep 1
 if ! kill -0 "$(cat "$BASE/drumd.pid")" 2>/dev/null; then
     echo "drumd failed to start:" >&2
@@ -66,11 +85,18 @@ chmod 755 /tmp/e1-ble-midi-bridge.sh 2>/dev/null || :
 if [ ! -x /tmp/e1-ble-midi-bridge.sh ]; then
     echo "warning: MIDI bridge script missing, web pads still work" >&2
 else
+    : >"$BASE/drum-bridge.log" 2>/dev/null || :
     (
         E1_MIDI_FIFO="$FIFO" E1_BRIDGE_BASE=/tmp/e1-drum-bridge \
             exec setsid nohup /tmp/e1-ble-midi-bridge.sh
-    ) >"$BASE/drum-bridge.log" 2>&1 &
-    printf '%s\n' "$!" > "$BASE/drum-bridge.pid"
+    ) >>"$BASE/drum-bridge.log" 2>&1 &
+    BRPID=$!
+    printf '%s\n' "$BRPID" > "$BASE/drum-bridge.pid"
+    if [ -f "$LOGCAP" ]; then
+        # The supervisor re-execs into the bridge, so $! is the long-lived pid.
+        setsid sh "$LOGCAP" "$BRPID" "$BASE/drum-bridge.log" "$LOG_MAX" "$LOG_KEEP" \
+            </dev/null >/dev/null 2>&1 &
+    fi
 fi
 
 # 5. Reachable root address + QR; never guess an address.

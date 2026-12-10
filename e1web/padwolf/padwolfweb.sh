@@ -38,6 +38,30 @@ DRUM=${E1_DRUM_DIR:-/mnt/sdcard/e1-linux/drum}
 CMD=${E1_CMD:-/tmp/e1-drum.cmd}
 STATE=${E1_DRUM_STATE:-/tmp/e1-drum-state.json}
 LOG=${E1_LOG:-/tmp/padwolf-events.log}
+# Log ceiling (P0-2): this file gets one line per pad hit, which during a live
+# jam is the fastest-growing log on the board, and /tmp is a 245 MB tmpfs shared
+# with the audio engines.  Same budget and same truncate-in-place rule as
+# ftpctl.sh / shufflectl.sh; every request is a CGI, so the trim runs on entry.
+# Only log files are trimmed -- /tmp/e1-drum-state.json ($STATE) is the launcher
+# idle keep-alive source and is never touched from here.
+PW_LOG_MAX=${E1_LOG_MAX:-262144}
+PW_LOG_KEEP=${E1_LOG_KEEP:-65536}
+case "$PW_LOG_MAX" in ''|*[!0-9]*) PW_LOG_MAX=262144 ;; esac
+case "$PW_LOG_KEEP" in ''|*[!0-9]*) PW_LOG_KEEP=65536 ;; esac
+[ "$PW_LOG_KEEP" -lt "$PW_LOG_MAX" ] 2>/dev/null || PW_LOG_KEEP=$((PW_LOG_MAX / 4))
+cap_log_now() {
+    cnf=${1:-}
+    [ -f "$cnf" ] || return 0
+    cnz=$(wc -c <"$cnf" 2>/dev/null || echo 0)
+    case "$cnz" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$cnz" -gt "$PW_LOG_MAX" ] || return 0
+    cnt=/tmp/.e1pwclog.$$
+    if tail -c "$PW_LOG_KEEP" "$cnf" >"$cnt" 2>/dev/null; then
+        cat "$cnt" >"$cnf" 2>/dev/null || :
+    fi
+    rm -f "$cnt" 2>/dev/null || :
+}
+cap_log_now "$LOG"
 EXPORTS=$ROOT/exports
 PADS=$DRUM/drum.pads.conf
 PADS_BAK=$DRUM/drum.pads.conf.pre-padwolf

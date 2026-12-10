@@ -11,27 +11,79 @@ BASE=/userdata/system/launcher
 RT=${E1_LAUNCHER_RT:-/tmp/e1launcher}
 LOG=/tmp/e1launcher.log
 WEB=/mnt/sdcard/e1-linux/e1web
+DRUM=/mnt/sdcard/e1-linux/drum
 # The init environment may lack the sbin dirs where ip/ifconfig/wpa/dhcpcd are.
 PATH=/usr/sbin:/sbin:/usr/bin:/bin:${PATH:-}
 export PATH
 
-# The launcher log is append-only across restarts and also receives qmlscene
-# stderr and bluetoothd debug.  /tmp is tmpfs, but a crash/restart loop can
-# still fill it; keep the newest 64 KiB once it passes 128 KiB.
-trim_log() {
-    tsz=$(wc -c <"$LOG" 2>/dev/null || echo 0)
+# --- bounded logs -----------------------------------------------------------
+# /tmp is a 245 MB tmpfs and $WEB is the SD card, and every log below is
+# append-only across restarts, so a crash loop or a multi-day soak can fill the
+# same filesystem the engines write their state and FIFOs to (a 30 MB
+# ble-midi-bridge.log was seen).  One budget everywhere, matching the rule
+# vmpcctl.sh/shufflectl.sh already use: once a file passes MAX, keep only the
+# newest KEEP bytes and truncate IN PLACE.  Renaming instead would be wrong --
+# a writer that opened the file with O_APPEND keeps its inode and would carry on
+# appending to an orphan copy that nothing ever trims.
+LOG_MAX=${E1_LOG_MAX:-262144}
+LOG_KEEP=${E1_LOG_KEEP:-65536}
+# The launcher log is the noisiest and the least valuable, so it keeps its own
+# tighter budget: newest 64 KiB once past 128 KiB.
+LOG_MAX_SELF=${E1_LOG_MAX_SELF:-131072}
+case "$LOG_MAX" in ''|*[!0-9]*) LOG_MAX=262144 ;; esac
+case "$LOG_KEEP" in ''|*[!0-9]*) LOG_KEEP=65536 ;; esac
+case "$LOG_MAX_SELF" in ''|*[!0-9]*) LOG_MAX_SELF=131072 ;; esac
+[ "$LOG_KEEP" -lt "$LOG_MAX" ] 2>/dev/null || LOG_KEEP=$((LOG_MAX / 4))
+
+# Every unbounded writer the launcher can see, whether or not the owning script
+# trims its own file (defence in depth; a trim is a no-op below the threshold).
+# NO state files are listed here on purpose: /tmp/e1-drum-state.json is the idle
+# keep-alive source (api.sh activity_now() reads its mtime and drumd rewrites it
+# only on a real state change), and $WEB/status.tmp, drum-kit.last, bt-*.active,
+# token and the *.pid files are engine/session state, not logs.
+LOGGED="$WEB/bt.log $WEB/bt-scan.log $WEB/launch.err $WEB/poweroff.log \
+$WEB/drumd.log $WEB/drum-bridge.log $WEB/picoloop.log $WEB/bridge.log \
+$WEB/inetd.log $WEB/ap/hostapd.log $WEB/ap/dnsmasq.log $WEB/headless-start.log \
+$WEB/headless-engine.log $DRUM/net-events.log $DRUM/drumd.log \
+/tmp/e1-act.log /tmp/e1-bt.log /tmp/e1-poweroff.log \
+/tmp/e1-picoloop-triggers.log /tmp/e1-vmpc-cgi/note.log \
+/tmp/e1-ftp/ftpd.log /tmp/e1-webdav/webdavd.log /tmp/e1-shuffle/e1rs.log \
+/tmp/e1-vmpc/vmpc.log /tmp/padwolf-events.log /tmp/padwolf-inetd.log \
+/tmp/e1-bridge/ble-midi-bridge.log /tmp/e1-bridge/ble-midi-hex.log \
+/tmp/e1-bridge/ble-midi-discovery.log \
+/tmp/e1-drum-bridge/ble-midi-bridge.log /tmp/e1-drum-bridge/ble-midi-hex.log \
+/tmp/e1-drum-bridge/ble-midi-discovery.log"
+
+trim_log() { # trim_log FILE [MAX] [KEEP] -- cap one append-only log in place
+    tf=${1:-}
+    [ -f "$tf" ] || return 0
+    tmax=${2:-$LOG_MAX}
+    tkeep=${3:-$LOG_KEEP}
+    tsz=$(wc -c <"$tf" 2>/dev/null || echo 0)
     case "$tsz" in ''|*[!0-9]*) return 0 ;; esac
-    [ "$tsz" -gt 131072 ] || return 0
-    ttmp="$LOG.rot.$$"
-    if tail -c 65536 "$LOG" >"$ttmp" 2>/dev/null; then
-        cat "$ttmp" >"$LOG" 2>/dev/null || :
+    [ "$tsz" -gt "$tmax" ] || return 0
+    # Scratch copy in RAM: a full SD card must not be made worse by the trimmer,
+    # and a killed trimmer must not leave a .rot file next to the log.
+    ttmp="/tmp/.e1trim.$$"
+    if tail -c "$tkeep" "$tf" >"$ttmp" 2>/dev/null; then
+        cat "$ttmp" >"$tf" 2>/dev/null || :
     fi
     rm -f "$ttmp" 2>/dev/null || :
 }
 
+# trim_logs: the launcher log on its own budget, everything else on LOG_MAX.
+trim_logs() {
+    trim_log "$LOG" "$LOG_MAX_SELF" "$LOG_KEEP"
+    for lf in $LOGGED; do
+        trim_log "$lf"
+    done
+}
+
 touch "$LOG"
 chmod 600 "$LOG"
-trim_log
+# Trim at boot as well as from the watchdog: the launcher may hand over to the
+# native app long before its next 30 s round, and engines outlive this script.
+trim_logs
 # A second UI can open card0 and the same evdev devices without owning the
 # display. Never launch behind native or overwrite a live runtime directory.
 for p in $(pidof SogouE1 qmlscene 2>/dev/null); do
@@ -379,7 +431,7 @@ ensure_bt >>"$LOG" 2>&1 &
         kill -0 "$QPID" 2>/dev/null || break
         ensure_adb
         ensure_bt
-        trim_log
+        trim_logs
     done
 ) >/dev/null 2>&1 &
 KEEP_PID=$!

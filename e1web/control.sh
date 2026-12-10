@@ -128,11 +128,20 @@ start_engine() {
         # only one engine can own hw:0,0.
         kill_strays picoloop_e1_headless picoloop_e1_h
         sleep 1
+        : >"$BASE/picoloop.log" 2>/dev/null || :
         (
             cd "$AUDIO"
             exec setsid nohup ./picoloop_e1_headless
-        ) >"$BASE/picoloop.log" 2>&1 &
-        printf '%s\n' "$!" > "$BASE/picoloop.pid"
+        ) >>"$BASE/picoloop.log" 2>&1 &
+        PLPID=$!
+        printf '%s\n' "$PLPID" > "$BASE/picoloop.pid"
+        # P0-2: the engine logs one line per xrun/scene change and outlives both
+        # this CGI request and the launcher watchdog, so cap it for its lifetime.
+        # Truncate + `>>` (not `>`) keeps the writer on O_APPEND, which is what
+        # makes an in-place trim free space instead of punching a sparse hole.
+        [ -f "$BASE/logcap.sh" ] && setsid sh "$BASE/logcap.sh" "$PLPID" \
+            "$BASE/picoloop.log" "${E1_LOG_MAX:-262144}" "${E1_LOG_KEEP:-65536}" \
+            </dev/null >/dev/null 2>&1 &
         # A freshly started headless engine must be silent until the user
         # presses PLAY (web button or pad CC27).  The rebuilt binary already
         # defaults to stopped; this also covers older binaries.
@@ -152,10 +161,15 @@ start_engine() {
         chmod 755 /tmp/e1-ble-midi-bridge.sh
         cp "$AUDIO/tools/e1-ble-midi-filter.awk" /tmp/e1-ble-midi-filter.awk
         chmod 644 /tmp/e1-ble-midi-filter.awk
+        : >"$BASE/bridge.log" 2>/dev/null || :
         (
             exec setsid nohup /tmp/e1-ble-midi-bridge.sh
-        ) >"$BASE/bridge.log" 2>&1 &
-        printf '%s\n' "$!" > "$BASE/bridge.pid"
+        ) >>"$BASE/bridge.log" 2>&1 &
+        BGPID=$!
+        printf '%s\n' "$BGPID" > "$BASE/bridge.pid"
+        [ -f "$BASE/logcap.sh" ] && setsid sh "$BASE/logcap.sh" "$BGPID" \
+            "$BASE/bridge.log" "${E1_LOG_MAX:-262144}" "${E1_LOG_KEEP:-65536}" \
+            </dev/null >/dev/null 2>&1 &
     fi
     printf 'started\n'
 }

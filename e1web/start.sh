@@ -46,12 +46,28 @@ if [ -f "$BASE/inetd.pid" ]; then
         inetd_alive=1
     fi
 fi
+# inetd is started with -f (foreground) inside setsid, so its stderr/stdout
+# inherit this log for the whole life of the web tier.  The log must be capped
+# by something that outlives this script: run.sh's watchdog is only one caller,
+# and the PicoLoop engine branch can start inetd without ever going through it.
+# Truncate once, then append: a cap that trims in place only frees space while
+# the writer stays on O_APPEND (see logcap.sh).
+LOGCAP="$BASE/logcap.sh"
+LOG_MAX=${E1_INETD_LOG_MAX:-262144}
+LOG_KEEP=${E1_INETD_LOG_KEEP:-65536}
+: >"$BASE/inetd.log" 2>/dev/null || :
 if [ "$inetd_alive" -eq 0 ]; then
     # setsid: survive the launcher terminal (adb session teardown kills
     # plain backgrounded processes on this device).
-    setsid sh -c "exec /usr/sbin/inetd -f -e $BASE/inetd.conf >$BASE/inetd.log 2>&1" </dev/null &
+    setsid sh -c "exec /usr/sbin/inetd -f -e $BASE/inetd.conf >>$BASE/inetd.log 2>&1" </dev/null &
     sleep 1
     pidof inetd | tr ' ' '\n' | head -1 > "$BASE/inetd.pid"
+    # Watch the pid inetd actually runs as, not $! (setsid detaches the worker).
+    IPID=$(cat "$BASE/inetd.pid" 2>/dev/null || :)
+    if [ -f "$LOGCAP" ] && [ -n "$IPID" ]; then
+        setsid sh "$LOGCAP" "$IPID" "$BASE/inetd.log" "$LOG_MAX" "$LOG_KEEP" \
+            </dev/null >/dev/null 2>&1 &
+    fi
 fi
 
 # Print only a detected LAN address, never the management token.

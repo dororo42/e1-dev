@@ -53,6 +53,30 @@ chmod 700 "$STATE" 2>/dev/null || :
 die() { printf 'error=%s\n' "$1"; exit 1; }
 kv() { sed -n "s/^$1=//p" "$ENVF" 2>/dev/null | head -1 | tr -d '\r'; }
 
+# Log ceiling (P0-2): e1webd logs one line per WebDAV request and the log lives
+# on tmpfs, so a long mount with a sync client looping over a directory tree can
+# grow it without bound.  Same budget and the same truncate-in-place rule as
+# ftpctl.sh / shufflectl.sh (the daemon keeps the file open with O_APPEND, so a
+# rename would orphan the writer), plus launcher/run.sh as watchdog backstop.
+LOG_MAX=${E1_WEBDAV_LOG_MAX:-262144}
+LOG_KEEP=${E1_WEBDAV_LOG_KEEP:-65536}
+case "$LOG_MAX" in ''|*[!0-9]*) LOG_MAX=262144 ;; esac
+case "$LOG_KEEP" in ''|*[!0-9]*) LOG_KEEP=65536 ;; esac
+[ "$LOG_KEEP" -lt "$LOG_MAX" ] 2>/dev/null || LOG_KEEP=$((LOG_MAX / 4))
+cap_log_now() {
+    cnf=${1:-}
+    [ -f "$cnf" ] || return 0
+    cnz=$(wc -c <"$cnf" 2>/dev/null || echo 0)
+    case "$cnz" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$cnz" -gt "$LOG_MAX" ] || return 0
+    cnt=/tmp/.e1wdvcap.$$
+    if tail -c "$LOG_KEEP" "$cnf" >"$cnt" 2>/dev/null; then
+        cat "$cnt" >"$cnf" 2>/dev/null || :
+    fi
+    rm -f "$cnt" 2>/dev/null || :
+}
+cap_log_now "$LOG"
+
 ip4_of() {
     ipa=$(ip -4 addr show "$1" 2>/dev/null \
           | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1 || :)

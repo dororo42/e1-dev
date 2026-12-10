@@ -53,6 +53,32 @@ chmod 700 "$STATE" 2>/dev/null || :
 die() { printf 'error=%s\n' "$1"; exit 1; }
 kv() { sed -n "s/^$1=//p" "$ENVF" 2>/dev/null | head -1 | tr -d '\r'; }
 
+# Log ceiling (P0-2), same budget and rule as shufflectl/vmpcctl/readerctl:
+# e1ftpd logs one line per connection and command, the log lives on tmpfs, and
+# an unbounded one competes with the engines for the same 245 MB.  Trimmed IN
+# PLACE because the daemon holds this file open with O_APPEND; a rename would
+# leave it writing to an orphan nothing ever trims.  api.sh calls ftpctl on
+# every panel refresh, so an entry trim keeps even a long transfer bounded, and
+# launcher/run.sh trims the same path from its watchdog as backstop.
+LOG_MAX=${E1_FTP_LOG_MAX:-262144}
+LOG_KEEP=${E1_FTP_LOG_KEEP:-65536}
+case "$LOG_MAX" in ''|*[!0-9]*) LOG_MAX=262144 ;; esac
+case "$LOG_KEEP" in ''|*[!0-9]*) LOG_KEEP=65536 ;; esac
+[ "$LOG_KEEP" -lt "$LOG_MAX" ] 2>/dev/null || LOG_KEEP=$((LOG_MAX / 4))
+cap_log_now() {
+    cnf=${1:-}
+    [ -f "$cnf" ] || return 0
+    cnz=$(wc -c <"$cnf" 2>/dev/null || echo 0)
+    case "$cnz" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$cnz" -gt "$LOG_MAX" ] || return 0
+    cnt=/tmp/.e1ftpcap.$$
+    if tail -c "$LOG_KEEP" "$cnf" >"$cnt" 2>/dev/null; then
+        cat "$cnt" >"$cnf" 2>/dev/null || :
+    fi
+    rm -f "$cnt" 2>/dev/null || :
+}
+cap_log_now "$LOG"
+
 # IPv4 of one interface using ip(8) or ifconfig(1), whichever exists.  Same
 # helpers as api.sh: the launcher environment may lack one of the tools and
 # the interface names are not the desktop ones.

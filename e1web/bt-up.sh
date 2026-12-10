@@ -16,6 +16,26 @@ PATH=/usr/sbin:/sbin:/usr/bin:/bin:${PATH:-}
 export PATH
 LOG=${E1_BT_LOG:-/tmp/e1-bt.log}
 touch "$LOG" 2>/dev/null || LOG=/dev/null
+# P0-2: this log takes every rtk_hciattach/bluetoothd line, and it is written by
+# a daemon that is detached from this script, so cap it here on entry (and after
+# the daemon starts) instead of depending on a caller that may never run.
+# Self-contained on purpose: bt-up.sh must work before any other e1web file is
+# deployed.  In place, newest tail kept -- rtk_hciattach appends to this inode.
+BT_LOG_MAX=${E1_BT_LOG_MAX:-262144}
+BT_LOG_KEEP=${E1_BT_LOG_KEEP:-65536}
+case "$BT_LOG_MAX" in ''|*[!0-9]*) BT_LOG_MAX=262144 ;; esac
+case "$BT_LOG_KEEP" in ''|*[!0-9]*) BT_LOG_KEEP=65536 ;; esac
+cap_bt_log() {
+    bz=$(wc -c <"$LOG" 2>/dev/null || echo 0)
+    case "$bz" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$bz" -gt "$BT_LOG_MAX" ] || return 0
+    bt_tmp=/tmp/.e1btcap.$$
+    if tail -c "$BT_LOG_KEEP" "$LOG" >"$bt_tmp" 2>/dev/null; then
+        cat "$bt_tmp" >"$LOG" 2>/dev/null || :
+    fi
+    rm -f "$bt_tmp" 2>/dev/null || :
+}
+cap_bt_log
 
 have_hci() { [ -e /sys/class/bluetooth/hci0 ]; }
 bt_on() {
@@ -135,6 +155,10 @@ if have_hci; then
     if pidof bluetoothd >/dev/null 2>&1 && command -v bluetoothctl >/dev/null 2>&1; then
         bluetoothctl --timeout 3 power on >/dev/null 2>&1 || :
     fi
+    # bluetoothd runs with -d (debug) on this build and its output is appended
+    # here for as long as the daemon lives; one more cap after the start, and
+    # launcher/run.sh keeps trimming it while the UI is up.
+    cap_bt_log
 fi
 
 bp=$(pidof bluetoothd 2>/dev/null | awk '{print $1}')

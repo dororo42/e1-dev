@@ -35,7 +35,38 @@ BT_SCAN_SECONDS=${E1_BT_SCAN_SECONDS:-10}
 # listeners (padwolf 18091, vmpc 18097); see activity_now below.
 ACTIVITY_FILE=${E1_ACTIVITY_FILE:-/tmp/e1-activity}
 ACT_DIR=${E1_ACTIVITY_DIR:-/tmp}
+NET_EVENTS=${E1_NET_EVENTS:-/mnt/sdcard/e1-linux/drum/net-events.log}
 cr=$(printf '\r')
+
+# ---- bounded logs ----------------------------------------------------------
+# api.sh is a per-request CGI, so it cannot own a background trimmer: every
+# append site caps its own file right after writing.  Same budget and the same
+# truncate-in-place rule as launcher/run.sh, vmpcctl.sh and shufflectl.sh --
+# renaming would leave a daemon that opened the file with O_APPEND writing to an
+# orphan copy that nothing ever trims.
+#
+# Files created with `>` / `2>` are self-capping because every invocation
+# truncates them, so they are not trimmed here: $BT_SCAN_LOG (bt_scan_start) and
+# $BASE/launch.err (the start-drum/control calls).  State files are out of scope
+# by rule: /tmp/e1-drum-state.json keeps the launcher idle timer honest through
+# its mtime and must never be rewritten by a log job.
+LOG_MAX=${E1_LOG_MAX:-262144}
+LOG_KEEP=${E1_LOG_KEEP:-65536}
+case "$LOG_MAX" in ''|*[!0-9]*) LOG_MAX=262144 ;; esac
+case "$LOG_KEEP" in ''|*[!0-9]*) LOG_KEEP=65536 ;; esac
+[ "$LOG_KEEP" -lt "$LOG_MAX" ] 2>/dev/null || LOG_KEEP=$((LOG_MAX / 4))
+
+cap_log() { # cap_log FILE -- keep the newest LOG_KEEP bytes once past LOG_MAX
+    [ -f "${1:-}" ] || return 0
+    cz=$(wc -c <"$1" 2>/dev/null || echo 0)
+    case "$cz" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$cz" -gt "$LOG_MAX" ] || return 0
+    ct="/tmp/.e1cap.$$"
+    if tail -c "$LOG_KEEP" "$1" >"$ct" 2>/dev/null; then
+        cat "$ct" >"$1" 2>/dev/null || :
+    fi
+    rm -f "$ct" 2>/dev/null || :
+}
 
 default_map() {
     printf 'pad_base=52 pad_mode=0 track=0 cc_first=30\nknobcc1=30 knobcc2=31 knobcc3=32 knobcc4=33 knobcc5=34 knobcc6=35 knobcc7=36 knobcc8=37\nknob1=bpm knob2=cutoff knob3=resonance knob4=attack knob5=decay knob6=sustain knob7=fx_depth knob8=fx_speed\nbtn_cc_play=27 btn_cc_stop=28 btn_cc_mode=-1 btn_cc_track=-1 btn_cc_clear=-1\nbtn_play=-1 btn_stop=-1 btn_mode=-1 btn_track=-1 btn_clear=-1\npadtone1=-1 padtone2=-1 padtone3=-1 padtone4=-1 padtone5=-1 padtone6=-1 padtone7=-1 padtone8=-1\npadtone9=-1 padtone10=-1 padtone11=-1 padtone12=-1 padtone13=-1 padtone14=-1 padtone15=-1 padtone16=-1\n'
@@ -89,8 +120,10 @@ note_activity() {
     case "$na_link" in
         socket:\[*\]) na_ino=${na_link#socket:[}; na_ino=${na_ino%]} ;;
         *)
-            [ -f /tmp/e1-act-debug ] && \
+            if [ -f /tmp/e1-act-debug ]; then
                 printf '%s notsock link=%s\n' "$(date +%s)" "$na_link" >>/tmp/e1-act.log 2>/dev/null
+                cap_log /tmp/e1-act.log
+            fi
             return 0 ;;
     esac
     case "$na_ino" in ''|*[!0-9]*) return 0 ;; esac
@@ -103,6 +136,8 @@ note_activity() {
         printf '%s link=%s ino=%s rem=%s\n' \
             "$(date +%s)" "$na_link" "$na_ino" "$na_rem" \
             >>/tmp/e1-act.log 2>/dev/null || :
+        # A debug flag left enabled during a soak must not eat /tmp.
+        cap_log /tmp/e1-act.log
     fi
     case "$na_rem" in
         ''|0100007F|00000000000000000000000001000000|00000000000000000000000000000000)
@@ -462,6 +497,7 @@ bt_ctl() {
         bluetoothctl --timeout 3 trust "$bc_mac" >>"$BASE/bt.log" 2>&1 || :
     fi
     bluetoothctl --timeout 15 "$bc_action" "$bc_mac" >>"$BASE/bt.log" 2>&1 || :
+    cap_log "$BASE/bt.log"
     bc_n=0
     while [ "$bc_n" -lt 4 ] && [ "$(date +%s)" -le "$bc_deadline" ]; do
         bc_info=$(bt_get "$bc_mac")
@@ -759,7 +795,10 @@ net_note() {
             "$(net_detail '')" \
             "$(pidof wpa_supplicant >/dev/null 2>&1 && echo up || echo down)" \
             "$(pidof dhcpcd >/dev/null 2>&1 && echo up || echo down)"
-    } >>/mnt/sdcard/e1-linux/drum/net-events.log 2>/dev/null || :
+    } >>"$NET_EVENTS" 2>/dev/null || :
+    # One line per no-address event, and the WiFi retry loop can produce many
+    # per minute; the SD card is the smallest filesystem on this board.
+    cap_log "$NET_EVENTS"
 }
 
 launch_live_pid() {
@@ -2578,6 +2617,9 @@ EOF
         # Answer before anything goes down.  The stop+sync+poweroff helper runs
         # in its own session so an inetd hangup or the service stops cannot
         # abort it.  It keeps its own log; this request returns immediately.
+        # The device may never boot this path again, so cap the log here rather
+        # than relying on a watchdog that is already gone.
+        cap_log "$BASE/poweroff.log"
         if command -v setsid >/dev/null 2>&1; then
             setsid sh -c 'sleep 2; exec sh "$0"' "$BASE/poweroff.sh" \
                 </dev/null >>"$BASE/poweroff.log" 2>&1 &
