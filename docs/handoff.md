@@ -1975,3 +1975,25 @@ shim 仍留在 `tools/`，只作为"必须使用宿主头文件"时的兜底。
   但 `knee=3 shaped=1 trim=3 pre_gain=0 headroom=0` 的字符串计数逐项相等，即**同一个 P1-5 软限幅构建**，
   差别只是两次编译产物不同源；设备 `e1rs` = `86918e01544d2d2d19dd3091bca22fdd`，与配方重建产物
   逐字节相同，这是工具链锁定正确的目前最强证据。
+
+## 2026-12-10 · 接手审查修复（commit 0d4d6e1）
+
+本轮为“只审查后修复”的接手工作，未访问设备、未改启动链、未改系统服务。权威状态仍以本节及
+`docs/control-contract.md` 为准；`README.md` 已同步为当前“多引擎 + 板载 launcher”事实。
+
+| 项 | 结论与落点 |
+| --- | --- |
+| e1rs 票据锁 | `ticket.rs` 用 owner nonce + `create_new` 发布所有权，Drop 时只删自己的锁；新增并发 mint/consume 单测 |
+| e1rs 票据跳转 | `main.rs` 限定 48 hex 票据码、固定跳转 `/`；旧 token 入口走 `safe_redirect`，header 写入过滤 CRLF/NUL |
+| HTTP 解析 | `http.rs` 请求行/header 行有界读取，静态 200/206 统一补 `X-E1-Status`/`X-E1-Contract` |
+| 连接与线程 | `main.rs` 用 CAS 原子保留连接名额，`util::try_spawn` 失败时降级不 abort |
+| 命令 FIFO | `midi.rs` 校验 FIFO 类型、单行 <200 B，命令统一规范化为一行 |
+| launcher | `run.sh` 用 `mktemp` 替代可预测 `/tmp/.e1trim.$$`，日志路径拒绝 symlink |
+| 安装器 | `install.sh` 用 `noclobber` 发布锁 pid，空 owner 不再被误判为可抢占 |
+| QML | 只有明确解析为 `no_lan_ip` 的 503 才自动重试，空/坏 503 一律显示错误 |
+| drumd | `kit_name` 写入纳入 `slock` |
+| 构建 | 删除孤立命令 `n`；静态和动态产物都过 `gate_non_pie` |
+
+验证：Rust 12/12、Python 131（1 skipped）、installer selftest OK、drumd 1924 checks/0 failures、
+shell 语法 OK、`cargo fmt --check` OK。QML host runner 为 20 passed / 2 failed，这两项在修改前的
+HEAD 上同样失败（字体度量差异），不是本轮回归；设备侧历史基线为 22/0。
