@@ -100,14 +100,39 @@ if [ "$MODE" = shim-only ]; then
         binmode $i; my $orig = do { local $/; <$i> }; close $i;
         open my $j, "<", $dst or die "open $dst: $!";
         binmode $j; my $pat = do { local $/; <$j> }; close $j;
-        (my $strip = $pat) =~ s/\Q$tag\E//;
-        if (md5_hex($strip) ne md5_hex($orig)) {
-            die "DEPLOY_FAIL shim_only_patch_not_byte_clean\n";
+        if (index($orig, $tag) >= 0) {
+            # Already wired: the patch is a no-op, so demand byte identity.  Stripping
+            # one tag and comparing (the inserted case) would fail here by construction,
+            # which is what the first version of this block got wrong.
+            if (md5_hex($pat) ne md5_hex($orig)) {
+                die "DEPLOY_FAIL shim_only_rewrite_differs\n";
+            }
+            printf "patch_ok already_wired bytes=%d\n", length($orig);
+        } else {
+            (my $strip = $pat) =~ s/\Q$tag\E//;
+            if (md5_hex($strip) ne md5_hex($orig)) {
+                die "DEPLOY_FAIL shim_only_patch_not_byte_clean\n";
+            }
+            printf "patch_ok inserted orig_bytes=%d patched_bytes=%d\n",
+                length($orig), length($pat);
         }
-        printf "patch_ok orig_bytes=%d patched_bytes=%d\n", length($orig), length($pat);
     ' "$PO" "$PP" || exit 1
-    $A push "$SHIM" "$DST/e1-midi-shim.js.new" >/dev/null
-    $A push "$PP" "$DST/index.html.new" >/dev/null
+    # SHIM is an absolute POSIX path.  adb.exe on Git-Bash cannot stat /c/... (and
+    # MSYS_NO_PATHCONV, which the device-side paths need, suppresses the automatic
+    # rewrite), so hand the native binary a Windows-style path when cygpath is there.
+    # The patched index needs nothing: it is already a bare relative name.
+    SHIM_HOST=$SHIM
+    case "$(uname -s 2>/dev/null || echo unknown)" in
+        MINGW*|MSYS*|CYGWIN*)
+            if command -v cygpath >/dev/null 2>&1; then
+                SHIM_HOST=$(cygpath -w "$SHIM")
+            fi
+            ;;
+    esac
+    $A push "$SHIM_HOST" "$DST/e1-midi-shim.js.new" >/dev/null \
+        || { echo "DEPLOY_FAIL shim_only_push_shim:$SHIM_HOST"; exit 1; }
+    $A push "$PP" "$DST/index.html.new" >/dev/null \
+        || { echo "DEPLOY_FAIL shim_only_push_index"; exit 1; }
     $A shell "mv -f $DST/index.html.new $DST/index.html && mv -f $DST/e1-midi-shim.js.new $DST/e1-midi-shim.js && chmod 644 $DST/index.html $DST/e1-midi-shim.js" \
         || { echo "DEPLOY_FAIL shim_only_move"; exit 1; }
     rm -f "$PO" "$PP"   # also covered by the EXIT trap
