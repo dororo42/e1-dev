@@ -546,6 +546,25 @@ class StageApiTests(unittest.TestCase):
         # an engine that is genuinely mid-buffer.
         self.assertEqual(data["detail"], "cmd_write_timeout")
 
+    def test_cmd_with_absent_fifo_reports_busy_and_creates_nothing(self):
+        # The one reply worse than busy is a fake success.  With no engine the
+        # command path does not exist at all, and an unguarded '>' turned the
+        # name into a regular file that nothing reads while /api/cmd answered
+        # 200 ok -- observed on E1, not theorised.
+        env = dict(self.env)
+        env["E1_CMD_FIFO"] = str(self.base / "cmd-absent.fifo")
+        started = time.time()
+        status, headers, body = self.api(post(b"/api/cmd", b"play 1"), env=env)
+        self.assertLess(time.time() - started, 5)
+        self.assertEqual(status, 503)
+        self.assertEqual(headers["x-e1-status"], "busy")
+        data = json.loads(body)
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["error"], "engine_not_running")
+        self.assertEqual(data["detail"], "cmd_fifo_missing")
+        self.assertFalse((self.base / "cmd-absent.fifo").exists(),
+                         "the endpoint must not invent its own command channel")
+
     def test_cmd_writer_failure_reports_engine_not_running(self):
         env = dict(self.env)
         env["E1_CMD_FIFO"] = str(self.base)  # a directory: the write fails at once
@@ -673,6 +692,16 @@ class CmdDeadlineContractTests(unittest.TestCase):
                          r'\[ "\$cmd_deadline" -ge 1 \][^\n]*cmd_deadline=10')
         self.assertRegex(self.api,
                          r'\[ "\$cmd_deadline" -le 15 \][^\n]*cmd_deadline=15')
+
+    def test_cmd_requires_a_real_fifo(self):
+        # The deadline only means anything if the write target is a pipe; without
+        # this guard an idle engine produced a regular file and a 200.
+        guard = re.search(r'    /api/cmd\)(.*?)cmd_writer=\$!', self.api, re.S)
+        self.assertIsNotNone(guard, "/api/cmd writer section not found")
+        self.assertIn('[ ! -p "$CMD_FIFO" ]', guard.group(1),
+                      "/api/cmd must refuse a path that is not a FIFO")
+        self.assertRegex(self.api, r'fifo_send\(\) \{\n    \[ -p "\$1" \] \|\| return 1',
+                         "the drum path's equivalent guard was removed")
 
     def test_cmd_write_deadline_answers_busy(self):
         m = re.search(r'if \[ "\$cmd_wait" -ge "\$cmd_deadline" \]; then.*?exit 0',

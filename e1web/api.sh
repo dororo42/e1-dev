@@ -2614,6 +2614,19 @@ $lrest"
         ;;
     /api/cmd)
         cmd_line=$(printf '%s' "$body_in" | tr -d '\r' | head -c 200)
+        # The node must already be a FIFO before anything is written to it, the
+        # way fifo_send() checks for the drum path.  With no engine running the
+        # command path is simply absent, and a plain '>' would then create a
+        # regular file that nobody reads: the request answered 200 ok to a command
+        # that no process could ever see, which is the one reply worse than busy.
+        # Checked ahead of the deadline loop so an idle engine costs no wait.
+        # control.sh and start-drum.sh both rebuild the path with rm -f + mkfifo,
+        # so a stale regular file here cannot outlive the next engine start.
+        if [ ! -p "$CMD_FIFO" ]; then
+            reply '503' 'application/json; charset=utf-8' \
+                '{"ok":false,"status":"busy","error":"engine_not_running","detail":"cmd_fifo_missing"}' busy
+            exit 0
+        fi
         # A FIFO open blocks when the engine has no reader.  Keep the writer in
         # the background and poll it, so the inetd request has a hard deadline
         # instead of hanging forever.

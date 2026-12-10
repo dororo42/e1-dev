@@ -60,7 +60,7 @@ JSON 端点：
 | --- | --- | --- |
 | `bad_csrf` | e1web `/api/*` POST | 缺 token/csrf 参数 → 检查页面 Token |
 | `bad_token` | e1web GET API | 缺 token → 重新从启动器进入 |
-| `engine_not_running` | e1web `/api/cmd` 503 | 引擎未读 FIFO → 先启动引擎 |
+| `engine_not_running` | e1web `/api/cmd` 503 | 命令通道不是 FIFO（`detail`=`cmd_fifo_missing`，立即返回）或写入失败 → 先启动引擎；不得当成已下发 |
 | `engine_busy` | e1web `/api/cmd` 503 | deadline 秒内未入队，`detail` 为 `cmd_write_timeout` → 不重试，查引擎 |
 | `ticket_active` | e1rs `/api/ticket` 409 | 已有有效票 → 等 `retry_after` 或走控制口 `--reuse` |
 | `ticket_busy` | e1rs `/api/ticket` 423 | 票据锁被活进程占用 → 约 2 s 后重试 |
@@ -75,6 +75,7 @@ JSON 端点：
 
 - 起点：请求体读完；终点：后台 FIFO 写者退出（成功）或被 `kill -KILL`（超时）。
 - `E1_CMD_DEADLINE` 默认 10，非法值回落 10，按秒计，上界夹到 15（`[ "$cmd_deadline" -le 15 ]`）；不再有 70 s 默认，因为一个不被读取的 FIFO 只说明引擎没在跑，等多久都不会变。
+- 前置条件：`CMD_FIFO` 必须是 FIFO（`[ ! -p "$CMD_FIFO" ]` → 503 `engine_not_running` + `detail: cmd_fifo_missing`）。没有引擎时这个路径根本不存在，未加判断的 `>` 会创建一个没人读的普通文件并回 200 —— 真机上出现过，比 `busy` 更糟的是假成功。`control.sh` / `start-drum.sh` 都以 `rm -f` + `mkfifo` 重建，所以残留不会活过下一次启动。
 - 200 只表示“命令已写入 FIFO”，**不表示** drumd / picoloop 已执行。
 - 超时返回 503 + `{"ok":false,"status":"busy","error":"engine_busy","detail":"cmd_write_timeout"}`：引擎不读命令就是 busy，客户端只需要一个词；`detail` 保留原因供排障。
 - 命令必须是单行、< 200 字节，利用 `PIPE_BUF` 原子性。
