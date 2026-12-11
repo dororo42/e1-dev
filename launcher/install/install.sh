@@ -283,7 +283,7 @@ if [ -z "$ROOT" ]; then
     WR=/mnt/sdcard/e1-linux/shuffle/webroot
     if [ ! -f "$WR/index.html" ]; then
         say "webroot_midi_shim=wire=no_index_html"
-    elif grep -qF 'e1-midi-shim.js' "$WR/index.html"; then
+    elif [ "$(grep -cF '<script src="/e1-midi-shim.js"></script>' "$WR/index.html" 2>/dev/null || :)" = 1 ]; then
         say "webroot_midi_shim=wire=present"
     else
         say "webroot_midi_shim=wire=absent hint=MODE=shim-only sh experiments/e1rs/deploy-webroot.sh"

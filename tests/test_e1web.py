@@ -752,6 +752,47 @@ class CmdDeadlineContractTests(unittest.TestCase):
         self.assertNotRegex(text, r"^n$")
         self.assertIn('gate_non_pie "$bin"', text)
 
+    def test_log_trimmers_use_exclusive_temp_files(self):
+        for rel in (
+            "e1web/logcap.sh",
+            "e1web/shufflectl.sh",
+            "e1web/readerctl.sh",
+            "e1web/vmpcctl.sh",
+        ):
+            text = (REPO / rel).read_text()
+            self.assertNotRegex(text, r"/tmp/\.e1[a-z]*cap\.\$\$")
+            self.assertNotIn('"$tf.rot.$$"', text)
+            if "mktemp" in text:
+                self.assertRegex(text, r'\[ -L "\$[^"]+" \] && (?:return 0|continue)')
+
+    def test_shim_wiring_is_exact_and_single(self):
+        selfcheck = (REPO / "e1web" / "selfcheck.sh").read_text()
+        install = (REPO / "launcher" / "install" / "install.sh").read_text()
+        tag = '<script src="/e1-midi-shim.js"></script>'
+        self.assertIn(tag, selfcheck)
+        self.assertIn(tag, install)
+        self.assertIn("grep -cF", selfcheck)
+        self.assertIn("grep -cF", install)
+        self.assertNotIn("grep -qF 'e1-midi-shim.js'", selfcheck)
+
+    def test_deploy_webroot_is_gitbash_safe_in_both_modes(self):
+        text = (REPO / "experiments" / "e1rs" / "deploy-webroot.sh").read_text()
+        self.assertNotIn("python3 -", text)
+        self.assertIn("SHIM_HOST=$SHIM", text)
+        self.assertIn('TGZ=e1-sd-webroot.tgz.$$', text)
+        self.assertIn('if [ "$MODE" = shim-only ]; then', text)
+        self.assertIn('SERIAL=${1:-}', text)
+        self.assertIn("'')", text)
+        self.assertIn('*[!A-Za-z0-9]*) SRC=${1:-}', text)
+        self.assertIn('MODE=shim-only sh deploy-webroot.sh [SERIAL]', text)
+
+    def test_control_play_writer_is_bounded(self):
+        text = (REPO / "e1web" / "control.sh").read_text()
+        self.assertIn("play_done=$BASE/.play0.done.$$", text)
+        self.assertIn("sleep 4", text)
+        self.assertIn("kill -KILL", text)
+        self.assertIn('setsid sh -c \'sleep 1; printf "play 0\\n"', text)
+
     def test_qml_reports_a_timeout_as_busy(self):
         # A missing reply is not proof the engine is down: it may well be up, so
         # the row must say 引擎忙 and offer the retry that /api/launch answers

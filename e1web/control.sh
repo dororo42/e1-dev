@@ -150,8 +150,13 @@ start_engine() {
         # substitution pipe, and a fifo with no reader blocks in open() forever,
         # so the CGI would never answer (see the cap_log_loop note above and
         # vmpcctl.sh).  An exec'd child drops those fds (CLOEXEC) for free.
-        setsid sh -c 'sleep 1; printf "play 0\n" >"$1"' sh "$CMD_FIFO" \
-            </dev/null >/dev/null 2>&1 &
+        play_done=$BASE/.play0.done.$$
+        rm -f "$play_done"
+        setsid sh -c 'sleep 1; printf "play 0\n" >"$1"; : >"$2"' \
+            sh "$CMD_FIFO" "$play_done" </dev/null >/dev/null 2>&1 &
+        play_writer=$!
+        setsid sh -c 'sleep 4; [ -f "$1" ] || kill -KILL "$2" 2>/dev/null || :; rm -f "$1"' \
+            sh "$play_done" "$play_writer" </dev/null >/dev/null 2>&1 &
     fi
 
     sleep 2

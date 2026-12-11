@@ -2028,7 +2028,7 @@ HEAD 上同样失败（字体度量差异），不是本轮回归；设备侧历
 | `launcher/qml/main.qml` | `4dd2fedbf8a7a237b1596774f53f10e1` | XHR 上限。**已暂存未生效**（见下） |
 | `.gitattributes` | — | 文本源强制 `eol=lf`、二进制标 `binary`、两份 baselines 保 CR |
 | `e1web/selfcheck.sh` | `39495e146e61ed067d4e77a6105829c4` | S19 改为逐项点名 + 接线判定 |
-| `launcher/install/targets.conf` | — | 第 54 行：`experiments/e1rs/web/e1-midi-shim.js\|/mnt/sdcard/e1-linux/shuffle/webroot/e1-midi-shim.js\|644` |
+| `launcher/install/targets.conf` | — | 第 79 行：`experiments/e1rs/web/e1-midi-shim.js\|/mnt/sdcard/e1-linux/shuffle/webroot/e1-midi-shim.js\|644` |
 | `launcher/install/install.sh` | `d5f14f8767dc13ceba2168e2ff226d7a` | `mkdir -p` 目标父目录；非致命 `webroot_midi_shim=wire=…` 报告 |
 | `experiments/e1rs/deploy-webroot.sh` | 主机侧 md5 `af7fd7d8fc5053c45f9a1aebe8b223a7` | 新增 `MODE=shim-only`：只补 shim 文件与页面标签，不动其余 675 个镜像文件 |
 

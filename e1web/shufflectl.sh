@@ -401,7 +401,9 @@ do_start() {
                     sleep 60
                     csz=$(wc -c <"$2" 2>/dev/null || echo 0)
                     [ "$csz" -gt "$3" ] 2>/dev/null || continue
-                    ctt=/tmp/.e1shcap.$$
+                    [ -L "$2" ] && continue
+                    ctt=$(mktemp /tmp/.e1shcap.XXXXXX 2>/dev/null || :)
+                    [ -n "$ctt" ] || continue
                     tail -c "$4" "$2" >"$ctt" 2>/dev/null && cat "$ctt" >"$2" 2>/dev/null
                     rm -f "$ctt" 2>/dev/null
                 done' sh "$p" "$LOG" "$LOG_MAX" "$LOG_KEEP" \

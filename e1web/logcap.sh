@@ -51,9 +51,12 @@ trim_file() { # trim_file FILE MAX KEEP
     tsz=$(wc -c <"$tf" 2>/dev/null || echo 0)
     case "$tsz" in ''|*[!0-9]*) return 0 ;; esac
     [ "$tsz" -gt "$tmax" ] || return 0
+    [ -L "$tf" ] && return 0
     # Scratch in RAM: never ask a possibly full filesystem for room, and never
-    # leave a .rot sibling behind if this script is killed mid-trim.
-    ttmp=/tmp/.e1logcap.$$
+    # leave a .rot sibling behind if this script is killed mid-trim.  mktemp is
+    # O_EXCL; a predictable /tmp name could be symlinked to a root-owned file.
+    ttmp=$(mktemp /tmp/.e1logcap.XXXXXX 2>/dev/null || :)
+    [ -n "$ttmp" ] || return 0
     if tail -c "$tkeep" "$tf" >"$ttmp" 2>/dev/null; then
         cat "$ttmp" >"$tf" 2>/dev/null || :
     fi

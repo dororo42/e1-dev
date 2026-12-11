@@ -454,7 +454,11 @@ else
     [ -d "$ROOT/assets" ]          || miss="$miss assets/"
     [ -f "$ROOT/src/main.js" ]     || miss="$miss src/main.js"
     wire=no
-    grep -qF 'e1-midi-shim.js' "$ROOT/index.html" 2>/dev/null && wire=yes
+    shim_tags=$(grep -cF '<script src="/e1-midi-shim.js"></script>' "$ROOT/index.html" 2>/dev/null || :)
+    case "$shim_tags" in
+        1) wire=yes ;;
+        *) : ;;
+    esac
     [ "$wire" = yes ]              || miss="$miss index_html_lacks_shim_tag"
     [ "$nf" -ge 100 ]              || miss="$miss files_below_100"
     if [ -z "$miss" ]; then

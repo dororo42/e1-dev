@@ -28,11 +28,26 @@ set -eu
 #                        must not be able to clobber a newer tree.
 #
 #   MODE=shim-only sh deploy-webroot.sh [SERIAL]
-SRC=${1:-/tmp/review-sd/shuffledrummer-offline}
 MODE=${MODE:-full}
+SRC=${1:-/tmp/review-sd/shuffledrummer-offline}
+SERIAL=${2:-}
+if [ "$MODE" = shim-only ]; then
+    # shim-only has no source argument in the documented form.  Accept an old
+    # two-argument call too, but never mistake a bare serial for SRC.
+    case "${1:-}" in
+        '') [ -z "${2:-}" ] || SERIAL=${2:-} ;;
+        *[!A-Za-z0-9]*) SRC=${1:-}; SERIAL=${2:-} ;;
+        *) SERIAL=${1:-}; [ -z "${2:-}" ] || SRC=${2:-} ;;
+    esac
+fi
 DST=/mnt/sdcard/e1-linux/shuffle/webroot
 BAK=/mnt/sdcard/e1-linux/shuffle/webroot.bak-$(date +%Y%m%d-%H%M%S)
-TGZ=/tmp/e1-sd-webroot.tgz
+TGZ=e1-sd-webroot.tgz.$$
+IDX=e1-sd-index.patched.$$
+PO=e1-shimonly-orig.$$
+PP=e1-shimonly-patch.$$
+cleanup_tmps() { rm -f "$TGZ" "$IDX" "$PO" "$PP" 2>/dev/null || :; }
+trap cleanup_tmps EXIT INT TERM
 SHIM=${SHIM:-$(cd "$(dirname "$0")" && pwd)/web/e1-midi-shim.js}
 TS=$(date +%Y%m%d-%H%M%S)
 
@@ -42,9 +57,16 @@ if [ "$MODE" != shim-only ] && [ ! -f "$SRC/index.html" ]; then
 fi
 [ -f "$SHIM" ] || { echo "DEPLOY_FAIL no_shim:$SHIM"; exit 1; }
 
-if [ "${2:-}" ]; then
-    SERIAL=$2
-else
+SHIM_HOST=$SHIM
+case "$(uname -s 2>/dev/null || echo unknown)" in
+    MINGW*|MSYS*|CYGWIN*)
+        if command -v cygpath >/dev/null 2>&1; then
+            SHIM_HOST=$(cygpath -w "$SHIM")
+        fi
+        ;;
+esac
+
+if [ -z "$SERIAL" ]; then
     ndev=$(adb devices | awk 'NR>1 && $2=="device"' | wc -l)
     [ "$ndev" -eq 1 ] || { echo "DEPLOY_FAIL adb_devices=$ndev"; exit 1; }
     SERIAL=$(adb devices | awk 'NR>1 && $2=="device" {print $1}')
@@ -64,9 +86,6 @@ if [ "$MODE" = shim-only ]; then
     # "/tmp/..." pull target lands outside the MSYS tree and the host python cannot
     # open it (the script then dies with no output under set -eu).  A bare name is
     # resolved against the shell's cwd by both the native adb and any host python.
-    PO=e1-shimonly-orig.$$
-    PP=e1-shimonly-patch.$$
-    trap 'rm -f "$PO" "$PP"' EXIT INT TERM
     $A pull "$DST/index.html" "$PO" >/dev/null || { echo "DEPLOY_FAIL shim_only_pull"; exit 1; }
     # perl, not python3: on the Windows bench `python3` resolves to the Microsoft
     # Store app-execution alias, which exists for `command -v` but exits 49 without a
@@ -117,18 +136,8 @@ if [ "$MODE" = shim-only ]; then
                 length($orig), length($pat);
         }
     ' "$PO" "$PP" || exit 1
-    # SHIM is an absolute POSIX path.  adb.exe on Git-Bash cannot stat /c/... (and
-    # MSYS_NO_PATHCONV, which the device-side paths need, suppresses the automatic
-    # rewrite), so hand the native binary a Windows-style path when cygpath is there.
-    # The patched index needs nothing: it is already a bare relative name.
-    SHIM_HOST=$SHIM
-    case "$(uname -s 2>/dev/null || echo unknown)" in
-        MINGW*|MSYS*|CYGWIN*)
-            if command -v cygpath >/dev/null 2>&1; then
-                SHIM_HOST=$(cygpath -w "$SHIM")
-            fi
-            ;;
-    esac
+    # SHIM_HOST is converted once near argument parsing so both modes behave the
+    # same under Git-Bash.  The patched index is a bare relative name.
     $A push "$SHIM_HOST" "$DST/e1-midi-shim.js.new" >/dev/null \
         || { echo "DEPLOY_FAIL shim_only_push_shim:$SHIM_HOST"; exit 1; }
     $A push "$PP" "$DST/index.html.new" >/dev/null \
@@ -176,21 +185,26 @@ $A push "$TGZ" /tmp/e1-sd-webroot.tgz >/dev/null
 $A shell "gzip -dc /tmp/e1-sd-webroot.tgz | tar -xf - -C $DST && rm -f /tmp/e1-sd-webroot.tgz"
 
 # Shim + patched index (insert once, keep the rest of the file byte-identical).
-$A push "$SHIM" "$DST/e1-midi-shim.js" >/dev/null
-python3 - "$SRC/index.html" /tmp/e1-sd-index.patched.html <<'PY'
-import sys
-src, dst = sys.argv[1], sys.argv[2]
-data = open(src, "rb").read()
-tag = b'<script src="/e1-midi-shim.js"></script>'
-if tag not in data:
-    i = data.lower().find(b"</head>")
-    if i < 0:
-        sys.exit("no </head> in index.html")
-    data = data[:i] + tag + data[i:]
-open(dst, "wb").write(data)
-PY
-$A push /tmp/e1-sd-index.patched.html "$DST/index.html" >/dev/null
-rm -f /tmp/e1-sd-index.patched.html
+# Same perl path as shim-only: no Store-alias python3 and no absolute /tmp names
+# handed to native adb.exe under Git-Bash.
+command -v perl >/dev/null 2>&1 || { echo "DEPLOY_FAIL no_perl_on_host"; exit 1; }
+perl -e '
+    local $/;
+    my ($src, $dst) = @ARGV;
+    my $tag = q{<script src="/e1-midi-shim.js"></script>};
+    open my $i, "<", $src or die "open $src: $!";
+    binmode $i; my $d = do { local $/; <$i> }; close $i;
+    if (index($d, $tag) < 0) {
+        my $h = lc $d;
+        my $at = index $h, "</head>";
+        die "no </head> in index.html\n" if $at < 0;
+        $d = substr($d, 0, $at) . $tag . substr($d, $at);
+    }
+    open my $o, ">", $dst or die "open $dst: $!";
+    binmode $o; print $o $d; close $o;
+' "$SRC/index.html" "$IDX" || { echo "DEPLOY_FAIL patch_index"; exit 1; }
+$A push "$SHIM_HOST" "$DST/e1-midi-shim.js" >/dev/null
+$A push "$IDX" "$DST/index.html" >/dev/null
 
 # ---- verification ---------------------------------------------------------
 dev_count=$($A shell "find $DST -type f | wc -l" | tr -d '\r')
@@ -207,8 +221,8 @@ for rel in index.html e1-midi-shim.js $(cd "$SRC" && ls src/main.js styles/*.css
     [ -f "$SRC/$rel" ] || continue
     if [ "$rel" = index.html ]; then
         # index.html is patched on purpose; compare only the shim tag presence.
-        $A shell "grep -q 'e1-midi-shim.js' '$DST/index.html'" >/dev/null \
-            || { echo "MD5_FAIL index_missing_shim"; fail=1; }
+        tags=$($A shell "grep -cF '<script src=\"/e1-midi-shim.js\"></script>' '$DST/index.html'" | tr -d '\r')
+        [ "$tags" = 1 ] || { echo "MD5_FAIL index_shim_tag_count=$tags"; fail=1; }
         continue
     fi
     a=$(md5_host "$SRC/$rel")

@@ -180,7 +180,9 @@ trim_file() { # trim_file FILE MAX KEEP: cap an append-only log in place
     tsz=$(wc -c <"$tf" 2>/dev/null || echo 0)
     case "$tsz" in ''|*[!0-9]*) return 0 ;; esac
     [ "$tsz" -gt "$tmax" ] || return 0
-    ttmp="$tf.rot.$$"
+    [ -L "$tf" ] && return 0
+    ttmp=$(mktemp "${TMPDIR:-/tmp}/.e1vmctl.XXXXXX" 2>/dev/null || :)
+    [ -n "$ttmp" ] || return 0
     if tail -c "$tkeep" "$tf" >"$ttmp" 2>/dev/null; then
         # Truncate in place: the engine holds an O_APPEND fd on this inode.
         cat "$ttmp" >"$tf" 2>/dev/null || :
@@ -261,7 +263,9 @@ do_start() {
                     sleep 60
                     csz=$(wc -c <"$2" 2>/dev/null || echo 0)
                     [ "$csz" -gt "$3" ] 2>/dev/null || continue
-                    ctt=/tmp/.e1vmcap.$$
+                    [ -L "$2" ] && continue
+                    ctt=$(mktemp /tmp/.e1vmcap.XXXXXX 2>/dev/null || :)
+                    [ -n "$ctt" ] || continue
                     tail -c "$4" "$2" >"$ctt" 2>/dev/null && cat "$ctt" >"$2" 2>/dev/null
                     rm -f "$ctt" 2>/dev/null
                 done' sh "$p" "$LOG" "$LOG_MAX" "$LOG_KEEP" \
