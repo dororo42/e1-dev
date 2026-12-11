@@ -2138,3 +2138,19 @@ cd /c/droidlink-tmp/e1-deploy && MODE=shim-only sh experiments/e1rs/deploy-webro
 `rk816-bat: shutdown` + `rk808 1-001a: System power off`，无 panic / OOM / watchdog 痕迹。本轮所有命令
 里没有电源或重启写入，`control.sh` 也不含此类路径，**无法归因**，记录在此以免下次误判成软件问题。
 若再次出现，先取 `/sys/fs/pstore/console-ramoops-0` 与 `/proc/uptime`，不要先怀疑软件。
+
+## 2026-12-11 · 第二次接手核实与修复（commit 90934b7）
+
+再次核实：仓库从 `10fb093` 前进到 `91c8b99`（Shuffle 死锁修复与 Web MIDI shim 接线），本轮在此基础上复核后推送 `90934b7`。测试基线：Python 135（1 skipped）、Rust 12/12（并发签票单测另连跑 20 次全过）、installer selftest OK、drumd 1924 checks/0 failures、shell 语法 OK。E1 设备本轮离线，未做真机验证、未部署、未改 boot/hook。
+
+| 项 | 结论与落点 |
+| --- | --- |
+| deploy-webroot full 模式 | 先前只修了 shim-only；本轮 full 也统一 `SHIM_HOST` 转换、perl 补丁和相对临时文件，Git-Bash 下不再依赖 Store python3 或绝对 `/tmp` 推送路径 |
+| shim-only 串口参数 | 支持 `SERIAL`、`'' SERIAL`、`SRC SERIAL` 三种形式；多设备时不会再误判 SRC |
+| shim 接线检查 | selfcheck S19、installer 报告和 full 部署验证都改为精确且唯一的 `<script src="/e1-midi-shim.js"></script>` |
+| 日志裁剪 | `logcap.sh` 和三份 ctl 的降级分支统一 `mktemp` + symlink 守卫，消除可预测 `/tmp/.*.$$` 临时文件 |
+| 初始静音写入 | `control.sh` 的 `play 0` writer 变为 setsid + done marker + 4 s reaper，避免引擎启动失败后孤儿 |
+| 文档 | 修正 `targets.conf` shim 行号 54 → 79 |
+| 回归 | 新增 4 个静态 gate，覆盖上述脚本模式 |
+
+Handoff 指针需由下一份本地套件更新到 90934b7；本段只记录产品账，不写 token 或设备凭证。
