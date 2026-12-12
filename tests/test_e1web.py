@@ -796,7 +796,8 @@ class CmdDeadlineContractTests(unittest.TestCase):
         start = bridge.index("mirror_enabled() {")
         end = bridge.index("scan_running() {", start)
         block = bridge[start:end]
-        self.assertIn("IFS= read -r mk mp msk ms", block)
+        self.assertIn("read -r mk mp msk ms", block)
+        self.assertNotIn("IFS= read -r mk mp msk ms", block)
         self.assertIn('[ "$mk" = pid ] && [ "$msk" = start ]', block)
         self.assertIn("kill -0 \"$mp\"", block)
         self.assertIn("read_proc_start \"$mp\"", block)
