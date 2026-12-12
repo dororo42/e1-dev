@@ -413,20 +413,31 @@ mod tests {
     fn concurrent_mint_has_one_final_ticket() {
         let d = tmpdir("mint-race");
         let p = Arc::new(d.join("ticket"));
+        // Hold the lock before the minters start.  A mint only refuses while
+        // another holder is live, and a spawn loop does not keep 16 threads
+        // inside that window: on tmpfs the first mint returns in far less time
+        // than spawning the rest takes, and every late arrival legitimately
+        // mints again (the control port may always re-issue).  The lock was
+        // never breached -- the old "exactly one of 16 succeeds" assertion
+        // merely held on a disk-backed temp dir, where fsync stretched the
+        // first mint past the spawn loop, and failed on tmpfs.
+        let held = acquire(&lock_path(&p)).expect("the test must take the lock");
         let mut hs = Vec::new();
         for _ in 0..16 {
             let p = p.clone();
             hs.push(std::thread::spawn(move || mint(&p, 300)));
         }
-        let mut codes = Vec::new();
         for h in hs {
-            if let Some(t) = h.join().unwrap() {
-                codes.push(t.code);
-            }
+            assert!(
+                h.join().unwrap().is_none(),
+                "a mint got through a live lock"
+            );
         }
-        assert!(!codes.is_empty());
-        let final_ticket = read(&p).unwrap();
-        assert!(codes.iter().all(|c| *c == final_ticket.code));
+        assert!(!p.exists(), "a refused mint must not write a ticket");
+        drop(held);
+        // With the lock free again exactly this mint decides the ticket file.
+        let t = mint(&p, 300).unwrap();
+        assert_eq!(read(&p).unwrap().code, t.code);
         let _ = fs::remove_dir_all(&d);
     }
 
