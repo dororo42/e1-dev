@@ -64,8 +64,8 @@ mirror_cached_start=
 mirror_enabled() {
     [ "$MIDI_MIRROR" -eq 1 ] || return 1
     [ -f "$MIRROR_READY" ] || return 1
-    IFS= read -r mk mp ms <"$MIRROR_READY" 2>/dev/null || return 1
-    [ "$mk" = pid ] || return 1
+    IFS= read -r mk mp msk ms <"$MIRROR_READY" 2>/dev/null || return 1
+    [ "$mk" = pid ] && [ "$msk" = start ] || return 1
     case "$mp" in ''|*[!0-9]*) return 1 ;; esac
     case "$ms" in ''|*[!0-9]*) return 1 ;; esac
     kill -0 "$mp" 2>/dev/null || return 1
