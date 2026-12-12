@@ -2154,3 +2154,102 @@ cd /c/droidlink-tmp/e1-deploy && MODE=shim-only sh experiments/e1rs/deploy-webro
 | 回归 | 新增 4 个静态 gate，覆盖上述脚本模式 |
 
 Handoff 指针需由下一份本地套件更新到 90934b7；本段只记录产品账，不写 token 或设备凭证。
+
+## 2026-12-12 · Drummer 初始鼓组改 dmx + Rust 签票并发测试去时序化
+
+用户要求 Drummer 的初始鼓组为 `dmx`。本段只记录产品账，不写 token 或设备凭证。
+
+### Drummer 初始鼓组 r808 → dmx
+
+- 现象链：`api.sh` 的 `/api/launch` 在每次 stop / 切引擎前把运行中的鼓组写进 `$BASE/drum-kit.last`，下次启动只要该文件里的采样目录存在就原样恢复。设备上该文件自 12-10 起一直是 `r808`，所以 Drummer 每次启动都是 r808，再手动切到 dmx（本次 `drumd.log`：`r808 → r909 → dmx`）。
+- 改动，三处默认值必须一致，新增静态 gate `test_drum_default_kit_is_dmx` 锁定（对三处各做一次回退变异，gate 均失败）：
+  - `e1web/start-drum.sh`：`KIT=${E1_DRUM_KIT:-dmx}`；
+  - `drum/drumd.c`：`kit_name` 初值 `"dmx"`，即不带 `--kit` 手工启动时的内置默认。只是源码改动，设备二进制未重建；启动器路径始终显式传 `--kit`，行为不依赖它；
+  - `e1web/drum.html`：dmx 选项加 `selected`，作为首个状态轮询到达前的占位显示。选项顺序就是 ‹ › 的步进顺序，没有调整。
+- 不变的语义：「记住上次鼓组」保留。默认值只在首次启动、`drum-kit.last` 缺失或指向不存在的采样目录时生效；用户停在其他鼓组后再启动，恢复的仍是那个鼓组。
+- 前提：`start-drum.sh` 在采样目录缺失时直接拒绝启动，所以默认鼓组必须真实存在。设备 `samples/dmx/0..7.wav` 已只读核实齐全（`dmx` 共 8 个采样，pad 8–15 复用 0–7）。
+
+### Rust `concurrent_mint_has_one_final_ticket`：断言超出了锁的契约
+
+- 现象：本机 `cargo test` 11/12。该测试单独跑 40/40 失败，绑定单核再跑 20/20 失败，不是偶发。
+- 定位：在仓库外的 scratch 副本里给锁插桩，统计「16 个并发 mint 里几个成功」和「同时存活的锁数」：
+
+  | 临时目录 | 恰有 1 个成功 | 同时存活两把锁 |
+  | --- | --- | --- |
+  | tmpfs `/tmp`（write+fsync+rename ≈ 30 µs） | 1 / 2000 轮（其余为 2–6 个成功） | 0 |
+  | ext4（同操作 ≈ 7 ms） | 400 / 400 轮 | 0 |
+
+- 结论：锁的互斥从未被破坏。`mint()` 是强制重签，锁只保证同一时刻只有一个持有者；tmpfs 上首次 mint 在其余线程被 spawn 出来之前就已释放，晚到者合法地再签一张，`drum-kit` 式的最终文件也始终是某一次签出的票据。旧断言「16 个里只能有一个成功」只在磁盘临时目录上成立，因为 fsync 把首次 mint 拉长到超过 spawn 循环。12-11 记录的「20 次全过」与本次的「必败」都属实，差别只在临时目录所在的文件系统。
+- 修正，仅测试代码：测试线程先持有锁，再起 16 个 mint，断言全部返回 Busy、不落盘；释放后恰好一张票据且与文件一致。复跑：tmpfs 全核 40/40、tmpfs 单核 20/20、ext4 20/20。`rustfmt --check` 干净。
+- 以后看到这个测试红，先看 `TMPDIR` / `/tmp` 是不是 tmpfs，不要据此重写票据锁。
+
+### 接手核实
+
+- git：本地 `main` = `d6dc10d`（合并本地的 `8f5f67b` 与经 API 推送的 `f3a665c`），远端 `origin/main` = `24b7643`。提交图分叉（ahead 2 / behind 1），但两边 tree 同为 `86440b5a`，内容零差异，对齐时择一保留即可。本轮未动分支。
+- 回归：Python 137（1 skipped，含新 gate）、Rust 12/12、installer selftest OK、drumd 1924 checks / 0 failures、shell 语法 OK。
+- 设备（adb 只读）：载荷 md5 与 HEAD 逐项一致，唯独 `shufflectl.sh` 与 `picoloop-e1/tools/e1-ble-midi-bridge.sh` 仍是 `9af407d` 版，即 BLE MIDI 独立 FIFO 那次提交尚未上机。本轮没有替它部署。
+- selfcheck（在 ShuffleDrummer 未启动时跑）：pass 13 / fail 5 / skip 1。fail 是 S01–S03、S18（全是 ShuffleDrummer 未启动的直接后果）和 S09（midi_map 14/16：设备 `pad2` 为空、`pad11=note:54`，旧缺口未动）。
+- 页面鼓组列表缺 `pw-trap1`：设备采样目录里有它（16 个采样），`drum.html` 的 `<select>` 里没有。属于 Padwolf 自己的音源，本轮未处理，记下备查。
+
+### 部署
+
+- 2026-12-12 12:15 经本机 adb 完成（设备 `9bf85236432e9459`）。没有停/起 Drummer，没有重启设备，没有改 boot/hook。
+- 备份：设备 `/mnt/sdcard/e1-linux/e1web/backup-20261212-121355-dmx/`，内含原 `start-drum.sh`（md5 `2401d06a…`）、原 `drum.html`（`0a99b547…`）、原 `drum-kit.last`（内容 `r808`）。
+- 替换：`start-drum.sh` → `2902a6dc…`（755），`drum.html` → `dd3ee6d8…`（644），与仓库工作区逐字节一致。流程是先推到 `.new`、设备端 md5 与 `sh -n` 都通过后才 `mv -f`；`drum-kit.last` 改为 `dmx`。
+- 验证，均不中断运行中的 drumd：LAN `GET /drum` 已下发带 `selected` 的 dmx 选项；用设备上已部署脚本的前 22 行预演，恢复路径和默认路径都得到 `KIT=dmx`，不存在的鼓组被预检拒绝；部署后 selfcheck 与部署前一致（pass 13 / fail 5 / skip 1）。
+- 未验证：真正的停 / 起。运行中的 drumd 仍是 11:17 那个 `--kit r808` 进程。下次启动 Drummer 时核对三处：`e1web/drumd.log` 第一行 `kit=dmx loaded 16/16 pads`、紧随其后的 `device=… kit=dmx …` 行、进程命令行 `--kit dmx`。只看 `loaded` 行不够，运行中切鼓组也会打同一行（本次日志就是 `r808 → r909 → dmx`）。没有直接停起验证，是因为停起会连带重启蓝牙桥接，而这台设备的 SMC-PAD 连接有过失败记录。
+- `drumd` 二进制未重建：设备上的内置默认仍是 r808，只在手工不带 `--kit` 启动时才体现，下次常规构建自然带上。
+- 回滚：把备份目录里的三个文件 `cp -p` 回原路径。
+- 踩坑：这台设备的 BusyBox `md5sum < file` 输出带 `  -` 后缀，比较时要 `tr -dc '0-9a-f'`；旧版 `adb shell` 不回传远端退出码，判断成败要靠输出里的完成标记，不能用 `rc=$?`。
+
+## 2026-12-12 · 鼓组记忆缺陷修复（含 Padwolf pad 锁解除）与 BLE MIDI FIFO 回滚
+
+用户反馈「记住上次鼓组」有时候不对，要求核实。核实后确认缺陷成立并修复；同一次停起验证里又发现 Padwolf 激活把 16 个 pad 锁在 `pw-trap1`，一并处理。BLE MIDI 独立 FIFO 提交按计划单独上机量延迟，结果超标，已回滚。本段只记录产品账，不写 token 或设备凭证。
+
+### 「记住上次鼓组」缺陷：核实、修复、复验
+
+- 根因：`api.sh` 的 `launch_save_kit()` 只在 `/api/launch` 的 stop / 切引擎路径里被调用；`poweroff.sh:55` 和 `control.sh:92-93`（synth 启动）直接调 `stop-drum.sh`，而原 `stop-drum.sh:42` 删除 `/tmp/e1-drum-state.json`，于是这类结束方式下运行中的鼓组从未被保存，下次启动恢复的是上一次「经启动器停止」时保存的鼓组。
+- 设备复现（12-12 16:51，授权停起，未重启设备）：
+  - 对照：页面切 `r909` → 启动器 STOP（保存 r909）→ 启动器 START → `--kit r909`，符合预期；
+  - 缺陷：页面切 `dmx` → 直接执行 `stop-drum.sh`（即 `poweroff.sh` / `control.sh` 的调用方式）→ `drum-kit.last` 仍是 `r909` → 启动器 START → `--kit r909`，与最后演奏的 dmx 不符。「有时候不是上次鼓组」取决于上一次会话是怎么结束的。
+- 修复：`stop-drum.sh` 增加 `save_running_kit()`，在杀进程、删文件之前从 RAM 状态文件读第一个 `"kit":"…"` 写入 `$BASE/drum-kit.last`。与 `launch_save_kit()` 保持同一提取规则和同一窄字符集 `[a-z0-9_]`（第一个 `kit` 字段是运行中的鼓组，后面的在 presets 数组里）；`E1_DRUM_STATE_FILE` 可覆盖，供测试指向临时文件。`poweroff.sh`、`control.sh` 因此自动获得保存能力，两者未改。
+- 故意不记忆 `pw-trap1`（含连字符/大写）：Padwolf 的 `capture_original()` 把运行中的鼓组当作「原始鼓组」，若在 `pw-trap1` 上停止并被记住，下次启动会在 `pw-trap1` 上捕获原始值，破坏 Padwolf 的恢复语义；`drum.html` 的鼓组下拉本来也没有 `pw-trap1`（既有）。带连字符/大写的鼓组一律不记，回落 `dmx`。
+- 复验（12-12 17:06，修复已上机）：切 `r909` → 直接 `stop-drum.sh` → `drum-kit.last=r909` → 启动器 START → `--kit r909`；切 `dmx` → 直接 stop → `last=dmx` → START → `--kit dmx`。最终设备停在 dmx。
+- 测试：`test_stopping_the_drum_remembers_the_running_kit` 把 `launch_save_kit()` 与 `save_running_kit()` 单独取出，在 sh / bash / busybox ash 三种 shell 下对 5 组输入（运行鼓组、preset 干扰、pw-trap1、坏 JSON、无状态文件）运行，断言两者结果一致；并静态断言保存调用在 `kill -TERM` 与 `rm -f` 之前。变异验证：删掉调用、把调用移到 kill 之后、放宽提取规则（任一文件）、写到别处、同时放宽两个 guard——均被测试抓住。
+- 语义结论：仍保留「记住上次鼓组」，且现在与停起路径无关；没有记录时（首启、文件丢失、采样目录不存在）回落到 `dmx`。如果要「每次都从 dmx 开始」，需要另行去掉 `api.sh` 启动分支（约 1744 行）的恢复逻辑，本轮没做。
+
+### Padwolf 激活把 16 个 pad 锁在 pw-trap1（新发现）
+
+- 现象：不管启动哪个鼓组，16 个 pad 都加载 `pw-trap1/N.wav`（状态文件 `sounds` 字段如此，`kit` 字段却是 dmx）。根因：Padwolf `/e1/activate` 给每个 pad 发 `snd <pad> preset:pw-trap1/<pad>` 并持久化到 `/mnt/sdcard/e1-linux/drum/drum.pads.conf`（设备上该文件自 12-09 14:24 起就是这 16 行）；`drumd` 启动时先读该文件，`load_kit()` 只对空 spec 的 pad 用 `kit:N` 默认，所以换鼓组不会在启动时覆盖已保存的 per-pad 源。页面里切一次鼓组会触发 `load_pad_spec()` 并把 spec 改回 `kit:N` 并持久化，所以手动切换后声音正常——这是「重启后不对」的另一层原因，与鼓组记忆是两个独立问题。
+- 为什么 Padwolf 自己恢复不了：激活状态 `/mnt/sdcard/e1-linux/drum/drum.padwolf-state.json` 记录的 `boot_id` 与当前不符（设备重启过），且它引用的备份 `drum.pads.conf.pre-padwolf` 已不存在；于是 `restore` 报 `backup_mismatch`、`activate` 报 `original_lost`，两头都卡住。
+- 处理：先把 `drum.pads.conf` 与 `drum.padwolf-state.json` 备份到设备 `/mnt/sdcard/e1-linux/e1web/backup-20261212-1718-pads-unlock/`（sha256 核对；本机另拉一份备用），再把 `drum.pads.conf` 改写为 `pad0..15=kit:0..7`（即 `load_kit()` 对空 spec 的默认，随鼓组走），并删除悬空的 `drum.padwolf-state.json`。
+- 复验（12-12 17:17）：启动器 STOP → START，16/16 pad 从 `dmx/` 装载，进程 `--kit dmx`，日志 `kit=dmx loaded 16/16 pads`；页面切 `r909` → 16 pad 变 r909，切回 `dmx` → 变 dmx，`drum.pads.conf` 始终保持 `kit:N`。
+- 影响：Padwolf 下次 `activate` 会重新捕获当前鼓组作为「原始值」并重建备份，这是恢复正常语义的前提；若要回到 12-09 的 per-pad 配置，备份里就是原文件（但它正是被锁死的配置，不建议回滚）。
+
+### BLE MIDI FIFO 镜像：上机实测延迟超标，已回滚
+
+- 背景：提交 `8f5f67b` / `f3a665c` 给桥接加了 `/tmp/e1-shuffle-midi.fifo` 镜像，`shufflectl.sh` 让 e1rs 改读这个 FIFO（避免两个读者抢同一个 FIFO）。
+- 上机（12-12 17:06）：部署 `shufflectl.sh`（`ea0ae56e…`）与 `picoloop-e1/tools/e1-ble-midi-bridge.sh`（`4920482b…`），备份到设备 `/mnt/sdcard/e1-linux/e1web/backup-20261212-1706-kitmem-fifo/`（旧 `250f602b…` / `8ac22e0b…`）；启动 Drummer 后新桥接生效（RAM 副本 md5 一致，FIFO2 已建）。
+- 实测（设备内私有 FIFO + 同构读循环，e1rs 未运行）：`mirror_enabled()` 单次 6.7 ms（`cat` / `tr` / `grep` 三次 fork）。按当前写法每转发一个 MIDI 字节判一次：5 字节单音符 14 → 48 ms/包，20 字节和弦 48 → 198 ms/包；改成每包判一次也要 +6 ms/包（20 字节 67 ms）。对鼓机不可接受——和弦会被摊成琶音。
+- 处置（12-12 17:37）：把 `shufflectl.sh` 与桥接回滚到 FIFO 提交之前的版本（md5 与备份一致），保留 `stop-drum.sh` 的鼓组记忆修复。重启 Drummer 后 RAM 副本 `8ac22e0b…`；MIDI 注入（BLE 帧 `80 80 90 34 64` → pad0，`hits` 递增）与真实 SMC-PAD 流（note 55 on/off 循环）都正常触发 drumd，回滚后链路完好。`/tmp/e1-shuffle-midi.fifo` 是新桥接留下的空 FIFO，旧桥接不再引用，设备重启后自然消失。
+- 结论：提交留在历史里供重新设计，但**不要按现写法上机**。可行方向：把「e1rs 是否在跑」移出逐字节循环（每会话判一次，或由 `shufflectl.sh` 写 readiness 文件，读循环里只做 `[ -f ]` 判断，不 fork）；或者不做镜像，让 e1rs 自己从 BLE 读。
+
+### drumd 已知潜在缺陷：specs 自拷贝（只记录，未动二进制）
+
+- `load_kit()` 把 `snd_spec[i]` 直接传给 `load_pad_spec()`，后者又 `snprintf(snd_spec[pad], …, "%s", spec)` 自拷贝；设备上运行时状态文件的 `specs` 数组为空而 `sounds` 正常。音频不受影响（spec 在拷贝前已解析并加载），只影响状态上报/页面回显。修复要改源码并交叉编译部署，本轮未做（设备 `drumd` 仍是 12-10 的 `c29dcaf0…`，未重建）。
+
+### 部署、备份与设备现状
+
+- 12-12 下午经本机 adb 完成（设备 `9bf85236432e9459`）；停起 Drummer 若干次（用户已授权），未重启设备，未改 boot/hook。
+
+| 时间 | 文件 | 动作 | 现行 md5 | 备份/回滚 |
+| --- | --- | --- | --- | --- |
+| 17:06 | `e1web/stop-drum.sh` | 部署鼓组记忆修复 | `bc7f65b7…`（755） | `/mnt/sdcard/e1-linux/e1web/backup-20261212-1706-kitmem-fifo/stop-drum.sh`（旧 `67327270…`） |
+| 17:06 | `e1web/shufflectl.sh` | 部署 FIFO 版，17:37 回滚 | `250f602b…`（755，旧版） | 同上目录 `shufflectl.sh` |
+| 17:06 | `/mnt/sdcard/e1-linux/picoloop/tools/e1-ble-midi-bridge.sh` | 部署 FIFO 版，17:37 回滚 | `8ac22e0b…`（755，旧版） | 同上目录 `e1-ble-midi-bridge.sh` |
+| 17:18 | `/mnt/sdcard/e1-linux/drum/drum.pads.conf` | 改写为 `kit:0..7` | `87e7fb4f…` | `/mnt/sdcard/e1-linux/e1web/backup-20261212-1718-pads-unlock/drum.pads.conf`（旧 `d52ec56c…`） |
+| 17:18 | `/mnt/sdcard/e1-linux/drum/drum.padwolf-state.json` | 删除（悬空状态） | — | 同上目录 `drum.padwolf-state.json`（旧 `a0be6091…`） |
+
+- 设备现状（12-12 17:40）：`drumd` 运行中 `--kit dmx`，16/16 pad 从 `dmx/` 装载，`drum-kit.last=dmx`；桥接为回滚后的旧版；SMC-PAD 蓝牙已连接并在发 MIDI（note 55 on/off）；e1rs 未运行。
+- 回归（本轮实测）：Python 138（1 skipped）、shell 语法全过（含 `busybox ash -n` 对 `stop-drum.sh` / `start-drum.sh`）；Rust 12/12 与 drumd 单元 1924 checks / 0 failures 沿用上午结果（本轮未改这些代码/二进制）。
+- 回滚：`stop-drum.sh` 从 1706 备份目录 `cp -p` 回原路径即恢复旧行为；Padwolf 的 `drum.pads.conf` / 状态文件从 1718 备份目录恢复。
