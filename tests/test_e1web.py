@@ -790,6 +790,8 @@ class CmdDeadlineContractTests(unittest.TestCase):
         bridge = (REPO / "picoloop-e1" / "tools" / "e1-ble-midi-bridge.sh").read_text()
         shuffle = (REPO / "e1web" / "shufflectl.sh").read_text()
         self.assertIn("FIFO2=${E1_MIDI_FIFO2:-/tmp/e1-shuffle-midi.fifo}", bridge)
+        self.assertIn("MIDI_MIRROR=${E1_MIDI_MIRROR:-0}", bridge)
+        self.assertIn("[ \"$MIDI_MIRROR\" -eq 1 ] || continue", bridge)
         self.assertIn("mirror_enabled && printf", bridge)
         self.assertIn("E1RS_MIDI_FIFO=\"$MFIFO\"", shuffle)
         self.assertNotIn(
