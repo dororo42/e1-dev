@@ -11,7 +11,7 @@ set -eu
 BASE=/mnt/sdcard/e1-linux/e1web
 DRUM=/mnt/sdcard/e1-linux/drum
 PORT=18080
-KIT=${E1_DRUM_KIT:-r808}
+KIT=${E1_DRUM_KIT:-dmx}   # fresh start; api.sh passes the last kit played via E1_DRUM_KIT
 DEV=${E1_DRUM_DEVICE:-hw:0,0}   # speaker codec; `default` here routes into snd-aloop
 FIFO=/tmp/e1-drum-midi.fifo
 CMD=/tmp/e1-drum.cmd

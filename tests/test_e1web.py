@@ -797,6 +797,84 @@ class CmdDeadlineContractTests(unittest.TestCase):
             shuffle,
         )
 
+    def test_drum_default_kit_is_dmx(self):
+        # Three places publish the kit Drummer comes up with and have to agree:
+        # start-drum.sh's fallback (api.sh only overrides it from drum-kit.last),
+        # drumd's built-in default for a run without --kit, and the option the
+        # pad page shows before the first state poll lands.  The option order is
+        # the prev/next step order, so the default is marked, never moved.
+        start = (REPO / "e1web" / "start-drum.sh").read_text(encoding="utf-8")
+        self.assertIn("KIT=${E1_DRUM_KIT:-dmx}", start)
+        drumd = (REPO / "drum" / "drumd.c").read_text(encoding="utf-8")
+        self.assertIn('static char   kit_name[64]   = "dmx";', drumd)
+        html = DRUM_HTML.read_text(encoding="utf-8")
+        self.assertEqual(
+            re.findall(r'<option value="([^"]+)"[^>]*\sselected[\s>]', html), ["dmx"]
+        )
+
+    def kit_memory_functions(self, state_path: str) -> list[tuple[str, str]]:
+        """(function name, shell text) for the two kit-saving functions.
+
+        api.sh names the state file literally; point that at the temporary one
+        so both can run on the host.
+        """
+        out = []
+        api = API_SH.read_text(encoding="utf-8")
+        m = re.search(r"^launch_save_kit\(\) \{\n.*?^\}\n", api, re.M | re.S)
+        self.assertIsNotNone(m, "api.sh no longer defines launch_save_kit()")
+        out.append(("launch_save_kit", m.group(0).replace(
+            "/tmp/e1-drum-state.json", state_path)))
+        stop = (REPO / "e1web" / "stop-drum.sh").read_text(encoding="utf-8")
+        m = re.search(r"^save_running_kit\(\) \{\n.*?^\}\n", stop, re.M | re.S)
+        self.assertIsNotNone(m, "stop-drum.sh no longer defines save_running_kit()")
+        out.append(("save_running_kit", m.group(0)))
+        return out
+
+    def test_stopping_the_drum_remembers_the_running_kit(self):
+        # Every stop ends in stop-drum.sh, but only /api/launch saved the running
+        # kit first.  poweroff.sh and control.sh (synth start) call stop-drum.sh
+        # directly, so a session that ended that way lost its kit and the next
+        # start restored the one saved at the last launcher stop.  Run the two
+        # save functions alone (the rest of stop-drum.sh kills processes) and
+        # hold them to one rule: same field, same names, same result.
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            saved = base / "drum-kit.last"
+            state = base / "state.json"
+            funcs = self.kit_memory_functions(str(state))
+            shells = [["sh"], ["bash"]]
+            if shutil.which("busybox"):
+                shells.append(["busybox", "ash"])  # what the device runs
+            cases = [
+                ('{"kit":"r909","vol":100,"presets":[{"kit":"tom"}]}', "r909"),
+                ('{"kit":"tom","presets":[{"kit":"r909"}]}', "tom"),
+                # Padwolf's kit is not remembered; see save_running_kit().
+                ('{"kit":"pw-trap1"}', "dmx"),
+                ("not json", "dmx"),
+                (None, "dmx"),
+            ]
+            env = {"PATH": os.environ["PATH"], "BASE": d, "DRUM_STATE_FILE": str(state)}
+            for body, want in cases:
+                for name, fn in funcs:
+                    saved.write_text("dmx\n")
+                    if body is None:
+                        state.unlink(missing_ok=True)
+                    else:
+                        state.write_text(body + "\n")
+                    for shell in shells:
+                        subprocess.run(
+                            shell + ["-eu", "-c", fn + name + "\n"], env=env,
+                            capture_output=True, timeout=15, check=True,
+                        )
+                        self.assertEqual(saved.read_text(), want + "\n",
+                                         f"{name} under {shell} for {body}")
+        # The save must run while the state file still exists: before anything
+        # is killed or removed.
+        stop = (REPO / "e1web" / "stop-drum.sh").read_text(encoding="utf-8")
+        call = stop.index("\nsave_running_kit\n")
+        self.assertLess(call, stop.index("kill -TERM"))
+        self.assertLess(call, stop.index("rm -f"))
+
     def test_control_play_writer_is_bounded(self):
         text = (REPO / "e1web" / "control.sh").read_text()
         self.assertIn("play_done=$BASE/.play0.done.$$", text)

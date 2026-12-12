@@ -106,7 +106,10 @@ struct voice {
 
 static struct sample snd[MAX_PADS];
 static struct voice  voices[MAX_VOICES];
-static char   kit_name[64]   = "r808";
+/* Kit a bare `drumd` comes up with (no --kit).  It has to agree with the
+ * E1_DRUM_KIT fallback in e1web/start-drum.sh and with the <option selected>
+ * in e1web/drum.html; test_drum_default_kit_is_dmx pins all three. */
+static char   kit_name[64]   = "dmx";
 static char   base_dir[256]  = "/mnt/sdcard/e1-linux/drum";
 static char   device[64]     = "default";
 static int    vol            = 110;
