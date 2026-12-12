@@ -87,7 +87,7 @@ publish_mirror_ready() {
     mrs=${mrstat##*) }
     set -- $mrs
     [ "$#" -ge 20 ] || return 0
-    mrs=$20
+    mrs=${20}
     case "$mrs" in ''|*[!0-9]*) return 0 ;; esac
     mrtmp=$MIRROR_READY.$$
     printf 'pid %s start %s\n' "$mrp" "$mrs" >"$mrtmp" 2>/dev/null || return 0
