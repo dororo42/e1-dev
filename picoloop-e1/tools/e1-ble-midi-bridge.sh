@@ -14,11 +14,14 @@ FIFO=${E1_MIDI_FIFO:-/tmp/e1-picoloop-midi.fifo}
 # DISABLED BY DEFAULT: the per-byte shell probe measured 6.7 ms/call on E1 and
 # turned a 20-byte chord into a 198 ms arpeggio.  Only enable after redesign.
 FIFO2=${E1_MIDI_FIFO2:-/tmp/e1-shuffle-midi.fifo}
+MIRROR_FLAG=${E1_MIDI_MIRROR_FLAG:-/mnt/sdcard/e1-linux/e1web/midi-mirror.enable}
 MIDI_MIRROR=${E1_MIDI_MIRROR:-0}
 case "$MIDI_MIRROR" in
     1|on|true|yes) MIDI_MIRROR=1 ;;
     *) MIDI_MIRROR=0 ;;
 esac
+# Device-side opt-in without editing scripts.  Absent flag means OFF.
+[ "$MIDI_MIRROR" -eq 1 ] || { [ -f "$MIRROR_FLAG" ] && MIDI_MIRROR=1; }
 # BLE framing demux; copied to RAM by control.sh together with this script.
 FILTER=${E1_MIDI_FILTER:-/tmp/e1-ble-midi-filter.awk}
 # Runtime files live in RAM: /mnt/sdcard (ext2 on eMMC) has logged read
@@ -40,15 +43,37 @@ PAUSED=${E1_BT_PAUSED:-/mnt/sdcard/e1-linux/e1web/bt-paused}
 # is set the bridge delays its connect attempts instead of killing the scan.
 SCAN_ACTIVE=${E1_BT_SCAN_ACTIVE:-/mnt/sdcard/e1-linux/e1web/bt-scan.active}
 SCAN_PID=${E1_BT_SCAN_PID:-/mnt/sdcard/e1-linux/e1web/bt-scan.pid}
-SHUFFLE_PIDF=${E1_SHUFFLE_PIDF:-/tmp/e1-shuffle/pid}
+MIRROR_READY=${E1_MIDI_MIRROR_READY:-/tmp/e1-shuffle/midi-mirror.ready}
 
-# Mirror only while a real e1rs process owns the pid file.  The mirror fd is
-# opened O_RDWR so a stopped viewer can never block the BLE reader.
+# Read /proc/<pid>/stat field 22 (starttime) with shell builtins only.  The
+# command name may contain spaces, so strip through the last ") " first.
+read_proc_start() {
+    [ -r "/proc/$1/stat" ] || return 1
+    IFS= read -r mrs_stat <"/proc/$1/stat" || return 1
+    mrs_rest=${mrs_stat##*) }
+    set -- $mrs_rest
+    [ "$#" -ge 20 ] || return 1
+    mrs_start=$20
+    [ -n "$mrs_start" ]
+}
+
+# Mirror only while shufflectl has published PID + starttime for a live e1rs.
+# No cat/tr/grep here: the old per-byte probe cost 6.7 ms and arpeggiated chords.
+mirror_cached_pid=
+mirror_cached_start=
 mirror_enabled() {
     [ "$MIDI_MIRROR" -eq 1 ] || return 1
-    mp=$(cat "$SHUFFLE_PIDF" 2>/dev/null || :)
-    [ -n "$mp" ] && kill -0 "$mp" 2>/dev/null &&
-        tr '\0' ' ' <"/proc/$mp/cmdline" 2>/dev/null | grep -q 'e1rs'
+    [ -f "$MIRROR_READY" ] || return 1
+    IFS= read -r mk mp ms <"$MIRROR_READY" 2>/dev/null || return 1
+    [ "$mk" = pid ] || return 1
+    case "$mp" in ''|*[!0-9]*) return 1 ;; esac
+    case "$ms" in ''|*[!0-9]*) return 1 ;; esac
+    kill -0 "$mp" 2>/dev/null || return 1
+    read_proc_start "$mp" || return 1
+    [ "$mrs_start" = "$ms" ] || return 1
+    mirror_pid=$mp
+    mirror_start=$ms
+    return 0
 }
 
 scan_running() {
@@ -288,16 +313,30 @@ run_once() {
     (
         trap - EXIT INT TERM
         exec 3>&-
-        # O_RDWR keeps this mirror writer from blocking when e1rs is stopped.
-        if [ "$MIDI_MIRROR" -eq 1 ]; then
-            exec 4<>"$FIFO2" 2>/dev/null || :
-        fi
         rl_n=0
+        mirror_fd=0
         while IFS= read -r hex; do
             printf '%s\n' "$hex" >>"$HEXLOG"
             rl_n=$(( rl_n + 1 ))
             # Cap the per-notification hex log during a long live session.
             if [ $(( rl_n % 256 )) -eq 0 ]; then rotate_log "$HEXLOG"; fi
+            # Decide once per BLE packet, not once per byte.  Switching e1rs
+            # identity closes and reopens O_RDWR fd 4 so no stale FIFO is used.
+            mirror_this=0
+            if [ "$MIDI_MIRROR" -eq 1 ] && mirror_enabled; then
+                if [ "$mirror_pid" != "$mirror_cached_pid" ] || \
+                   [ "$mirror_start" != "$mirror_cached_start" ]; then
+                    [ "$mirror_fd" -eq 0 ] || { exec 4>&- 2>/dev/null || :; }
+                    exec 4<>"$FIFO2" 2>/dev/null && mirror_fd=1 || mirror_fd=0
+                    mirror_cached_pid=$mirror_pid
+                    mirror_cached_start=$mirror_start
+                fi
+                [ "$mirror_fd" -eq 1 ] && mirror_this=1
+            else
+                [ "$mirror_fd" -eq 0 ] || { exec 4>&- 2>/dev/null || :; mirror_fd=0; }
+                mirror_cached_pid=
+                mirror_cached_start=
+            fi
             rest=$hex
             while [ -n "$rest" ]; do
                 byte=${rest%${rest#??}}
@@ -305,8 +344,7 @@ run_once() {
                 dec=$((0x$byte))
                 oct=$(printf '%03o' "$dec")
                 printf "\\$oct" >>"$FIFO"
-                [ "$MIDI_MIRROR" -eq 1 ] || continue
-                mirror_enabled && printf "\\$oct" >&4
+                [ "$mirror_this" -eq 1 ] && printf "\\$oct" >&4
             done
         done <"$HEX"
     ) &

@@ -30,6 +30,15 @@ PORT=${E1_SHUFFLE_PORT:-18090}
 PIDF="$STATE/pid"
 ENVF="$STATE/env"
 LOG="$STATE/e1rs.log"
+MFIFO=${E1RS_MIDI_FIFO:-/tmp/e1-shuffle-midi.fifo}
+MIRROR_READY=${E1_MIDI_MIRROR_READY:-$STATE/midi-mirror.ready}
+MIRROR_FLAG=${E1_MIDI_MIRROR_FLAG:-/mnt/sdcard/e1-linux/e1web/midi-mirror.enable}
+MIRROR=${E1_MIDI_MIRROR:-0}
+case "$MIRROR" in
+    1|on|true|yes) MIRROR=1 ;;
+    *) MIRROR=0 ;;
+esac
+[ "$MIRROR" -eq 1 ] || { [ -f "$MIRROR_FLAG" ] && MIRROR=1; }
 # e1rs logs one line per HTTP request (assets, API, ticket).  The log is
 # truncated on start, but a long-running page left open would still grow it
 # without bound on tmpfs.  Cap at 256 KiB, keeping the newest 64 KiB.
@@ -65,6 +74,25 @@ chmod 700 "$STATE" 2>/dev/null || :
 
 die() { printf 'error=%s\n' "$1"; exit 1; }
 kv() { sed -n "s/^$1=//p" "$ENVF" 2>/dev/null | head -1 | tr -d '\r'; }
+
+publish_mirror_ready() {
+    [ "$MIRROR" -eq 1 ] || return 0
+    mrp=$1
+    mrs=
+    mrstat=
+    mrtmp=
+    case "$mrp" in ''|*[!0-9]*) return 0 ;; esac
+    [ -r "/proc/$mrp/stat" ] || return 0
+    IFS= read -r mrstat <"/proc/$mrp/stat" || return 0
+    mrs=${mrstat##*) }
+    set -- $mrs
+    [ "$#" -ge 20 ] || return 0
+    mrs=$20
+    case "$mrs" in ''|*[!0-9]*) return 0 ;; esac
+    mrtmp=$MIRROR_READY.$$
+    printf 'pid %s start %s\n' "$mrp" "$mrs" >"$mrtmp" 2>/dev/null || return 0
+    mv -f "$mrtmp" "$MIRROR_READY" 2>/dev/null || return 0
+}
 
 ip4_of() {
     ipa=$(ip -4 addr show "$1" 2>/dev/null \
@@ -333,6 +361,8 @@ do_start() {
         port=$(kv port)
         case "$port" in ''|*[!0-9]*) port=$PORT ;; esac
         [ -n "$host" ] || host=$(detect_ip)
+        # The flag may have been enabled after this e1rs was already running.
+        publish_mirror_ready "$p" || :
         emit_up "$p" "$host" "$port"
         return 0
     fi
@@ -349,11 +379,9 @@ do_start() {
 
     : >"$LOG" 2>/dev/null || :
     # The bridge mirrors MIDI bytes here; e1rs must never read picoloop's FIFO.
-    MFIFO=${E1RS_MIDI_FIFO:-/tmp/e1-shuffle-midi.fifo}
-    if [ ! -p "$MFIFO" ]; then
-        [ -e "$MFIFO" ] || [ -L "$MFIFO" ] && die bad_midi_fifo
-        mkfifo "$MFIFO" || die midi_fifo_failed
-    fi
+    # Recreate on every start so a previous session cannot leak stale bytes.
+    rm -f "$MFIFO" "$MIRROR_READY"
+    mkfifo "$MFIFO" || die midi_fifo_failed
     # Bind all interfaces: the launcher talks over loopback and phones over
     # the LAN, and e1rs itself is the only listener on this port.  The page
     # is LAN-open by default (E1RS_AUTH=0); export E1RS_AUTH=1 to restore
@@ -391,6 +419,7 @@ do_start() {
     done
     if p=$(running_pid) && port_listening "$PORT"; then
         printf 'host=%s\nport=%s\nroot=%s\n' "$host" "$PORT" "$ROOT" >"$ENVF"
+        publish_mirror_ready "$p" || :
         # CGI fd hygiene, see the LOGCAP note above: the trimmer must be an
         # exec'd program, never a forked subshell of this script, or api.sh's
         # sout=$( sh shufflectl.sh start ... ) never reaches EOF.  The launcher
@@ -432,6 +461,7 @@ do_start() {
 
 do_stop() {
     p=$(running_pid) || p=
+    rm -f "$MIRROR_READY"
     if [ -z "$p" ]; then
         rm -f "$PIDF" "$ENVF"
         clean_leftovers || :

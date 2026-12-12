@@ -786,18 +786,31 @@ class CmdDeadlineContractTests(unittest.TestCase):
         self.assertIn('*[!A-Za-z0-9]*) SRC=${1:-}', text)
         self.assertIn('MODE=shim-only sh deploy-webroot.sh [SERIAL]', text)
 
-    def test_midi_fifo_fanout_is_separate(self):
+    def test_midi_fifo_fanout_uses_readiness(self):
         bridge = (REPO / "picoloop-e1" / "tools" / "e1-ble-midi-bridge.sh").read_text()
         shuffle = (REPO / "e1web" / "shufflectl.sh").read_text()
         self.assertIn("FIFO2=${E1_MIDI_FIFO2:-/tmp/e1-shuffle-midi.fifo}", bridge)
         self.assertIn("MIDI_MIRROR=${E1_MIDI_MIRROR:-0}", bridge)
-        self.assertIn("[ \"$MIDI_MIRROR\" -eq 1 ] || continue", bridge)
-        self.assertIn("mirror_enabled && printf", bridge)
-        self.assertIn("E1RS_MIDI_FIFO=\"$MFIFO\"", shuffle)
-        self.assertNotIn(
-            "E1RS_MIDI_FIFO=\"${E1RS_MIDI_FIFO:-/tmp/e1-picoloop-midi.fifo}\"",
-            shuffle,
-        )
+        self.assertIn("MIRROR_FLAG=${E1_MIDI_MIRROR_FLAG:-/mnt/sdcard/e1-linux/e1web/midi-mirror.enable}", bridge)
+        self.assertIn("MIRROR_READY=${E1_MIDI_MIRROR_READY:-/tmp/e1-shuffle/midi-mirror.ready}", bridge)
+        start = bridge.index("mirror_enabled() {")
+        end = bridge.index("scan_running() {", start)
+        block = bridge[start:end]
+        self.assertIn("IFS= read -r mk mp ms", block)
+        self.assertIn("kill -0 \"$mp\"", block)
+        self.assertIn("read_proc_start \"$mp\"", block)
+        for fork in ("cat ", "tr ", "grep "):
+            self.assertNotIn(fork, block)
+        self.assertIn("mirror_this=0", bridge)
+        self.assertIn("[ \"$mirror_this\" -eq 1 ] && printf", bridge)
+
+        self.assertIn("MIRROR_READY=${E1_MIDI_MIRROR_READY:-$STATE/midi-mirror.ready}", shuffle)
+        self.assertIn("MIRROR_FLAG=${E1_MIDI_MIRROR_FLAG:-/mnt/sdcard/e1-linux/e1web/midi-mirror.enable}", shuffle)
+        self.assertIn('rm -f "$MFIFO" "$MIRROR_READY"', shuffle)
+        self.assertIn('E1RS_MIDI_FIFO="$MFIFO"', shuffle)
+        self.assertIn("publish_mirror_ready \"$p\"", shuffle)
+        self.assertIn(r"printf 'pid %s start %s\n'", shuffle)
+        self.assertIn('rm -f "$MIRROR_READY"', shuffle)
 
     def test_drum_default_kit_is_dmx(self):
         # Three places publish the kit Drummer comes up with and have to agree:
