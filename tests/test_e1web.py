@@ -786,6 +786,17 @@ class CmdDeadlineContractTests(unittest.TestCase):
         self.assertIn('*[!A-Za-z0-9]*) SRC=${1:-}', text)
         self.assertIn('MODE=shim-only sh deploy-webroot.sh [SERIAL]', text)
 
+    def test_midi_fifo_fanout_is_separate(self):
+        bridge = (REPO / "picoloop-e1" / "tools" / "e1-ble-midi-bridge.sh").read_text()
+        shuffle = (REPO / "e1web" / "shufflectl.sh").read_text()
+        self.assertIn("FIFO2=${E1_MIDI_FIFO2:-/tmp/e1-shuffle-midi.fifo}", bridge)
+        self.assertIn("mirror_enabled && printf", bridge)
+        self.assertIn("E1RS_MIDI_FIFO=\"$MFIFO\"", shuffle)
+        self.assertNotIn(
+            "E1RS_MIDI_FIFO=\"${E1RS_MIDI_FIFO:-/tmp/e1-picoloop-midi.fifo}\"",
+            shuffle,
+        )
+
     def test_control_play_writer_is_bounded(self):
         text = (REPO / "e1web" / "control.sh").read_text()
         self.assertIn("play_done=$BASE/.play0.done.$$", text)

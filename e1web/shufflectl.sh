@@ -348,6 +348,12 @@ do_start() {
     port_listening "$PORT" && die ports_busy
 
     : >"$LOG" 2>/dev/null || :
+    # The bridge mirrors MIDI bytes here; e1rs must never read picoloop's FIFO.
+    MFIFO=${E1RS_MIDI_FIFO:-/tmp/e1-shuffle-midi.fifo}
+    if [ ! -p "$MFIFO" ]; then
+        [ -e "$MFIFO" ] || [ -L "$MFIFO" ] && die bad_midi_fifo
+        mkfifo "$MFIFO" || die midi_fifo_failed
+    fi
     # Bind all interfaces: the launcher talks over loopback and phones over
     # the LAN, and e1rs itself is the only listener on this port.  The page
     # is LAN-open by default (E1RS_AUTH=0); export E1RS_AUTH=1 to restore
@@ -357,7 +363,7 @@ do_start() {
             env E1RS_BIND="0.0.0.0:$PORT" \
                 E1RS_ROOT="$ROOT" E1RS_TOKEN_FILE="$TOKEN_FILE" \
                 E1RS_AUTH="${E1RS_AUTH:-0}" \
-                E1RS_MIDI_FIFO="${E1RS_MIDI_FIFO:-/tmp/e1-picoloop-midi.fifo}" \
+                E1RS_MIDI_FIFO="$MFIFO" \
                 E1RS_CMD_FIFO="${E1RS_CMD_FIFO:-/tmp/e1-cmd.fifo}" \
                 E1RS_TICKET_FILE="$TICKET_FILE" \
             "$BIN" >>"$LOG" 2>&1 </dev/null &
@@ -366,7 +372,7 @@ do_start() {
             env E1RS_BIND="0.0.0.0:$PORT" \
                 E1RS_ROOT="$ROOT" E1RS_TOKEN_FILE="$TOKEN_FILE" \
                 E1RS_AUTH="${E1RS_AUTH:-0}" \
-                E1RS_MIDI_FIFO="${E1RS_MIDI_FIFO:-/tmp/e1-picoloop-midi.fifo}" \
+                E1RS_MIDI_FIFO="$MFIFO" \
                 E1RS_CMD_FIFO="${E1RS_CMD_FIFO:-/tmp/e1-cmd.fifo}" \
                 E1RS_TICKET_FILE="$TICKET_FILE" \
             "$BIN" >>"$LOG" 2>&1 </dev/null &
