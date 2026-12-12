@@ -2253,3 +2253,22 @@ Handoff 指针需由下一份本地套件更新到 90934b7；本段只记录产�
 - 设备现状（12-12 17:40）：`drumd` 运行中 `--kit dmx`，16/16 pad 从 `dmx/` 装载，`drum-kit.last=dmx`；桥接为回滚后的旧版；SMC-PAD 蓝牙已连接并在发 MIDI（note 55 on/off）；e1rs 未运行。
 - 回归（本轮实测）：Python 138（1 skipped）、shell 语法全过（含 `busybox ash -n` 对 `stop-drum.sh` / `start-drum.sh`）；Rust 12/12 与 drumd 单元 1924 checks / 0 failures 沿用上午结果（本轮未改这些代码/二进制）。
 - 回滚：`stop-drum.sh` 从 1706 备份目录 `cp -p` 回原路径即恢复旧行为；Padwolf 的 `drum.pads.conf` / 状态文件从 1718 备份目录恢复。
+
+## 2026-12-12 · MIDI 镜像零 fork 重设计（本地远端 tree 1ade562）
+
+旧 fan-out 的问题是把 e1rs 存活检测放在逐字节循环，每字节执行 `cat`/`tr`/`grep`，真机量得单次 6.7 ms，20 字节和弦从 48 ms 恶化到 198 ms。本轮改为会话/包级 readiness：
+
+- 桥接器保留 `E1_MIDI_MIRROR` 默认关闭，并支持设备端 opt-in 文件 `/mnt/sdcard/e1-linux/e1web/midi-mirror.enable`。
+- `shufflectl.sh` 在 e1rs 启动后原子发布 `/tmp/e1-shuffle/midi-mirror.ready`，内容为 `pid <pid> start <starttime>`；停止时删除；已运行实例在启用 flag 后补发。
+- 桥接器每个 BLE 包只做一次 readiness 检查，全部使用 shell 内建 `read`/`kill`，不再 `cat`/`tr`/`grep`；PID+starttime 变化时关闭并重开 O_RDWR 镜像 fd，避免旧 FIFO。
+- e1rs 每次启动重建 `/tmp/e1-shuffle-midi.fifo`，避免读到上一会话残留字节。
+- 修复两次 shell 细节：`$20` 改为 `${20}`；BusyBox ash 下 readiness 行不能用 `IFS= read` 否则不分词。
+
+设备实测（本机 adb `9bf85236432e9459`）：
+
+- 备份：`/mnt/sdcard/e1-linux/e1web/backup-20261212-182653-mirror-redesign/`。
+- 部署哈希（设备与仓库一致）：`e1web/shufflectl.sh` = `5b325650…`，`picoloop-e1/tools/e1-ble-midi-bridge.sh` = `235f6a40…`。
+- 同一 bridge 进程交替移除/恢复 readiness 做 A/B：关闭时 note5 首次 20–50 ms / 全达 50–80 ms，chord20 首次 40–60 ms / 全达 60–100 ms；开启时 note5 首次 40–60 ms / 全达 70–100 ms，chord20 首次 40–60 ms / 全达 70–100 ms。没有旧实现那种系统性 198 ms 和弦延迟。
+- e1rs 验证：注入后 `/api/state` 的 `midi_seq` 从 1 增至 125，说明镜像字节确实进入 e1rs MIDI 解析并广播路径；WebSocket 客户端数为 0，因此未做浏览器端 WS 收包校验。
+- 最终设备状态：保留 opt-in flag（启用镜像功能）、测试用 e1rs 已停止并移除 readiness、Drummer 保持运行、未重启设备、未改 boot/hook。
+- 本地回归：Python 138（1 skipped）、Rust 12/12、installer selftest OK、drumd 1924 checks/0 failures、shell 语法全过。
