@@ -11,7 +11,14 @@ FIFO=${E1_MIDI_FIFO:-/tmp/e1-picoloop-midi.fifo}
 # Mirror stream for the e1rs WebSocket viewer.  It must be a different FIFO:
 # two readers on one FIFO split the byte stream, which silently starves the
 # audio engine whenever the Shuffle web service is running.
+# DISABLED BY DEFAULT: the per-byte shell probe measured 6.7 ms/call on E1 and
+# turned a 20-byte chord into a 198 ms arpeggio.  Only enable after redesign.
 FIFO2=${E1_MIDI_FIFO2:-/tmp/e1-shuffle-midi.fifo}
+MIDI_MIRROR=${E1_MIDI_MIRROR:-0}
+case "$MIDI_MIRROR" in
+    1|on|true|yes) MIDI_MIRROR=1 ;;
+    *) MIDI_MIRROR=0 ;;
+esac
 # BLE framing demux; copied to RAM by control.sh together with this script.
 FILTER=${E1_MIDI_FILTER:-/tmp/e1-ble-midi-filter.awk}
 # Runtime files live in RAM: /mnt/sdcard (ext2 on eMMC) has logged read
@@ -38,6 +45,7 @@ SHUFFLE_PIDF=${E1_SHUFFLE_PIDF:-/tmp/e1-shuffle/pid}
 # Mirror only while a real e1rs process owns the pid file.  The mirror fd is
 # opened O_RDWR so a stopped viewer can never block the BLE reader.
 mirror_enabled() {
+    [ "$MIDI_MIRROR" -eq 1 ] || return 1
     mp=$(cat "$SHUFFLE_PIDF" 2>/dev/null || :)
     [ -n "$mp" ] && kill -0 "$mp" 2>/dev/null &&
         tr '\0' ' ' <"/proc/$mp/cmdline" 2>/dev/null | grep -q 'e1rs'
@@ -65,9 +73,10 @@ ensure_fifo() {
 }
 
 mkdir -p "$BASE"
-for f in "$FIFO" "$FIFO2" "$CTRL" "$RAW" "$FILTER_IN" "$HEX"; do
+for f in "$FIFO" "$CTRL" "$RAW" "$FILTER_IN" "$HEX"; do
     ensure_fifo "$f" || exit 1
 done
+[ "$MIDI_MIRROR" -eq 1 ] && { ensure_fifo "$FIFO2" || exit 1; }
 
 # Size-cap the append-only logs.  LOG gains a full discovery dump on every
 # reconnect cycle (even with no pad present) and HEXLOG one line per MIDI
@@ -280,7 +289,9 @@ run_once() {
         trap - EXIT INT TERM
         exec 3>&-
         # O_RDWR keeps this mirror writer from blocking when e1rs is stopped.
-        exec 4<>"$FIFO2" 2>/dev/null || :
+        if [ "$MIDI_MIRROR" -eq 1 ]; then
+            exec 4<>"$FIFO2" 2>/dev/null || :
+        fi
         rl_n=0
         while IFS= read -r hex; do
             printf '%s\n' "$hex" >>"$HEXLOG"
@@ -294,6 +305,7 @@ run_once() {
                 dec=$((0x$byte))
                 oct=$(printf '%03o' "$dec")
                 printf "\\$oct" >>"$FIFO"
+                [ "$MIDI_MIRROR" -eq 1 ] || continue
                 mirror_enabled && printf "\\$oct" >&4
             done
         done <"$HEX"
