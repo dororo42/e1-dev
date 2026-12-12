@@ -53,7 +53,7 @@ read_proc_start() {
     mrs_rest=${mrs_stat##*) }
     set -- $mrs_rest
     [ "$#" -ge 20 ] || return 1
-    mrs_start=$20
+    mrs_start=${20}
     [ -n "$mrs_start" ]
 }
 

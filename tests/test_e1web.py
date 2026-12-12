@@ -799,6 +799,7 @@ class CmdDeadlineContractTests(unittest.TestCase):
         self.assertIn("IFS= read -r mk mp ms", block)
         self.assertIn("kill -0 \"$mp\"", block)
         self.assertIn("read_proc_start \"$mp\"", block)
+        self.assertIn("mrs_start=${20}", bridge)
         for fork in ("cat ", "tr ", "grep "):
             self.assertNotIn(fork, block)
         self.assertIn("mirror_this=0", bridge)
