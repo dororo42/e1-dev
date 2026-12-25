@@ -2383,3 +2383,40 @@ Handoff 指针需由下一份本地套件更新到 90934b7；本段只记录产�
 - P2-07：`experiments/e1rs/src/ws.rs` 与 `http.rs` 实现 RFC6455 子集：严格 HTTP/1.1 GET + Upgrade/Connection token + Sec-WebSocket-Version 13 + 16B base64 nonce；客户端帧必须掩码；拒绝保留位、分片、续帧、二进制/保留 opcode、非最小长度、超长帧；Ping→Pong、Close→Close 回帧且通过同一订阅队列唤醒写线程。Rust 单测 18 项通过。
 - 产物（run `51789826252`）：`e1webd` 与 `e1rs` 有新哈希，其余 `e1ftpd/drumd` 未变；尚未部署到设备（USB 离线）。
 - 待 USB 恢复：备份当前 `e1webd/e1rs` → 部署新产物 → 复测 COPY/MOVE 覆盖失败回滚、WS Ping/Pong/Close 与畸形帧拒绝；补 FTP PASV/PORT 非控制 peer 拒绝、SMC-PAD 完整 BLE 会话。
+
+## 2026-12-25 · USB 恢复部署 P2-04/P2-07、peer 拒绝与 adb 保活加固（tree 5f9c67f）
+
+设备重新以 USB adb 上线（`2207:0011` + `9bf85236432e9459`），完成 P2-04/P2-07 产物部署与真机验收，并修复启动器 adb 保活根因。
+
+### 备份与部署
+
+- 备份目录：
+  - `/mnt/sdcard/e1-linux/e1web/backup-20261225-2126-p204-p207/`（旧 `e1webd=9631b1db`、`e1rs=d21a9799`）
+  - `/mnt/sdcard/e1-linux/e1web/backup-20261225-2132-wsfix-adbguard/`（旧 `e1rs=3df994c3`、`launcher/run.sh=e2b0abc3`）
+- 设备最终哈希：
+  ```text
+  e1ftpd             bb8e7d555224cf32beff45a6fe81b398dee6c2382c24e4ab462e2e373a735e16
+  e1webd             bcf598025317701269a144de9ab470f43910f5981427f08a16f98c7f2e439d27
+  e1rs               f8b6e76790cbac6fc47e1be40ab4f597365d360b569bf69fb12404d2089e8b46
+  drumd              30ba7f3087b55fb9e50d396bd889236f26e1d19e599c778f5638c3395071124b
+  launcher/run.sh    0ef4acd0d8a8feb469aebe3d0396ab2aefca961db52e9b1fce0114b8a4952a15
+  ```
+- CI：`51789826252`（P2-04/P2-07 初版）、`51792608985`（WS 畸形帧立即关闭 + launcher adb 加固）全绿。
+
+### P2-04 / P2-07 / P2-06 真机结果
+
+- P2-04 WebDAV：`Overwrite: F` → `412` 且旧目标不变；`Overwrite: T` → `204` 且更新；含 symlink 源目录触发复制失败 → `500`，旧目标目录完整保留（`KEEP` 在、`a.txt` 不在、无 `.e1webd.bak.*` 残留）；根 COPY → `409`。
+- P2-07 WebSocket：合法握手 → `101` 且 `Sec-WebSocket-Accept` 正确；Ping→Pong 回显 `hi`；Close→Close；POST/Version 12 → `400`；非掩码帧立即回 Close（不再等 15s ping 超时）。
+- P2-06 FTP peer：主机临时第二源 IP `192.168.2.250/32` 注入：PASV 非控制 peer 连接被关闭、后续 LIST `425`；PORT 非控制 peer → `501 PORT peer mismatch`；同 peer PASV/PORT 均 `150/226`。临时 IP 与 FTP 测试服务已清理。
+- selfcheck：`17 pass / 0 fail / 2 skip`（S11 launcher idle、S13 ftp stopped）。
+
+### adb 状态不保留的根因与加固
+
+- 设备 `/oem/.usb_config` 是 USB gadget 的持久开关（`usb_adb_en` / `usb_mtp_en`），由 `/etc/init.d/S50usbdevice start adb|start mtp|stop adb|stop mtp` 改写并决定 configfs `b.1/f*` 绑定及 `idProduct`（adb+mtp=`0x0011`）；切回原系统/切 USB 模式会把它改成 MTP-only 或注释掉 `usb_adb_en`。
+- 旧 `launcher/run.sh` 的 `ensure_adb()` 只看 `UDC` 非空和 `adbd` 进程，且无参调用 `S50usbdevice start`，无法恢复 MTP-only 绑定或注释掉的 `usb_adb_en`。
+- 新 `ensure_adb()` 检查 `/oem/.usb_config` 的 `^usb_adb_en$` 与 configfs 的 `*/ffs.adb` 链接，任一缺失才强制 `/etc/init.d/S50usbdevice start adb`；健康态实测 `forcing_lines=0->0`，不触发 USB 重绑、adb 保持在线。
+
+### 最终状态
+
+- e1rs 运行（readiness `pid 26439 start 228819`）；FTP/WebDAV/drumd/bridge 停止；未重启设备、未改 boot/hook。
+- SMC-PAD 仍未连接（`bluetoothctl devices Connected` 为空），完整 BLE bridge 会话与 OPT-03 负载量测待外设在线。
