@@ -2313,3 +2313,39 @@ Handoff 指针需由下一份本地套件更新到 90934b7；本段只记录产�
 - ENG-06：sysroot stamp 改为 `sysroot_input_digest`，覆盖实际选中的 devlib、crt、nonshared 库、头目录和候选路径内容及顺序。
 - 本地验证：Python 155（1 skipped）、shell/bash/awk/JS 语法通过；CI `51705339823` 中 C 语法、drumd、Rust、installer、Python、shell/JS 与 picoloop 构建全绿。
 - 累计修复从 31 项增至 36 项，延期从 19 项降至 14 项（P1-16～20、P2-04/07/09/10/11、ENG-08、OPT-01/02/05）。
+
+## 2026-12-25 · USB 真机部署与验收（设备 9bf85236432e9459）
+
+设备重新以 USB adb 接入：`2207:0011 Sogou E1 AI Recorder 9bf852...`，`adb` 识别为 `product:occam model:Nexus_4 device:mako`；原厂 `1.2.6` / kernel `4.4.143` / root。部署前 selfcheck 为 `12 pass / 5 fail / 2 skip`（S01/S02/S03 e1rs 未运行、S09 midi_map 14/16、S18 PWA 未服务）。
+
+### 备份与部署
+
+备份目录：`/mnt/sdcard/e1-linux/e1web/backup-20261225-1920-usb-deploy/`，含 `files/` 原文件与 `SHA256SUMS`。
+
+部署并核对 SHA256 一致的 7 个脚本/配置：
+
+- `e1web/api.sh` = `f34c8e5b…`
+- `e1web/shufflectl.sh` = `e19e9952…`
+- `e1web/ftpctl.sh` = `bb0822b9…`
+- `e1web/vmpcctl.sh` = `78472fd2…`
+- `picoloop-e1/tools/e1-ble-midi-bridge.sh` = `0a932025…`
+- `picoloop-e1/tools/e1-ble-midi-filter.awk` = `28279868…`
+- `drum/drum.map.conf`：内容恢复 `pad0..pad15 = note:52..67`；drumd 启动后又追加 `ctrl.prev=cc:25` / `ctrl.next=cc:26`，因此设备哈希 `7a72b147…` 与仓库 `dada8067…` 不同，但语义正确且 selfcheck S09 通过。
+
+按“构建走 GH”纪律，本机未编译/未部署 `e1rs`、`e1ftpd`、`e1webd`、`drumd` 二进制；设备仍保留旧二进制（`e1rs=0b47f3a9…`、`e1ftpd=a13a2911…`、`e1webd=ffd9cd3a…`、`drumd=12e9ce2b…`）。因此 C/Rust 源码修复（P0-01～P0-04、P1-01～P1-05、P1-11/12、P2-01/04/05/06 等）尚未在设备上生效，不能在真机宣称已验收。
+
+### 真机测试结果
+
+- `shufflectl.sh start` 后 e1rs 运行，readiness `pid 7359 start 128211`，FIFO2 `/tmp/e1-shuffle-midi.fifo` 存在。
+- selfcheck 从 `12 pass / 5 fail / 2 skip` 改善为 **`17 pass / 0 fail / 2 skip`**（S11 launcher idle、S13 ftp stopped 为 skip）。
+- e1web API：`POST /api/control` 短请求体返回 `HTTP/1.1 400 short or failed body`；非法 `Content-Length` 返回 `HTTP/1.1 400 bad content length`。
+- 设备端 batch awk 输出字节等价：`8080993e7f` ↔ `\200\200\231\076\177`。
+- 直接写 drumd/MIDI 镜像 FIFO：5 音 note-on + 5 音 note-off 批量写入，`0.31s` 内 `hits 5→10`、`e1rs midi_seq 1→11`。
+- 完整 BLE bridge 会话未测：SMC-PAD 未连接/bluetoothctl 未发现特征，bridge 子进程按设计未启动；未强行注入其 filter FIFO。
+- FTP/WebDAV 保持停止；因旧二进制仍含 P0-01/P0-02/P0-03，未运行破坏性写入测试。
+
+### 最终设备状态
+
+- e1rs 运行中（未重启设备）；readiness 正常。
+- drumd/bridge 已停止，ALSA 释放；FTP/WebDAV 未启动。
+- 未改 boot/hook；未重启设备；无常驻 adb 客户端残留。
