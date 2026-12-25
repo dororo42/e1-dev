@@ -1567,6 +1567,45 @@ class BleMidiFilterTests(unittest.TestCase):
         )
 
 
+    def test_batch_mode_is_byte_equivalent(self):
+        raw = subprocess.run(
+            ["awk", "-v", "want=/service0070/char0071", "-f", str(BRIDGE_FILTER)],
+            input=self.SAMPLE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=10,
+            check=True,
+        ).stdout.splitlines()
+        batch = subprocess.run(
+            ["awk", "-v", "want=/service0070/char0071", "-v", "batch=1",
+             "-f", str(BRIDGE_FILTER)],
+            input=self.SAMPLE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=10,
+            check=True,
+        ).stdout.splitlines()
+        self.assertEqual(len(raw), len(batch))
+        for line, row in zip(raw, batch):
+            hex_part, esc_part = row.split(" ", 1)
+            self.assertEqual(hex_part, line)
+            decoded = subprocess.run(
+                ["busybox", "ash", "-c", 'printf "%b" "$1"', "ash", esc_part],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=True,
+            ).stdout
+            self.assertEqual(decoded, bytes.fromhex(line))
+
+    def test_bridge_writes_frames_in_batch(self):
+        bridge = (REPO / "picoloop-e1" / "tools" / "e1-ble-midi-bridge.sh").read_text()
+        self.assertIn('awk -v want="$CHAR_SHORT" -v batch=1', bridge)
+        self.assertIn("printf '%b' \"$esc\" >>\"$FIFO\"", bridge)
+        self.assertIn('[ "$mirror_this" -eq 1 ] && printf \'%b\' "$esc" >&4', bridge)
+
+
 class WebdavVmpcApiTests(unittest.TestCase):
     """/api/webdav and /api/vmpc: same token/csrf gate as FTP/Reader, JSON shape,
     action routing into the ctl script, and error propagation.  ctl scripts are
@@ -1880,6 +1919,34 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertIn("cargo test --offline", src)
         self.assertIn("run-drumd-units.sh", src)
         self.assertIn("gcc -fsyntax-only e1-dev/e1web/e1ftpd.c", src)
+
+
+class OfflineOptimizationTests(unittest.TestCase):
+    """Static gates for device-independent optimizations and boundary fixes."""
+
+    def test_webdav_rejects_truncation_without_routing(self):
+        src = (REPO / "e1web" / "e1webd.c").read_text()
+        self.assertIn("if (len >= cap - 1)\n            return -1;", src)
+        self.assertIn("if (o >= cap - 1)\n            return -1;", src)
+        self.assertIn("static int normalize_path", src)
+        self.assertIn("static int dest_path", src)
+        self.assertIn('simple_resp(fd, 414, "URI Too Long", "path too long")', src)
+        self.assertIn('simple_resp(fd, 431, "Request Header Fields Too Large"', src)
+
+    def test_ftp_containment_and_data_peer(self):
+        src = (REPO / "e1web" / "e1ftpd.c").read_text()
+        self.assertIn("static char g_root_real[PATH_MAX]", src)
+        self.assertIn("chdir(root) < 0 || !getcwd(g_root_real, sizeof(g_root_real))", src)
+        self.assertIn("strcmp(fip, s->peer)", src)
+        self.assertIn("dport < 1024 || strcmp(dip, s->peer)", src)
+        self.assertIn("a > 255 || b > 255 || c > 255 || d > 255", src)
+
+    def test_sysroot_stamp_covers_all_inputs(self):
+        src = (REPO / "tools" / "build-all.sh").read_text()
+        self.assertIn("sysroot_input_digest()", src)
+        self.assertIn("stamp=$(sysroot_input_digest \"$crt\" \"$dev\")", src)
+        self.assertIn("find \"$src\" -type f", src)
+        self.assertIn("printf 'recipe=v2", src)
 
 
 if __name__ == "__main__":

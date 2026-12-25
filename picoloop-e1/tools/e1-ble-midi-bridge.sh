@@ -315,8 +315,9 @@ run_once() {
         exec 3>&-
         rl_n=0
         mirror_fd=0
-        while IFS= read -r hex; do
+        while read -r hex esc; do
             printf '%s\n' "$hex" >>"$HEXLOG"
+            [ -n "$esc" ] || continue
             rl_n=$(( rl_n + 1 ))
             # Cap the per-notification hex log during a long live session.
             if [ $(( rl_n % 256 )) -eq 0 ]; then rotate_log "$HEXLOG"; fi
@@ -337,19 +338,14 @@ run_once() {
                 mirror_cached_pid=
                 mirror_cached_start=
             fi
-            rest=$hex
-            while [ -n "$rest" ]; do
-                byte=${rest%${rest#??}}
-                rest=${rest#??}
-                dec=$((0x$byte))
-                oct=$(printf '%03o' "$dec")
-                printf "\\$oct" >>"$FIFO"
-                [ "$mirror_this" -eq 1 ] && printf "\\$oct" >&4
-            done
+            # One printf per target per BLE packet: no per-byte command
+            # substitution or FIFO open, preserving the exact octet stream.
+            printf '%b' "$esc" >>"$FIFO"
+            [ "$mirror_this" -eq 1 ] && printf '%b' "$esc" >&4
         done <"$HEX"
     ) &
     READER_PID=$!
-    awk -v want="$CHAR_SHORT" -f "$FILTER" 3>&- <"$FILTER_IN" >"$HEX" &
+    awk -v want="$CHAR_SHORT" -v batch=1 -f "$FILTER" 3>&- <"$FILTER_IN" >"$HEX" &
     AWK_PID=$!
     tee -a "$LOG" 3>&- <"$RAW" >"$FILTER_IN" &
     TEE_PID=$!

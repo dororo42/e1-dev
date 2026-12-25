@@ -41,6 +41,7 @@ static int g_readonly;
 static int g_verbose;
 static unsigned long g_tmp_seq;
 static char g_deny_root[PATH_MAX];   /* <root>/e1-linux/e1web, resolved */
+static char g_root_real[PATH_MAX];   /* non-root containment root */
 
 static void logmsg(const char *fmt, ...)
 {
@@ -197,11 +198,20 @@ static int ensure_data(struct sess *s)
         struct pollfd p = { .fd = s->data_listen, .events = POLLIN };
         int pr = poll(&p, 1, DATA_TIMEOUT_MS);
         int fd;
+        struct sockaddr_in from;
+        socklen_t fl = sizeof(from);
+        char fip[32];
         if (pr <= 0)
             return -1;
-        fd = accept(s->data_listen, NULL, NULL);
+        fd = accept(s->data_listen, (struct sockaddr *)&from, &fl);
         if (fd < 0)
             return -1;
+        /* Bind passive data channel to the control connection's peer IP. */
+        if (!inet_ntop(AF_INET, &from.sin_addr, fip, sizeof(fip)) ||
+            strcmp(fip, s->peer)) {
+            close(fd);
+            return -1;
+        }
         close(s->data_listen);
         s->data_listen = -1;
         s->data_fd = fd;
@@ -269,12 +279,21 @@ static int is_denied(const char *path)
         char parent[PATH_MAX], pr[PATH_MAX];
         char *slash = strrchr(full, '/');
         const char *base;
-        if (!slash) return 0;
+        if (!slash) return 1;
         base = slash + 1;
         *slash = 0;
         snprintf(parent, sizeof(parent), "%s", full[0] ? full : "/");
-        if (!realpath(parent, pr)) return 0;
-        snprintf(real, sizeof(real), "%s/%s", pr, base);
+        if (!realpath(parent, pr)) return 1;
+        if (snprintf(real, sizeof(real), "%s/%s", pr, base) >= (int)sizeof(real))
+            return 1;
+    }
+    if (geteuid() != 0 && g_root_real[0]) {
+        /* Without chroot every path must resolve inside the declared root. */
+        size_t rl = strlen(g_root_real);
+        if (rl > 1 &&
+            (strncmp(real, g_root_real, rl) != 0 ||
+             (real[rl] != 0 && real[rl] != '/')))
+            return 1;
     }
     return (!strncmp(real, deny, dl) && (real[dl] == 0 || real[dl] == '/')) ||
            (g_deny_root[0] &&
@@ -520,8 +539,9 @@ static void handle_client(int ctrl, const char *root, const char *peer)
             reply(ctrl, "550 Cannot enter root directory");
             return;
         }
+        snprintf(g_root_real, sizeof(g_root_real), "/");
     } else {
-        if (chdir(root) < 0) {
+        if (chdir(root) < 0 || !getcwd(g_root_real, sizeof(g_root_real))) {
             reply(ctrl, "550 Cannot enter root directory");
             return;
         }
@@ -637,22 +657,33 @@ static void handle_client(int ctrl, const char *root, const char *peer)
         } else if (!strcmp(line, "PORT")) {
             unsigned int a, b, c, d, p1, p2;
             struct sockaddr_in sa;
-            if (sscanf(arg, "%u,%u,%u,%u,%u,%u", &a, &b, &c, &d, &p1, &p2) != 6) {
+            char dip[32];
+            int dport;
+            if (sscanf(arg, "%u,%u,%u,%u,%u,%u", &a, &b, &c, &d, &p1, &p2) != 6 ||
+                a > 255 || b > 255 || c > 255 || d > 255 ||
+                p1 > 255 || p2 > 255) {
                 reply(ctrl, "501 Bad PORT syntax");
             } else {
-                close_data(&s);
-                s.data_fd = socket(AF_INET, SOCK_STREAM, 0);
+                dport = (int)(p1 * 256 + p2);
                 memset(&sa, 0, sizeof(sa));
                 sa.sin_family = AF_INET;
-                sa.sin_port = htons((unsigned short)(p1 * 256 + p2));
+                sa.sin_port = htons((unsigned short)dport);
                 sa.sin_addr.s_addr = htonl((a << 24) | (b << 16) | (c << 8) | d);
-                if (s.data_fd < 0 ||
-                    connect(s.data_fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
-                    if (s.data_fd >= 0) close(s.data_fd);
-                    s.data_fd = -1;
-                    reply(ctrl, "425 Cannot open data connection");
+                inet_ntop(AF_INET, &sa.sin_addr, dip, sizeof(dip));
+                /* Active mode must connect back to the control peer on a high port. */
+                if (dport < 1024 || strcmp(dip, s->peer)) {
+                    reply(ctrl, "501 PORT peer mismatch");
                 } else {
-                    reply(ctrl, "200 PORT command successful");
+                    close_data(&s);
+                    s.data_fd = socket(AF_INET, SOCK_STREAM, 0);
+                    if (s.data_fd < 0 ||
+                        connect(s.data_fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+                        if (s.data_fd >= 0) close(s.data_fd);
+                        s.data_fd = -1;
+                        reply(ctrl, "425 Cannot open data connection");
+                    } else {
+                        reply(ctrl, "200 PORT command successful");
+                    }
                 }
             }
         } else if (!strcmp(line, "LIST") || !strcmp(line, "NLST")) {

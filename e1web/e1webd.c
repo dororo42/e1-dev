@@ -111,7 +111,8 @@ static int tcp_listen(const char *ip, int port)
     return fd;
 }
 
-/* Read one LF-terminated line (CR ignored).  Returns length, 0 on EOF/timeout. */
+/* Read one LF-terminated line (CR ignored).  Returns length, 0 on EOF/timeout,
+ * -1 when the line exceeds cap-1 (caller must reject, never route a prefix). */
 static int read_line(int fd, char *out, int cap)
 {
     int len = 0;
@@ -128,8 +129,9 @@ static int read_line(int fd, char *out, int cap)
             break;
         if (c == '\r')
             continue;
-        if (len < cap - 1)
-            out[len++] = c;
+        if (len >= cap - 1)
+            return -1;
+        out[len++] = c;
     }
     out[len] = 0;
     return len;
@@ -210,10 +212,13 @@ static int hexval(int c)
     return -1;
 }
 
-static void url_decode(const char *in, char *out, int cap)
+/* Percent-decode only; '+' is literal in paths.  Returns -1 on overflow. */
+static int url_decode(const char *in, char *out, int cap)
 {
     int o = 0;
-    for (; *in && o < cap - 1; in++) {
+    for (; *in; in++) {
+        if (o >= cap - 1)
+            return -1;
         if (*in == '%' && hexval((unsigned char)in[1]) >= 0 &&
             hexval((unsigned char)in[2]) >= 0) {
             out[o++] = (char)(hexval((unsigned char)in[1]) * 16 +
@@ -224,6 +229,7 @@ static void url_decode(const char *in, char *out, int cap)
         }
     }
     out[o] = 0;
+    return 0;
 }
 
 static void xml_escape(const char *in, char *out, int cap)
@@ -264,12 +270,14 @@ static void url_encode_path(const char *in, char *out, int cap)
     out[o] = 0;
 }
 
-/* Lexically resolve '.'/'..' segments; clamp at root.  in/out absolute. */
-static void normalize_path(const char *in, char *out, int cap)
+/* Lexically resolve '.'/'..' segments; clamp at root.  Returns -1 on overflow. */
+static int normalize_path(const char *in, char *out, int cap)
 {
     char *seg[256];
     int nseg = 0;
     char work[MAX_PATH_LEN];
+    if ((int)strlen(in) >= (int)sizeof(work))
+        return -1;
     snprintf(work, sizeof(work), "%s", in);
     char *p = work;
     while (*p) {
@@ -285,19 +293,25 @@ static void normalize_path(const char *in, char *out, int cap)
             if (nseg > 0) nseg--;
         } else if (nseg < 256) {
             seg[nseg++] = s;
+        } else {
+            return -1;
         }
         if (saved) p++;
     }
     int o = 0;
     out[o++] = '/';
-    for (int i = 0; i < nseg && o < cap - 2; i++) {
-        if (i) out[o++] = '/';
+    for (int i = 0; i < nseg; i++) {
+        if (i) {
+            if (o >= cap - 2) return -1;
+            out[o++] = '/';
+        }
         size_t l = strlen(seg[i]);
-        if ((int)l > cap - 2 - o) l = (size_t)(cap - 2 - o);
+        if ((int)l > cap - 1 - o) return -1;
         memcpy(out + o, seg[i], l);
         o += (int)l;
     }
     out[o] = 0;
+    return 0;
 }
 
 /* e1web holds the launcher control token; refuse that subtree everywhere. */
@@ -322,10 +336,13 @@ static int is_denied(const char *real)
 static int map_path(const char *norm, char *fs, int cap)
 {
     char cand[MAX_PATH_LEN], real[PATH_MAX];
+    int n;
     if (strcmp(g_cwd, "/") == 0)
-        snprintf(cand, sizeof(cand), "%s", norm);
+        n = snprintf(cand, sizeof(cand), "%s", norm);
     else
-        snprintf(cand, sizeof(cand), "%s%s", g_cwd, norm);
+        n = snprintf(cand, sizeof(cand), "%s%s", g_cwd, norm);
+    if (n < 0 || (size_t)n >= sizeof(cand))
+        return -3;
 
     if (!realpath(cand, real)) {
         /* target may not exist yet (PUT/MKCOL): resolve its parent */
@@ -337,10 +354,14 @@ static int map_path(const char *norm, char *fs, int cap)
         if (!*base)
             return -2;
         *slash = 0;
-        snprintf(parent, sizeof(parent), "%s", cand[0] ? cand : "/");
+        n = snprintf(parent, sizeof(parent), "%s", cand[0] ? cand : "/");
+        if (n < 0 || (size_t)n >= sizeof(parent))
+            return -3;
         if (!realpath(parent, pr))
             return -2;
-        snprintf(real, sizeof(real), "%s/%s", pr, base);
+        n = snprintf(real, sizeof(real), "%s/%s", pr, base);
+        if (n < 0 || (size_t)n >= sizeof(real))
+            return -3;
     }
 
     /* containment: must stay under the effective base */
@@ -352,7 +373,9 @@ static int map_path(const char *norm, char *fs, int cap)
     }
     if (is_denied(real))
         return -1;
-    snprintf(fs, cap, "%s", real);
+    n = snprintf(fs, cap, "%s", real);
+    if (n < 0 || (size_t)n >= (size_t)cap)
+        return -3;
     return 0;
 }
 
@@ -826,13 +849,15 @@ static int dest_path(const char *dest, char *norm, int cap)
         const char *slash = strchr(p, '/');
         p = slash ? slash : "/";
     }
-    snprintf(raw, sizeof(raw), "%s", p);
+    int n = snprintf(raw, sizeof(raw), "%s", p);
+    if (n < 0 || (size_t)n >= sizeof(raw))
+        return -1;
     char *q = strchr(raw, '?');
     if (q) *q = 0;
     char dec[MAX_PATH_LEN];
-    url_decode(raw, dec, sizeof(dec));
-    normalize_path(dec, norm, cap);
-    return 0;
+    if (url_decode(raw, dec, sizeof(dec)) < 0)
+        return -1;
+    return normalize_path(dec, norm, cap);
 }
 
 static void do_copy_move(int fd, const char *src, const char *dest,
@@ -849,8 +874,15 @@ static void do_copy_move(int fd, const char *src, const char *dest,
         return;
     }
     char dnorm[MAX_PATH_LEN], dst[MAX_PATH_LEN];
-    dest_path(dest, dnorm, sizeof(dnorm));
+    if (dest_path(dest, dnorm, sizeof(dnorm)) < 0) {
+        simple_resp(fd, 414, "URI Too Long", "destination too long");
+        return;
+    }
     int m = map_path(dnorm, dst, sizeof(dst));
+    if (m == -3) {
+        simple_resp(fd, 414, "URI Too Long", "destination too long");
+        return;
+    }
     if (m == -1) {
         simple_resp(fd, 403, "Forbidden", "destination denied");
         return;
@@ -962,16 +994,26 @@ static void handle_client(int fd, const char *root, const char *peer)
     if (!getcwd(g_cwd, sizeof(g_cwd)))
         snprintf(g_cwd, sizeof(g_cwd), "/");
 
-    if (read_line(fd, line, sizeof(line)) <= 0)
+    int rl = read_line(fd, line, sizeof(line));
+    if (rl < 0) {
+        simple_resp(fd, 414, "URI Too Long", "request line too long");
         return;
-    if (sscanf(line, "%15s %4095s %15s", method, rawpath, proto) < 2) {
+    }
+    if (rl == 0)
+        return;
+    if (sscanf(line, "%15s %4095s %15s", method, rawpath, proto) < 2 ||
+        strlen(rawpath) >= sizeof(rawpath)) {
         simple_resp(fd, 400, "Bad Request", "malformed request line");
         return;
     }
     /* headers */
     for (;;) {
         int n = read_line(fd, line, sizeof(line));
-        if (n <= 0)
+        if (n < 0) {
+            simple_resp(fd, 431, "Request Header Fields Too Large", "header too long");
+            return;
+        }
+        if (n == 0)
             break;
         char *colon = strchr(line, ':');
         if (!colon)
@@ -989,7 +1031,11 @@ static void handle_client(int fd, const char *root, const char *peer)
             else if (!strcmp(val, "1")) h.depth = 1;
             else h.depth = 2;   /* infinity */
         } else if (!strcmp(name, "destination")) {
-            snprintf(h.dest, sizeof(h.dest), "%s", val);
+            n = snprintf(h.dest, sizeof(h.dest), "%s", val);
+            if (n < 0 || (size_t)n >= sizeof(h.dest)) {
+                simple_resp(fd, 414, "URI Too Long", "destination too long");
+                return;
+            }
         } else if (!strcmp(name, "overwrite")) {
             h.overwrite = (val[0] == 'F' || val[0] == 'f') ? 0 : 1;
         } else if (!strcmp(name, "expect")) {
@@ -1003,15 +1049,25 @@ static void handle_client(int fd, const char *root, const char *peer)
     q = strchr(rawpath, '#');
     if (q) *q = 0;
     char dec[MAX_PATH_LEN], norm[MAX_PATH_LEN];
-    url_decode(rawpath, dec, sizeof(dec));
+    if (url_decode(rawpath, dec, sizeof(dec)) < 0) {
+        simple_resp(fd, 414, "URI Too Long", "path too long");
+        return;
+    }
     if (dec[0] != '/') {
         simple_resp(fd, 400, "Bad Request", "path must be absolute");
         return;
     }
-    normalize_path(dec, norm, sizeof(norm));
+    if (normalize_path(dec, norm, sizeof(norm)) < 0) {
+        simple_resp(fd, 414, "URI Too Long", "path too long");
+        return;
+    }
 
     char fs[MAX_PATH_LEN];
     int m = map_path(norm, fs, sizeof(fs));
+    if (m == -3) {
+        simple_resp(fd, 414, "URI Too Long", "path too long");
+        return;
+    }
     logmsg("%s %s %s -> %s (m=%d)", peer, method, norm, fs, m);
 
     if (!strcmp(method, "OPTIONS")) {

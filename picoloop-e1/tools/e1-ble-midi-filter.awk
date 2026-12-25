@@ -35,7 +35,13 @@ function resetpkt() {
 function emit2(st, a, b) {
     hi = int(st / 16)
     if (hi != 8 && hi != 9 && hi != 11) return
-    printf "8080%02x%02x%02x\n", st, a, b
+    if (batch)
+        # hex + printf %b escape string; the bridge writes one frame per call
+        # instead of forking printf once for every MIDI byte.
+        printf "8080%02x%02x%02x \\%03o\\%03o\\%03o\\%03o\\%03o\n", \
+            st, a, b, 128, 128, st, a, b
+    else
+        printf "8080%02x%02x%02x\n", st, a, b
 }
 
 function emit1(st, a) {

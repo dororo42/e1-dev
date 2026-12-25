@@ -278,6 +278,53 @@ gate_sysroot_libc() { # gate_sysroot_libc SYSROOT
     say "  sysroot libc: $libc offers up to GLIBC_$maxv"
 }
 
+# Hash every real input that feeds the assembled sysroot, including selected
+# candidate paths and copied header trees, so no input change can reuse a stale
+# stamp.  A recipe bump also invalidates old caches.
+sysroot_input_digest() { # sysroot_input_digest CRT DEV -> stamp
+    local crt=$1 dev=$2 pair f src d c manifest
+    manifest=${TMPDIR:-/tmp}/e1-sysroot-inputs.$$
+    {
+        printf 'recipe=v2\ncrt=%s\ndev=%s\n' "$crt" "$dev"
+        for pair in "libc.so.6:libc" "libpthread.so.0:libpthread" "libm.so.6:libm" \
+                    "librt.so.1:librt" "libdl.so.2:libdl" \
+                    "ld-linux-aarch64.so.1:ld-"; do
+            f=$(dev_pick "$dev" "${pair#*:}") || return 1
+            printf 'devlib %s -> ' "${pair#*:}"
+            sha256sum "$f"
+        done
+        f=$(dev_pick "$dev" libasound) || return 1
+        printf 'devlib libasound -> '
+        sha256sum "$f"
+        for f in crt1.o crti.o crtn.o libc_nonshared.a libpthread_nonshared.a; do
+            src="$crt/usr/lib/aarch64-linux-gnu/$f"
+            [ -f "$src" ] || src="$crt/usr/lib/$f"
+            [ -f "$src" ] || return 1
+            printf 'crtobj %s -> ' "$f"
+            sha256sum "$src"
+        done
+        find "$crt/usr/include" -type f 2>/dev/null | sort | while IFS= read -r f; do
+            printf 'crthdr %s ' "${f#"$crt/"}"
+            sha256sum "$f"
+        done
+        for d in alsa linux asm asm-generic; do
+            src=""
+            for c in "$crt/usr/include/$d" /usr/include/$d \
+                     /usr/aarch64-linux-gnu/include/$d; do
+                [ -e "$c" ] && { src=$c; break; }
+            done
+            [ -n "$src" ] || return 1
+            printf 'hdrdir %s -> %s\n' "$d" "$src"
+            find "$src" -type f 2>/dev/null | sort | while IFS= read -r f; do
+                printf 'hdrfile %s ' "$f"
+                sha256sum "$f"
+            done
+        done
+    } >"$manifest" || { rm -f "$manifest"; return 1; }
+    sha256sum "$manifest" | cut -d' ' -f1
+    rm -f "$manifest"
+}
+
 prepare_sysroot() {
     if [ -n "$SYSROOT" ]; then
         say "drumd: using the supplied root as-is: $SYSROOT"
@@ -304,8 +351,8 @@ prepare_sysroot() {
      then pass --devlib <devlib> or set E1_DEVLIB."
         return 1
     }
-    stamp=$(cat "$dev"/libc*.so* "$dev"/libpthread*.so* "$dev"/libasound* \
-               "$crt/usr/include/features.h" 2>/dev/null | md5sum | cut -d' ' -f1)
+    stamp=$(sysroot_input_digest "$crt" "$dev") || return 1
+    [ -n "$stamp" ] || { err "drumd: empty sysroot input digest"; return 1; }
     if [ -f "$E1SYS/.stamp" ] && [ "$(cat "$E1SYS/.stamp" 2>/dev/null)" = "$stamp" ]; then
         say "drumd: reusing $E1SYS (inputs unchanged)"
         gate_sysroot_libc "$E1SYS" || return 1
