@@ -1873,6 +1873,16 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertIn("set_read_timeout(None)?", src)
         self.assertIn("set_write_timeout(Some(WS_WRITE_TIMEOUT))?;", src)
 
+    def test_webdav_dir_stream_bounded(self):
+        src = (REPO / "e1web" / "e1webd.c").read_text()
+        self.assertIn("#define MAX_DIR_ENTRIES 20000", src)
+        self.assertIn("#define MAX_DIR_BYTES (8u * 1024u * 1024u)", src)
+        self.assertIn("#define MAX_DIR_SECONDS 15", src)
+        self.assertIn("O_WRONLY | O_CREAT | O_EXCL", src)
+        self.assertIn("dir_budget_ok", src)
+        self.assertIn("lseek(b->fd, 0, SEEK_SET)", src)
+        self.assertIn("directory too large", src)
+
     def test_launcher_adb_guard_enforces_function(self):
         src = (REPO / "launcher" / "run.sh").read_text()
         self.assertIn("grep -Eq '^usb_adb_en$' \"$oem\"", src)

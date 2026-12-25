@@ -46,13 +46,20 @@
 #define MAX_LINE 8192
 #define MAX_PATH_LEN 4096
 #define IO_CHUNK 65536
+#define MAX_DIR_ENTRIES 20000
+#define MAX_DIR_BYTES (8u * 1024u * 1024u)
+#define MAX_DIR_SECONDS 15
 
 static int g_readonly;
 static int g_verbose;
 static unsigned long g_put_seq;
+static unsigned long g_dir_seq;
 static char g_root[PATH_MAX];   /* resolved absolute root (pre-chroot) */
 static char g_deny[PATH_MAX];   /* g_root + "/e1-linux/e1web" */
 static char g_cwd[PATH_MAX];    /* effective base after chroot/chdir */
+
+static void send_headers(int fd, int code, const char *status,
+                         const char *ctype, long long clen, const char *extra);
 
 static void logmsg(const char *fmt, ...)
 {
@@ -137,51 +144,89 @@ static int read_line(int fd, char *out, int cap)
     return len;
 }
 
-/* ---- growable byte buffer (for XML/HTML bodies) ------------------------ */
+/* ---- bounded directory stream (XML/HTML bodies on disk, O(1) RAM) ------ */
+/* oom: 0 ok, 1 I/O error, 2 cap/deadline exceeded */
 struct buf {
-    char *p;
-    size_t len, cap;
+    int fd;
+    char path[128];
+    size_t len;
     int oom;
 };
 
 static void buf_init(struct buf *b)
 {
-    b->cap = 4096;
+    b->fd = -1;
+    b->path[0] = 0;
     b->len = 0;
     b->oom = 0;
-    b->p = malloc(b->cap);
-    if (!b->p) {
-        b->oom = 1;
-        b->cap = 0;
+    char tmp[128];
+    for (;;) {
+        snprintf(tmp, sizeof(tmp), "/tmp/e1webd.dir.%ld.%lu",
+                 (long)getpid(), ++g_dir_seq);
+        int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (fd >= 0) {
+            b->fd = fd;
+            snprintf(b->path, sizeof(b->path), "%s", tmp);
+            return;
+        }
+        if (errno != EEXIST) {
+            b->oom = 1;
+            return;
+        }
     }
 }
 
 static void buf_free(struct buf *b)
 {
-    free(b->p);
-    b->p = NULL;
-    b->len = b->cap = 0;
+    if (b->fd >= 0)
+        close(b->fd);
+    if (b->path[0])
+        unlink(b->path);
+    b->fd = -1;
+    b->path[0] = 0;
+    b->len = 0;
 }
 
 static void buf_append(struct buf *b, const char *s, size_t n)
 {
-    if (b->oom)
+    if (b->oom || b->fd < 0)
         return;
-    if (b->len + n + 1 > b->cap) {
-        size_t nc = b->cap ? b->cap : 4096;
-        while (nc < b->len + n + 1)
-            nc *= 2;
-        char *np = realloc(b->p, nc);
-        if (!np) {
-            b->oom = 1;
-            return;
-        }
-        b->p = np;
-        b->cap = nc;
+    if (n > MAX_DIR_BYTES - b->len) {
+        b->oom = 2;
+        return;
     }
-    memcpy(b->p + b->len, s, n);
+    if (write_all(b->fd, s, n) < 0) {
+        b->oom = 1;
+        return;
+    }
     b->len += n;
-    b->p[b->len] = 0;
+}
+
+static int dir_budget_ok(struct buf *b, int *entries, time_t deadline)
+{
+    if (++(*entries) > MAX_DIR_ENTRIES) {
+        b->oom = 2;
+        return 0;
+    }
+    if (((*entries) & 255) == 0 && time(NULL) > deadline) {
+        b->oom = 2;
+        return 0;
+    }
+    return 1;
+}
+
+static void buf_send(int fd, struct buf *b, int code,
+                     const char *status, const char *ctype, const char *extra)
+{
+    send_headers(fd, code, status, ctype, (long long)b->len, extra);
+    if (lseek(b->fd, 0, SEEK_SET) == 0) {
+        char io[IO_CHUNK];
+        ssize_t n;
+        while ((n = read(b->fd, io, sizeof(io))) > 0) {
+            if (write_all(fd, io, (size_t)n) < 0)
+                break;
+        }
+    }
 }
 
 static void buf_puts(struct buf *b, const char *s)
@@ -500,19 +545,28 @@ static void do_propfind(int fd, const char *fs, const char *norm, int depth)
         DIR *d = opendir(fs);
         if (d) {
             struct dirent *de;
+            int entries = 0;
+            time_t deadline = time(NULL) + MAX_DIR_SECONDS;
             while ((de = readdir(d)) != NULL) {
                 if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
                     continue;
+                if (!dir_budget_ok(&b, &entries, deadline))
+                    break;
                 char childfs[MAX_PATH_LEN], childnorm[MAX_PATH_LEN];
-                snprintf(childfs, sizeof(childfs), "%s/%s", fs, de->d_name);
-                snprintf(childnorm, sizeof(childnorm), "%s%s%s", norm,
-                         (norm[strlen(norm) - 1] == '/') ? "" : "/", de->d_name);
+                if (snprintf(childfs, sizeof(childfs), "%s/%s", fs, de->d_name) >=
+                        (int)sizeof(childfs) ||
+                    snprintf(childnorm, sizeof(childnorm), "%s%s%s", norm,
+                             (norm[strlen(norm) - 1] == '/') ? "" : "/",
+                             de->d_name) >= (int)sizeof(childnorm))
+                    continue;
                 struct stat cs;
                 if (stat(childfs, &cs) < 0)
                     continue;
                 int cd = S_ISDIR(cs.st_mode);
                 char chref[MAX_PATH_LEN];
-                snprintf(chref, sizeof(chref), "%s%s", childnorm, cd ? "/" : "");
+                if (snprintf(chref, sizeof(chref), "%s%s", childnorm,
+                             cd ? "/" : "") >= (int)sizeof(chref))
+                    continue;
                 prop_entry(&b, chref, de->d_name, &cs, cd);
                 if (b.oom)
                     break;
@@ -522,13 +576,14 @@ static void do_propfind(int fd, const char *fs, const char *norm, int depth)
     }
     buf_puts(&b, "</D:multistatus>\n");
     if (b.oom) {
+        int capped = (b.oom == 2);
         buf_free(&b);
-        simple_resp(fd, 500, "Internal Server Error", "out of memory");
+        simple_resp(fd, capped ? 507 : 500,
+                    capped ? "Insufficient Storage" : "Internal Server Error",
+                    capped ? "directory too large" : "directory write failed");
         return;
     }
-    send_headers(fd, 207, "Multi-Status", "application/xml; charset=utf-8",
-                 (long long)b.len, "DAV: 1\r\n");
-    write_all(fd, b.p, b.len);
+    buf_send(fd, &b, 207, "Multi-Status", "application/xml; charset=utf-8", "DAV: 1\r\n");
     buf_free(&b);
 }
 
@@ -547,15 +602,22 @@ static void dir_listing(int fd, const char *fs, const char *norm)
     DIR *d = opendir(fs);
     if (d) {
         struct dirent *de;
+        int entries = 0;
+        time_t deadline = time(NULL) + MAX_DIR_SECONDS;
         while ((de = readdir(d)) != NULL) {
             if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
                 continue;
+            if (!dir_budget_ok(&b, &entries, deadline))
+                break;
             char childfs[MAX_PATH_LEN], childnorm[MAX_PATH_LEN];
-            snprintf(childfs, sizeof(childfs), "%s/%s", fs, de->d_name);
+            if (snprintf(childfs, sizeof(childfs), "%s/%s", fs, de->d_name) >=
+                    (int)sizeof(childfs) ||
+                snprintf(childnorm, sizeof(childnorm), "%s%s%s", norm,
+                         (norm[strlen(norm) - 1] == '/') ? "" : "/",
+                         de->d_name) >= (int)sizeof(childnorm))
+                continue;
             struct stat cs;
             int cd = (stat(childfs, &cs) == 0 && S_ISDIR(cs.st_mode));
-            snprintf(childnorm, sizeof(childnorm), "%s%s%s", norm,
-                     (norm[strlen(norm) - 1] == '/') ? "" : "/", de->d_name);
             char eh[MAX_PATH_LEN * 3], nameesc[MAX_PATH_LEN * 3];
             url_encode_path(childnorm, eh, sizeof(eh));
             xml_escape(de->d_name, nameesc, sizeof(nameesc));
@@ -568,12 +630,14 @@ static void dir_listing(int fd, const char *fs, const char *norm)
     }
     buf_puts(&b, "</ul><hr><p>e1webd</p></body></html>\n");
     if (b.oom) {
+        int capped = (b.oom == 2);
         buf_free(&b);
-        simple_resp(fd, 500, "Internal Server Error", "out of memory");
+        simple_resp(fd, capped ? 507 : 500,
+                    capped ? "Insufficient Storage" : "Internal Server Error",
+                    capped ? "directory too large" : "directory write failed");
         return;
     }
-    send_headers(fd, 200, "OK", "text/html; charset=utf-8", (long long)b.len, NULL);
-    write_all(fd, b.p, b.len);
+    buf_send(fd, &b, 200, "OK", "text/html; charset=utf-8", NULL);
     buf_free(&b);
 }
 
