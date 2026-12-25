@@ -1851,6 +1851,14 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertIn("tmp_sha=", src)
         self.assertIn("trap cleanup_remote EXIT", src)
 
+    def test_vmpc_fifo_writes_propagate_wait_status(self):
+        src = (REPO / "e1web" / "vmpcctl.sh").read_text()
+        self.assertIn("ctl_write \"$sg_cmd\" ||", src)
+        self.assertIn("ctl_write \"hit $h_note $h_vel\" ||", src)
+        self.assertIn("ctl_write \"panic\" ||", src)
+        self.assertIn("mw_timed=0", src)
+        self.assertIn("error=fifo_write_failed", src)
+
     def test_installer_space_and_lock_recovery(self):
         src = (REPO / "launcher" / "install" / "install.sh").read_text()
         self.assertIn("need_u=$((payload_u + backup_u + backup_s + MIN_KB))", src)

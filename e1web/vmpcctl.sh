@@ -419,8 +419,18 @@ send_midi() {
     mw_wp=$!
     mw_n=0
     while [ "$mw_n" -lt 5 ] && kill -0 "$mw_wp" 2>/dev/null; do sleep 0.1; mw_n=$((mw_n + 1)); done
-    kill "$mw_wp" 2>/dev/null || :
-    wait "$mw_wp" 2>/dev/null || :
+    mw_timed=0
+    while [ "$mw_n" -lt 5 ] && kill -0 "$mw_wp" 2>/dev/null; do sleep 0.1; mw_n=$((mw_n + 1)); done
+    if kill -0 "$mw_wp" 2>/dev/null; then
+        kill -KILL "$mw_wp" 2>/dev/null || :
+        mw_timed=1
+    fi
+    wait "$mw_wp" 2>/dev/null
+    mw_rc=$?
+    if [ "$mw_timed" -ne 0 ] || [ "$mw_rc" -ne 0 ]; then
+        printf 'running=1\npid=%s\nerror=fifo_write_failed\n' "$p"
+        return 1
+    fi
     printf 'running=1\npid=%s\nst=%s\nd1=%s\nd2=%s\n' "$p" "$m_st" "$m_d1" "$m_d2"
     return 0
 }
