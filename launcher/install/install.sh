@@ -23,6 +23,20 @@ OK=0
 BACKUP=
 LOCK_MODE=
 LOCKDIR=
+LOCK_NONCE=
+lock_starttime() {
+    [ -r "/proc/$1/stat" ] || return 1
+    sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $20}' | grep -E '^[0-9]+$' | head -1
+}
+
+lock_publish() {
+    LOCK_NONCE=$(date +%s)$$$(awk 'BEGIN{srand();print int(rand()*1000000)}')
+    [ -n "$LOCK_NONCE" ] || return 1
+    ( set -C; printf '%s\n' "$$" >"$LOCKDIR/pid" ) 2>/dev/null || return 1
+    ( set -C; printf 'pid %s\nstart %s\nowner %s\nnonce %s\n' \
+        "$$" "$(lock_starttime "$$" || :)" "$(date +%s)" "$LOCK_NONCE" \
+        >"$LOCKDIR/owner" ) 2>/dev/null || return 1
+}
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'INSTALL_FAIL %s\n' "$*"; exit 1; }
@@ -63,7 +77,10 @@ finish() {
         [ -n "$BACKUP" ] && say "ROLLED_BACK $BACKUP"
     fi
     if [ "$LOCK_MODE" = mkdir ] && [ -n "$LOCKDIR" ]; then
-        rm -rf "$LOCKDIR"
+        if [ -z "$LOCK_NONCE" ] || \
+           [ "$(sed -n 's/^nonce //p' "$LOCKDIR/owner" 2>/dev/null | head -1)" = "$LOCK_NONCE" ]; then
+            rm -rf "$LOCKDIR"
+        fi
     fi
     exit "$rc"
 }
@@ -77,18 +94,26 @@ if [ -z "$ROOT" ] && command -v flock >/dev/null 2>&1; then
 else
     LOCKDIR=$LOCK.d
     if ! mkdir "$LOCKDIR" 2>/dev/null; then
-        # A lock whose owner has not been published yet is live: never delete
-        # it on the strength of an empty pid file.
         lp=$(cat "$LOCKDIR/pid" 2>/dev/null || :)
-        [ -n "$lp" ] && kill -0 "$lp" 2>/dev/null && fail another_install_running
-        fail lock_owner_unpublished
+        [ -n "$lp" ] || { lp=$(sed -n 's/^pid //p' "$LOCKDIR/owner" 2>/dev/null | head -1); }
+        case "$lp" in ''|*[!0-9]*) fail lock_owner_unpublished ;; esac
+        if kill -0 "$lp" 2>/dev/null; then
+            saved=$(sed -n 's/^start //p' "$LOCKDIR/owner" 2>/dev/null | head -1)
+            cur=$(lock_starttime "$lp" || :)
+            if [ -z "$saved" ] || { [ -n "$cur" ] && [ "$saved" = "$cur" ]; }; then
+                fail another_install_running
+            fi
+        fi
+        stamp=$(sed -n 's/^owner //p' "$LOCKDIR/owner" 2>/dev/null | head -1)
+        case "$stamp" in ''|*[!0-9]*) fail lock_owner_unpublished ;; esac
+        age=$(( $(date +%s) - stamp ))
+        [ "$age" -ge 10 ] || fail lock_owner_unpublished
+        q="$LOCKDIR.quarantine.$$.$(date +%s)"
+        mv "$LOCKDIR" "$q" 2>/dev/null || fail another_install_running
+        rm -rf "$q" 2>/dev/null || :
+        mkdir "$LOCKDIR" 2>/dev/null || fail another_install_running
     fi
-    # noclobber makes pid publication exclusive; if it fails, another writer
-    # got here first and this process must not dispose of its lock.
-    if ! (set -C; printf '%s\n' "$$" >"$LOCKDIR/pid") 2>/dev/null; then
-        rm -rf "$LOCKDIR"
-        fail another_install_running
-    fi
+    lock_publish || { rm -rf "$LOCKDIR"; fail lock_owner_unpublished; }
     LOCK_MODE=mkdir
 fi
 say "== lock=$LOCK_MODE ts=$TS root=${ROOT:-/}"
@@ -150,10 +175,13 @@ while IFS='|' read -r f dest _mode; do
         backup_u=$((backup_u + k))
     fi
 done <"$FILES_TSV"
-need_u=$((payload_u + backup_u + MIN_KB))
-need_s=$((payload_s + backup_s + NSD_KB))
-[ "$free_kb" -ge "$need_u" ] || fail "low_space_userdata:${free_kb}KB<${need_u}KB(payload=${payload_u}+backup=${backup_u}+reserve=${MIN_KB})"
-[ "$free_sd" -ge "$need_s" ] || fail "low_space_sdcard:${free_sd}KB<${need_s}KB(payload=${payload_s}+backup=${backup_s}+reserve=${NSD_KB})"
+# Backups always live on /userdata even for sdcard payloads; both backup_u and
+# backup_s therefore consume userdata space, while sdcard only needs its own
+# payload and reserve.
+need_u=$((payload_u + backup_u + backup_s + MIN_KB))
+need_s=$((payload_s + NSD_KB))
+[ "$free_kb" -ge "$need_u" ] || fail "low_space_userdata:${free_kb}KB<${need_u}KB(payload=${payload_u}+backup=${backup_u}+backup_sd=${backup_s}+reserve=${MIN_KB})"
+[ "$free_sd" -ge "$need_s" ] || fail "low_space_sdcard:${free_sd}KB<${need_s}KB(payload=${payload_s}+reserve=${NSD_KB})"
 say "free_userdata_kb=$free_kb need_userdata_kb=$need_u free_sdcard_kb=$free_sd need_sdcard_kb=$need_s payload_userdata_kb=$payload_u payload_sdcard_kb=$payload_s backup_userdata_kb=$backup_u backup_sdcard_kb=$backup_s"
 
 # ---- payload manifest -----------------------------------------------------
