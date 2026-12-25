@@ -1851,6 +1851,14 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertIn("tmp_sha=", src)
         self.assertIn("trap cleanup_remote EXIT", src)
 
+    def test_installer_space_and_lock_recovery(self):
+        src = (REPO / "launcher" / "install" / "install.sh").read_text()
+        self.assertIn("need_u=$((payload_u + backup_u + backup_s + MIN_KB))", src)
+        self.assertIn("need_s=$((payload_s + NSD_KB))", src)
+        self.assertIn("lock_publish ||", src)
+        self.assertIn('q="$LOCKDIR.quarantine.$$.$(date +%s)"', src)
+        self.assertIn('sed -n \'s/^nonce //p\'', src)
+
     def test_ci_covers_push_and_checks(self):
         src = (REPO / ".github" / "workflows" / "build-picoloop-e1.yml").read_text()
         self.assertIn("push:", src)
