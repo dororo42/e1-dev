@@ -324,12 +324,12 @@ static int send_list(struct sess *s, const char *arg, int names_only)
     }
     if (is_denied(path)) {
         reply(s->ctrl, "550 Access denied");
-        return;
+        return -1;
     }
     d = opendir(path);
     if (!d) {
         reply(s->ctrl, "550 Failed to open directory");
-        return;
+        return -1;
     }
     if (!names_only)
         reply(s->ctrl, "150 Here comes the directory listing");
