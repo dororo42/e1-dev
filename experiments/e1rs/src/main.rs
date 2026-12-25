@@ -652,12 +652,12 @@ fn route(
         "/ws" => {
             match ws::handshake(stream, req) {
                 Ok(true) => {
-                    let (id, rx) = hub.subscribe();
+                    let (id, ctl_tx, rx) = hub.subscribe();
                     match stream.try_clone() {
                         Ok(s) => {
                             // Frames on the socket are the client heartbeat;
                             // keep the launcher awake for their lifetime.
-                            let _ = ws::serve(s, hub.clone(), id, rx, !peer.ip().is_loopback());
+                            let _ = ws::serve(s, hub.clone(), id, ctl_tx, rx, !peer.ip().is_loopback());
                             101
                         }
                         Err(_) => {

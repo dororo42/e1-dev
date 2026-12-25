@@ -37,6 +37,7 @@ fn extra_has(extra: &[(&str, &str)], name: &str) -> bool {
 
 pub struct Request {
     pub method: String,
+    pub version: String,
     pub path: String,
     pub query: String,
     pub headers: Vec<(String, String)>,
@@ -181,6 +182,7 @@ pub fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
 
     Ok(Some(Request {
         method,
+        version,
         path,
         query,
         headers,
