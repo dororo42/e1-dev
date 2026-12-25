@@ -1919,6 +1919,8 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertIn("cargo test --offline", src)
         self.assertIn("run-drumd-units.sh", src)
         self.assertIn("gcc -fsyntax-only e1-dev/e1web/e1ftpd.c", src)
+        self.assertIn("name: e1-aarch64-binaries", src)
+        self.assertIn("arm64v8/ubuntu:16.04", src)
 
 
 class OfflineOptimizationTests(unittest.TestCase):
