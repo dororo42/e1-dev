@@ -356,19 +356,30 @@ adbd_up() {
 
 ensure_adb() {
     cf=/sys/kernel/config/usb_gadget/rockchip
+    cfg=$cf/configs/b.1
+    oem=/oem/.usb_config
     udc=$(cat "$cf/UDC" 2>/dev/null || :)
-    if [ -z "$udc" ]; then
-        echo "[run] usb gadget down, starting S50usbdevice" >>"$LOG"
-        /etc/init.d/S50usbdevice start >>"$LOG" 2>&1 || :
-        # The init script can bail out early if configfs state is partial;
-        # make sure adbd itself is up afterwards.
-        if ! adbd_up; then
-            sleep 1
-            echo "[run] adbd still missing, starting it directly" >>"$LOG"
-            start-stop-daemon --start --quiet --background --exec /usr/bin/adbd >>"$LOG" 2>&1 || :
-        fi
-    elif ! adbd_up; then
-        echo "[run] adbd missing, restarting it" >>"$LOG"
+    # The vendor gadget reads /oem/.usb_config on every start.  A bare
+    # "S50usbdevice start" only re-reads that file: it cannot recover a
+    # MTP-only binding or a commented-out usb_adb_en.  Force the explicit
+    # "start adb" path (which rewrites /oem/.usb_config and rebinds UDC)
+    # whenever the persistent switch or the adb function is missing.
+    adb_enabled=0
+    grep -Eq '^usb_adb_en$' "$oem" 2>/dev/null && adb_enabled=1
+    adb_function=0
+    for f in "$cfg"/f[0-9]; do
+        [ -L "$f" ] || continue
+        case "$(readlink "$f")" in
+            */ffs.adb) adb_function=1 ;;
+        esac
+    done
+    if [ -z "$udc" ] || [ "$adb_enabled" != 1 ] || [ "$adb_function" != 1 ]; then
+        echo "[run] adb usb function down, forcing S50usbdevice start adb" >>"$LOG"
+        /etc/init.d/S50usbdevice start adb >>"$LOG" 2>&1 || :
+        sleep 1
+    fi
+    if ! adbd_up; then
+        echo "[run] adbd missing, starting it directly" >>"$LOG"
         start-stop-daemon --start --quiet --background --exec /usr/bin/adbd >>"$LOG" 2>&1 || :
     fi
 }

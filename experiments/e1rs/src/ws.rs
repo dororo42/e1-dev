@@ -195,7 +195,13 @@ pub fn serve(
                     crate::util::touch_activity();
                 }
             }
-            Err(_) => break,
+            Err(_) => {
+                // Wake the writer immediately on a malformed/EOF frame; the
+                // Hub still holds a tx clone, so channel disconnect alone
+                // would otherwise wait for the 15 s ping interval.
+                let _ = ctl_tx.send(Outgoing::Close(Vec::new()));
+                break;
+            }
         }
     });
 

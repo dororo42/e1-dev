@@ -1869,8 +1869,15 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertIn("non-minimal frame length", src)
         self.assertIn("Outgoing::Pong(payload)", src)
         self.assertIn("Outgoing::Close(payload)", src)
+        self.assertIn("let _ = ctl_tx.send(Outgoing::Close(Vec::new()));", src)
         self.assertIn("set_read_timeout(None)?", src)
         self.assertIn("set_write_timeout(Some(WS_WRITE_TIMEOUT))?;", src)
+
+    def test_launcher_adb_guard_enforces_function(self):
+        src = (REPO / "launcher" / "run.sh").read_text()
+        self.assertIn("grep -Eq '^usb_adb_en$' \"$oem\"", src)
+        self.assertIn("*/ffs.adb) adb_function=1 ;;", src)
+        self.assertIn("/etc/init.d/S50usbdevice start adb", src)
 
     def test_ticket_delete_failure_and_atomic_reclaim(self):
         src = (REPO / "experiments" / "e1rs" / "src" / "ticket.rs").read_text()
