@@ -37,6 +37,7 @@ pub enum Consume {
     Expired,
     Invalid,
     Busy,
+    Io,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -235,15 +236,22 @@ fn acquire(lock: &Path) -> Option<LockGuard> {
     let owner = owner_field(&text, "owner ");
     let nonce = owner_field(&text, "nonce ");
     let age = now().saturating_sub(owner);
-    let known = pid > 0 && pid <= u32::MAX as u64 && start > 0 && nonce > 0;
+    let known = pid > 0
+        && pid <= u32::MAX as u64
+        && start > 0
+        && (nonce > 0 || owner > 0); /* legacy shell owner without nonce */
     let dead = match starttime(pid as u32) {
         None => true,
         Some(s) => s != start,
     };
     if known && dead && age >= LOCK_STALE_SECS {
-        let current = fs::read_to_string(lock.join("owner")).unwrap_or_default();
-        if owner_field(&current, "nonce ") == nonce {
-            let _ = fs::remove_dir_all(lock);
+        // Atomically claim the stale lock.  Only the winner of this rename
+        // removes it, so two reclaimers cannot delete each other's new lock.
+        let mut q = lock.as_os_str().to_os_string();
+        q.push(format!(".quarantine.{}.{}", std::process::id(), random_nonce()));
+        let quarantine = PathBuf::from(q);
+        if fs::rename(lock, &quarantine).is_ok() {
+            let _ = fs::remove_dir_all(&quarantine);
             return create_guard(lock);
         }
     }
@@ -257,10 +265,10 @@ fn consume_one(path: &Path, code: &str) -> Consume {
             let _ = fs::remove_file(path);
             Consume::Expired
         }
-        Some(t) if t.code == code => {
-            let _ = fs::remove_file(path);
-            Consume::Ok(())
-        }
+        Some(t) if t.code == code => match fs::remove_file(path) {
+            Ok(()) => Consume::Ok(()),
+            Err(_) => Consume::Io,
+        },
         Some(_) => Consume::Invalid,
     }
 }
@@ -277,10 +285,12 @@ pub fn consume(path: &Path, code: &str) -> Consume {
     let first = consume_one(path, code);
     let out = match first {
         Consume::Ok(()) => Consume::Ok(()),
+        Consume::Io => Consume::Io,
         other => {
             let second = consume_one(&sidecar(path), code);
             match second {
                 Consume::Ok(()) => Consume::Ok(()),
+                Consume::Io => Consume::Io,
                 _ if matches!(other, Consume::Expired) || matches!(second, Consume::Expired) => {
                     Consume::Expired
                 }

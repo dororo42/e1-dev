@@ -1,9 +1,7 @@
 /* E1 ShuffleDrummer PWA shell.
-   Navigation is network-first with a friendly offline fallback; shell assets
-   and previously fetched same-origin files are cached for the next visit.
-   Audio worklets / large kits are not pre-cached: offline operation is a
-   courtesy, not the contract. */
-const CACHE = "e1-shuffledrummer-v1";
+   Only explicit static shell assets and navigation are cached.  Dynamic APIs,
+   tickets, Range requests and no-store responses always go to the network. */
+const CACHE = "e1-shuffledrummer-v2";
 const SHELL = [
   "/manifest.webmanifest",
   "/icon-192.png",
@@ -12,6 +10,24 @@ const SHELL = [
   "/e1-pwa.js",
   "/sw.js"
 ];
+const MAX_CACHE_ENTRIES = 32;
+
+function isCacheable(req) {
+  if (req.mode === "navigate") return true;
+  if (req.method !== "GET") return false;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return false;
+  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/t/") || url.pathname === "/ws") return false;
+  if (req.headers.has("range")) return false;
+  return SHELL.indexOf(url.pathname) >= 0;
+}
+
+function trimCache(cache) {
+  return cache.keys().then((keys) => {
+    if (keys.length <= MAX_CACHE_ENTRIES) return;
+    return Promise.all(keys.slice(0, keys.length - MAX_CACHE_ENTRIES).map((k) => cache.delete(k)));
+  });
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -33,13 +49,18 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
+  if (!isCacheable(req)) {
+    event.respondWith(fetch(req));
+    return;
+  }
+
   if (req.mode === "navigate") {
     event.respondWith(
       fetch(req)
         .then((res) => {
           if (res && res.ok) {
             const copy = res.clone();
-            caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+            caches.open(CACHE).then((c) => c.put(req, copy).then(() => trimCache(c))).catch(() => {});
           }
           return res;
         })
@@ -53,9 +74,9 @@ self.addEventListener("fetch", (event) => {
       if (hit) return hit;
       return fetch(req)
         .then((res) => {
-          if (res && res.ok && res.type === "basic") {
+          if (res && res.ok && res.type === "basic" && !(res.headers.get("cache-control") || "").includes("no-store")) {
             const copy = res.clone();
-            caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+            caches.open(CACHE).then((c) => c.put(req, copy).then(() => trimCache(c))).catch(() => {});
           }
           return res;
         })

@@ -934,6 +934,7 @@ query=
 case "$path" in *\?*) query=${path#*\?}; path=${path%%\?*} ;; esac
 
 content_length=0
+body_len_seen=0
 count=0
 while [ "$count" -lt 24 ]; do
     IFS= read -r -t 1 -n 2048 header || break
@@ -942,8 +943,10 @@ while [ "$count" -lt 24 ]; do
     lname=$(printf '%s' "$header" | tr 'A-Z' 'a-z')
     case "$lname" in
         content-length:*)
-            value=$(printf '%s' "$header" | cut -d: -f2 | tr -d ' ')
-            case "$value" in ''|*[!0-9]*) content_length=0 ;; *) content_length=$value ;; esac
+            [ "$body_len_seen" -eq 0 ] || { reply '400' 'text/plain' 'duplicate content length'; exit 0; }
+            body_len_seen=1
+            value=$(printf '%s' "$header" | cut -d: -f2 | tr -d ' \r')
+            case "$value" in ''|*[!0-9]*) reply '400' 'text/plain' 'bad content length'; exit 0 ;; *) content_length=$value ;; esac
             ;;
         cookie:*)
             cookie_hdr=$(printf '%s' "$header" | cut -d: -f2-)
@@ -962,14 +965,25 @@ done
 [ "$content_length" -le 8192 ] || { reply '413' 'text/plain' 'body too large'; exit 0; }
 body_in=
 if [ "$content_length" -gt 0 ]; then
+    bf=$(mktemp /tmp/e1-api-body.XXXXXX 2>/dev/null) || { reply '500' 'text/plain' 'temp unavailable'; exit 0; }
     # A client that declares a body and then stalls must not pin this inetd
     # child forever.  Use timeout where available (busybox provides it); the
     # fallback keeps the old behaviour on hosts without the applet.
+    brc=0
     if command -v timeout >/dev/null 2>&1; then
-        body_in=$(timeout 5 dd bs=1 count="$content_length" 2>/dev/null || :)
+        timeout 5 dd bs=1 count="$content_length" >"$bf" 2>/dev/null || brc=$?
     else
-        body_in=$(dd bs=1 count="$content_length" 2>/dev/null || :)
+        dd bs=1 count="$content_length" >"$bf" 2>/dev/null || brc=$?
     fi
+    got=$(wc -c <"$bf" 2>/dev/null || echo 0)
+    if [ "$brc" -ne 0 ] || [ "$got" -ne "$content_length" ]; then
+        rm -f "$bf"
+        reply '400' 'text/plain' 'short or failed body'
+        exit 0
+    fi
+    body_in=$(cat "$bf"; printf _)
+    body_in=${body_in%_}
+    rm -f "$bf"
 fi
 
 # Every request that reaches the API is a candidate activity stamp; the
@@ -1799,17 +1813,18 @@ $lrest"
                 [ "$rmode" != idle ] || { reply '409' 'application/json' '{"ok":false,"error":"no_engine"}'; exit 0; }
                 ;;
             stop)
+                stop_rc=0
                 case "$lmode" in
                     drum)
                         if launch_drum_pid >/dev/null; then
                             launch_save_kit
-                            sh "$BASE/stop-drum.sh" >/dev/null 2>&1 || :
+                            sh "$BASE/stop-drum.sh" >/dev/null 2>&1 || stop_rc=$?
                             changed=true
                         fi
                         ;;
                     synth)
                         if launch_pid_valid "$BASE/picoloop.pid" 'picoloop_e1_headless'; then
-                            sh "$BASE/control.sh" stop >/dev/null 2>&1 || :
+                            sh "$BASE/control.sh" stop >/dev/null 2>&1 || stop_rc=$?
                             changed=true
                         fi
                         ;;
@@ -1819,12 +1834,18 @@ $lrest"
                         ;;
                 esac
                 li=0
-                while [ "$(launch_mode)" != idle ] && [ "$li" -lt 5 ]; do
+                while [ "$stop_rc" -eq 0 ] && [ "$(launch_mode)" != idle ] && [ "$li" -lt 5 ]; do
                     sleep 1
                     li=$((li+1))
                 done
                 lrmode=$(launch_mode)
                 lnow=$(date +%s)
+                if [ "$stop_rc" -ne 0 ] || [ "$lrmode" != idle ]; then
+                    reply '500' 'application/json; charset=utf-8' \
+                        "$(printf '{"ok":false,"error":"stop_failed","mode":"%s","changed":%s,"now":%s}' \
+                            "$lrmode" "$changed" "$lnow")"
+                    exit 0
+                fi
                 reply '200' 'application/json; charset=utf-8' \
                     "$(printf '{"ok":true,"action":"stop","mode":"%s","changed":%s,"now":%s}' \
                         "$lrmode" "$changed" "$lnow")"

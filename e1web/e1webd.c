@@ -49,6 +49,7 @@
 
 static int g_readonly;
 static int g_verbose;
+static unsigned long g_put_seq;
 static char g_root[PATH_MAX];   /* resolved absolute root (pre-chroot) */
 static char g_deny[PATH_MAX];   /* g_root + "/e1-linux/e1web" */
 static char g_cwd[PATH_MAX];    /* effective base after chroot/chdir */
@@ -218,8 +219,6 @@ static void url_decode(const char *in, char *out, int cap)
             out[o++] = (char)(hexval((unsigned char)in[1]) * 16 +
                               hexval((unsigned char)in[2]));
             in += 2;
-        } else if (*in == '+') {
-            out[o++] = ' ';
         } else {
             out[o++] = *in;
         }
@@ -252,7 +251,7 @@ static void url_encode_path(const char *in, char *out, int cap)
     for (; *in && o < cap - 4; in++) {
         unsigned char c = (unsigned char)*in;
         if (isalnum(c) || c == '/' || c == '-' || c == '_' || c == '.' ||
-            c == '~' || c == '!' || c == '$' || c == '&' || c == '\'' ||
+            c == '~' || c == '!' || c == '$' || c == '\'' ||
             c == '(' || c == ')' || c == '*' || c == '+' || c == ',' ||
             c == ';' || c == '=' || c == ':' || c == '@') {
             out[o++] = (char)c;
@@ -639,12 +638,20 @@ static void do_put(int fd, const char *fs, long long clen, int expect100)
         return;
     }
     int existed = (stat(fs, &st) == 0);
+    char tmp[MAX_PATH_LEN];
+    int n = snprintf(tmp, sizeof(tmp), "%s/.e1webd.tmp.%ld.%lu",
+                     parent, (long)getpid(), ++g_put_seq);
     if (expect100)
         write_all(fd, "HTTP/1.1 100 Continue\r\n\r\n", 25);
-    int ffd = open(fs, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (n < 0 || (size_t)n >= sizeof(tmp)) {
+        drain_body(fd, clen);
+        simple_resp(fd, 414, "URI Too Long", "temporary path too long");
+        return;
+    }
+    int ffd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0666);
     if (ffd < 0) {
         drain_body(fd, clen);
-        simple_resp(fd, 403, "Forbidden", "cannot create file");
+        simple_resp(fd, 403, "Forbidden", "cannot create temporary file");
         return;
     }
     char io[IO_CHUNK];
@@ -654,16 +661,23 @@ static void do_put(int fd, const char *fs, long long clen, int expect100)
         size_t want = (size_t)(left > (long long)sizeof(io) ? (long long)sizeof(io) : left);
         struct pollfd p = { .fd = fd, .events = POLLIN };
         if (poll(&p, 1, REQ_TIMEOUT_MS) <= 0) { err = 1; break; }
-        ssize_t n = read(fd, io, want);
-        if (n <= 0) { err = 1; break; }
-        if (write_all(ffd, io, (size_t)n) < 0) { err = 1; break; }
-        left -= n;
+        ssize_t got = read(fd, io, want);
+        if (got <= 0) { err = 1; break; }
+        if (write_all(ffd, io, (size_t)got) < 0) { err = 1; break; }
+        left -= got;
     }
+    if (!err && existed)
+        fchmod(ffd, st.st_mode & 0777);
     if (close(ffd) < 0)
         err = 1;
     if (err) {
-        unlink(fs);
+        unlink(tmp);
         simple_resp(fd, 500, "Internal Server Error", "write failed");
+        return;
+    }
+    if (rename(tmp, fs) < 0) {
+        unlink(tmp);
+        simple_resp(fd, 500, "Internal Server Error", "replace failed");
         return;
     }
     if (existed)
@@ -857,7 +871,8 @@ static void do_copy_move(int fd, const char *src, const char *dest,
     /* refuse moving a collection into its own subtree */
     if (S_ISDIR(ss.st_mode)) {
         size_t sl = strlen(src);
-        if (!strncmp(dst, src, sl) && dst[sl] == '/') {
+        if (!strcmp(src, "/") ||
+            (!strncmp(dst, src, sl) && (dst[sl] == '/' || dst[sl] == '\0'))) {
             simple_resp(fd, 409, "Conflict", "cannot copy into own subtree");
             return;
         }

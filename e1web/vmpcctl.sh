@@ -102,9 +102,15 @@ ctl_write() {
     cw_wp=$!
     cw_n=0
     while [ "$cw_n" -lt 5 ] && kill -0 "$cw_wp" 2>/dev/null; do sleep 0.1; cw_n=$((cw_n + 1)); done
-    kill "$cw_wp" 2>/dev/null || :
-    wait "$cw_wp" 2>/dev/null || :
-    return 0
+    cw_timed=0
+    while [ "$cw_n" -lt 5 ] && kill -0 "$cw_wp" 2>/dev/null; do sleep 0.1; cw_n=$((cw_n + 1)); done
+    if kill -0 "$cw_wp" 2>/dev/null; then
+        kill -KILL "$cw_wp" 2>/dev/null || :
+        cw_timed=1
+    fi
+    wait "$cw_wp" 2>/dev/null
+    cw_rc=$?
+    [ "$cw_timed" -eq 0 ] && [ "$cw_rc" -eq 0 ]
 }
 
 # CGI fd hygiene.  When this script runs under vmpcweb.sh/api.sh, the command
@@ -327,7 +333,7 @@ send_gain() {
     sg_cmd=$1
     p=$(running_pid) || { printf 'running=0\nerror=not_running\n'; return 1; }
     if [ ! -p "$CTL" ]; then printf 'running=1\npid=%s\nerror=no_ctl\n' "$p"; return 1; fi
-    ctl_write "$sg_cmd"
+    ctl_write "$sg_cmd" || { printf 'running=1\npid=%s\nerror=fifo_write_failed\n' "$p"; return 1; }
     sleep 0.1  # engine publishes gain within one block (~16 ms)
     sg_g=$(cat "$GAINF" 2>/dev/null | tr -d '\r' || :)
     case "$sg_g" in ''|*[!0-9]*) sg_g=100 ;; esac
@@ -348,7 +354,7 @@ send_hit() {
     [ "$h_vel"  -le 127 ] || h_vel=127
     p=$(running_pid) || { printf 'running=0\nerror=not_running\n'; return 1; }
     if [ ! -p "$CTL" ]; then printf 'running=1\npid=%s\nerror=no_ctl\n' "$p"; return 1; fi
-    ctl_write "hit $h_note $h_vel"
+    ctl_write "hit $h_note $h_vel" || { printf 'running=1\npid=%s\nerror=fifo_write_failed\n' "$p"; return 1; }
     printf 'running=1\npid=%s\nnote=%s\nvel=%s\n' "$p" "$h_note" "$h_vel"
     return 0
 }
@@ -358,7 +364,7 @@ send_hit() {
 send_panic() {
     p=$(running_pid) || { printf 'running=0\nerror=not_running\n'; return 1; }
     if [ ! -p "$CTL" ]; then printf 'running=1\npid=%s\nerror=no_ctl\n' "$p"; return 1; fi
-    ctl_write "panic"
+    ctl_write "panic" || { printf 'running=1\npid=%s\nerror=fifo_write_failed\n' "$p"; return 1; }
     printf 'running=1\npid=%s\npanic=1\n' "$p"
     return 0
 }

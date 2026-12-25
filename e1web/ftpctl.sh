@@ -351,10 +351,7 @@ case "$cmd" in
                 [ "$rw" = 0 ] || rw=1
                 emit_up "$p" "$host" "$port" "$rw"
             else
-                # pid alive but nothing is listening: crashed/half-up state
-                kill -TERM -"$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null || :
-                rm -f "$PIDF" "$ENVF"
-                printf 'running=0\nroot=%s\nreadwrite=1\n' "$ROOT"
+                printf 'running=1\nstate=degraded\nroot=%s\nreadwrite=1\nerror=port_not_listening\n' "$ROOT"
             fi
         else
             printf 'running=0\nroot=%s\nreadwrite=1\n' "$ROOT"

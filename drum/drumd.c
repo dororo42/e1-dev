@@ -609,10 +609,13 @@ static void load_sound_cfg(void)
  * error; it never aborts the other pads and never crashes the daemon. */
 static int load_pad_spec(int pad, const char *spec, int persist)
 {
-    char path[512], label[160], err[160];
+    char path[512], label[160], err[160], spec_copy[512];
     struct sample tmp;
     int rc;
     if (pad < 0 || pad >= MAX_PADS || !spec || !*spec) return -1;
+    /* Callers may pass snd_spec[pad] itself; copy before writing it back. */
+    snprintf(spec_copy, sizeof(spec_copy), "%s", spec);
+    spec = spec_copy;
     memset(&tmp, 0, sizeof(tmp));
     if (resolve_spec(spec, path, sizeof(path), label, sizeof(label)) != 0) {
         snprintf(label, sizeof(label), "%s", spec);
@@ -1478,6 +1481,8 @@ int main(int argc, char **argv)
     pfd[0].fd = cmdfd;  pfd[0].events = POLLIN;
     pfd[1].fd = midifd; pfd[1].events = POLLIN;
 
+    char cmdline[256];
+    int cmdlen = 0;
     while (running) {
         int32_t mix[FRAMES * 2];
         int n, v, i2;
@@ -1491,13 +1496,16 @@ int main(int argc, char **argv)
             if (pfd[0].revents & POLLIN) {
                 n = (int)read(cmdfd, buf, sizeof(buf) - 1);
                 if (n > 0) {
-                    int start = 0;
-                    buf[n] = 0;
                     for (i2 = 0; i2 < n; i2++) {
-                        if (buf[i2] == '\n') {
-                            buf[i2] = 0;
-                            cmd_line(buf + start);
-                            start = i2 + 1;
+                        unsigned char c = (unsigned char)buf[i2];
+                        if (c == '\n' || c == '\r') {
+                            cmdline[cmdlen] = 0;
+                            if (cmdlen > 0) cmd_line(cmdline);
+                            cmdlen = 0;
+                        } else if (cmdlen < (int)sizeof(cmdline) - 1) {
+                            cmdline[cmdlen++] = (char)c;
+                        } else {
+                            cmdlen = 0; /* drop oversized line, resync at next EOL */
                         }
                     }
                 }
@@ -1569,7 +1577,7 @@ int main(int argc, char **argv)
 
     pthread_mutex_lock(&slock);
     running = 0;
-    push_event("sys", "stop");
+    push_event_locked("sys", "stop");
     write_state_locked();
     pthread_mutex_unlock(&slock);
 

@@ -177,7 +177,7 @@ cleanup() {
     # Stop all writers before best-effort all-notes-off. Read-write avoids
     # blocking on FIFO open when the engine is gone; keep its inode intact.
     if [ -p "$FIFO" ]; then
-        ( exec 3<>"$FIFO" 2>/dev/null && printf '\200\200\263\000' >&3 ) 2>/dev/null || :
+        ( exec 3<>"$FIFO" 2>/dev/null && printf '\200\200\260\173\000' >&3 ) 2>/dev/null || :
     fi
     SESSION=0
 }

@@ -1789,5 +1789,76 @@ esac
         self.assertTrue(self.log("ftp-action.log").splitlines()[-1].startswith("start|"))
 
 
+class ReportBaselineFixTests(unittest.TestCase):
+    """Static gates for the 2026-12-14 audit baseline P0/P1 fixes."""
+
+    def test_ftp_readonly_precedes_open_and_upload_is_atomic(self):
+        src = (REPO / "e1web" / "e1ftpd.c").read_text()
+        recv = src.split("static int recv_file", 1)[1]
+        self.assertLess(recv.index("if (g_readonly)"), recv.index("fd = open(tmp"))
+        self.assertIn("copy_fd(src_fd, fd)", src)
+        self.assertIn("rename(tmp, path)", src)
+        self.assertIn("426 Transfer aborted; data connection error or timeout", src)
+        self.assertIn("451 Local file error", src)
+
+    def test_webdav_put_is_atomic_and_root_copy_is_rejected(self):
+        src = (REPO / "e1web" / "e1webd.c").read_text()
+        self.assertIn('"%s/.e1webd.tmp.%ld.%lu"', src)
+        self.assertIn("rename(tmp, fs)", src)
+        self.assertNotIn("unlink(fs);", src)
+        self.assertIn('!strcmp(src, "/")', src)
+        self.assertIn("dst[sl] == '\\0'", src)
+        self.assertNotIn("} else if (*in == '+') {", src)
+
+    def test_e1rs_auth_fails_closed_and_http_body_is_exact(self):
+        main_src = (REPO / "experiments" / "e1rs" / "src" / "main.rs").read_text()
+        http_src = (REPO / "experiments" / "e1rs" / "src" / "http.rs").read_text()
+        self.assertIn("if cfg.auth && cfg.token.is_empty()", main_src)
+        self.assertIn("fn auth_config_ok", main_src)
+        self.assertIn("fn body_limit_for", http_src)
+        self.assertIn("if len > limit", http_src)
+        self.assertIn("0 => return Ok(None)", http_src)
+
+    def test_ws_queue_is_bounded_and_read_timeout_cleared(self):
+        src = (REPO / "experiments" / "e1rs" / "src" / "ws.rs").read_text()
+        self.assertIn("mpsc::sync_channel(WS_QUEUE_LIMIT)", src)
+        self.assertIn("try_send(text.to_string())", src)
+        self.assertIn("set_read_timeout(None)?", src)
+        self.assertIn("set_write_timeout(Some(WS_WRITE_TIMEOUT))?;", src)
+
+    def test_ticket_delete_failure_and_atomic_reclaim(self):
+        src = (REPO / "experiments" / "e1rs" / "src" / "ticket.rs").read_text()
+        self.assertIn("Consume::Io", src)
+        self.assertIn("fs::rename(lock, &quarantine)", src)
+
+    def test_drumd_exit_and_command_buffer(self):
+        src = (REPO / "drum" / "drumd.c").read_text()
+        self.assertIn('push_event_locked("sys", "stop")', src)
+        self.assertIn("char cmdline[256]", src)
+        self.assertIn("spec_copy[512]", src)
+
+    def test_readonly_status_does_not_kill(self):
+        for rel in ("e1web/shufflectl.sh", "e1web/ftpctl.sh"):
+            src = (REPO / rel).read_text()
+            block = src.split("cmd=${1:-status}", 1)[1].split("start)", 1)[0]
+            self.assertIn("state=degraded", block)
+            self.assertNotIn("kill -TERM", block)
+
+    def test_deploy_script_captures_adb_rc_and_hashes_tmp(self):
+        src = (REPO / "launcher" / "install" / "host-deploy.sh").read_text()
+        self.assertIn("REMOTE=${E1_REMOTE_STAGE:-/tmp/e1-stage-$TS-$$}", src)
+        self.assertIn("rc=${PIPESTATUS[0]}", src)
+        self.assertIn("tmp_sha=", src)
+        self.assertIn("trap cleanup_remote EXIT", src)
+
+    def test_ci_covers_push_and_checks(self):
+        src = (REPO / ".github" / "workflows" / "build-picoloop-e1.yml").read_text()
+        self.assertIn("push:", src)
+        self.assertIn("pull_request:", src)
+        self.assertIn("cargo test --offline", src)
+        self.assertIn("run-drumd-units.sh", src)
+        self.assertIn("gcc -fsyntax-only e1-dev/e1web/e1ftpd.c", src)
+
+
 if __name__ == "__main__":
     unittest.main()

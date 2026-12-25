@@ -421,12 +421,13 @@ build_e1rs() {
     say "e1rs: rustup run $RUST_TC cargo build --release (crt-static)"
     # crt-static is not an optimisation here: the device is on glibc 2.26 and a
     # dynamic build against the host sysroot demands GLIBC_2.34.
+    local cargo_target=${E1_CARGO_TARGET_DIR:-$OUT/cargo-target}
     ( cd "$REPO/experiments/e1rs" \
       && RUSTFLAGS="-C linker=$CC -C target-feature=+crt-static" \
-         CARGO_TARGET_DIR="${E1_CARGO_TARGET_DIR:-$OUT/cargo-target}" \
+         CARGO_TARGET_DIR="$cargo_target" \
          "$rustup" run "$RUST_TC" cargo build --release --offline --target "$RUST_TARGET" ) \
         || { err "e1rs: cargo build failed"; return 1; }
-    local bin="$OUT/cargo-target/$RUST_TARGET/release/e1rs"
+    local bin="$cargo_target/$RUST_TARGET/release/e1rs"
     [ -f "$bin" ] || { err "e1rs: expected artifact $bin is missing"; return 1; }
     cp -f "$bin" "$OUT/e1rs"
     gates "$OUT/e1rs" static
@@ -462,6 +463,7 @@ say "ceiling: GLIBC_$CEILING (device glibc); rust toolchain: $RUST_TC"
 say ""
 
 results=""
+built=""
 fails=0
 missing=0
 for t in $TARGETS; do
@@ -477,6 +479,7 @@ for t in $TARGETS; do
     # An artifact that exists but failed a gate is a different problem from one
     # that was never produced, and the summary has to say which.
     if [ "$rc" = 0 ]; then
+        built="$built $t"
         results="$results
 $t  ok"
     else
@@ -496,10 +499,13 @@ done
 say ""
 say "== results $results"
 if [ "$fails" = 0 ]; then
-    ( cd "$OUT" && sha256sum drumd e1ftpd e1webd e1qr e1rs 2>/dev/null >SHA256SUMS
-      md5sum drumd e1ftpd e1webd e1qr e1rs 2>/dev/null >MD5SUMS )
+    files=""
+    for t in $built; do files="$files $t"; done
+    ( cd "$OUT" && sha256sum $files >SHA256SUMS && md5sum $files >MD5SUMS ) \
+        || { err "hash generation failed"; exit 1; }
     say "== hashes"
-    ( cd "$OUT" && sha256sum -c SHA256SUMS 2>/dev/null | sed 's/^/  /' )
+    ( cd "$OUT" && sha256sum -c SHA256SUMS | sed 's/^/  /' ) \
+        || { err "hash verification failed"; exit 1; }
     ls -l "$OUT" | sed -n '2,$p;s/^/  /'
     say "BUILD_ALL_OK targets=$(printf '%s' "$TARGETS" | wc -w) out=$OUT"
     say ""

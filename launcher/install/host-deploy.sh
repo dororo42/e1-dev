@@ -10,7 +10,12 @@ SERIAL=${E1_SERIAL:-9bf85236432e9459}
 TS=$(date +%Y%m%d-%H%M%S)
 STAGE=${E1_STAGE:-/tmp/e1-stage-$TS}
 LOG=${E1_LOG:-/tmp/e1-deploy-$TS.log}
-REMOTE=${E1_REMOTE_STAGE:-/tmp/e1-stage}
+REMOTE=${E1_REMOTE_STAGE:-/tmp/e1-stage-$TS-$$}
+cleanup_remote() {
+    [ -n "${REMOTE:-}" ] && [ "$REMOTE" != / ] || return 0
+    adb -s "$SERIAL" shell "rm -rf $REMOTE" >/dev/null 2>&1 || :
+}
+trap cleanup_remote EXIT
 # Git-Bash rewrites POSIX-looking values before they reach a native executable
 # and before they are inherited from the command line, so an
 # "E1_REMOTE_STAGE=/tmp/e1-stage" invocation can arrive as
@@ -73,10 +78,10 @@ echo "== install"
     adb -s "$SERIAL" shell \
         "E1_EXPECT_VERSION='${E1_EXPECT_VERSION:-}' \
          E1_EXPECT_SOGOUE1_SHA256='${E1_EXPECT_SOGOUE1_SHA256:-}' \
-         sh $REMOTE/install.sh $REMOTE"
-    echo "rc=$?"
-} 2>&1 | tee "$LOG"
-rc=${PIPESTATUS[0]}
+         sh $REMOTE/install.sh $REMOTE" 2>&1 | tee -a "$LOG"
+    rc=${PIPESTATUS[0]}
+    echo "rc=$rc" | tee -a "$LOG"
+} >/dev/null
 
 # Optional: e1rs is architecture-specific and never part of git or the
 # manifest payload, so it is pushed separately and verified by hash.
@@ -89,9 +94,14 @@ if [ "$rc" -eq 0 ] && [ -n "${E1_SHUFFLE_BIN:-}" ]; then
     esac
     adb -s "$SERIAL" push "$bin_src" /mnt/sdcard/e1-linux/e1web/e1rs.tmp >/dev/null \
         || { echo "DEPLOY_FAIL shuffle_bin_push"; exit 1; }
+    local_sha=$(sha256sum "$E1_SHUFFLE_BIN" | cut -d' ' -f1)
+    tmp_sha=$(adb -s "$SERIAL" shell "sha256sum /mnt/sdcard/e1-linux/e1web/e1rs.tmp" | cut -d' ' -f1 | tr -d '\r')
+    if [ "$local_sha" != "$tmp_sha" ]; then
+        adb -s "$SERIAL" shell "rm -f /mnt/sdcard/e1-linux/e1web/e1rs.tmp" >/dev/null 2>&1 || :
+        echo "DEPLOY_FAIL shuffle_bin_sha"; exit 1
+    fi
     adb -s "$SERIAL" shell "chmod 755 /mnt/sdcard/e1-linux/e1web/e1rs.tmp && mv -f /mnt/sdcard/e1-linux/e1web/e1rs.tmp /mnt/sdcard/e1-linux/e1web/e1rs" \
         || { echo "DEPLOY_FAIL shuffle_bin_chmod"; exit 1; }
-    local_sha=$(sha256sum "$E1_SHUFFLE_BIN" | cut -d' ' -f1)
     remote_sha=$(adb -s "$SERIAL" shell "sha256sum /mnt/sdcard/e1-linux/e1web/e1rs" | cut -d' ' -f1 | tr -d '\r')
     [ "$local_sha" = "$remote_sha" ] || { echo "DEPLOY_FAIL shuffle_bin_sha"; exit 1; }
     echo "shuffle_bin=ok sha256=$local_sha"
@@ -105,9 +115,14 @@ if [ "$rc" -eq 0 ] && [ -n "${E1_WEBDAV_BIN:-}" ]; then
     [ -f "$E1_WEBDAV_BIN" ] || { echo "DEPLOY_FAIL webdav_bin_missing"; exit 1; }
     adb -s "$SERIAL" push "$E1_WEBDAV_BIN" /mnt/sdcard/e1-linux/e1web/e1webd.tmp >/dev/null \
         || { echo "DEPLOY_FAIL webdav_bin_push"; exit 1; }
+    local_sha=$(sha256sum "$E1_WEBDAV_BIN" | cut -d' ' -f1)
+    tmp_sha=$(adb -s "$SERIAL" shell "sha256sum /mnt/sdcard/e1-linux/e1web/e1webd.tmp" | cut -d' ' -f1 | tr -d '\r')
+    if [ "$local_sha" != "$tmp_sha" ]; then
+        adb -s "$SERIAL" shell "rm -f /mnt/sdcard/e1-linux/e1web/e1webd.tmp" >/dev/null 2>&1 || :
+        echo "DEPLOY_FAIL webdav_bin_sha"; exit 1
+    fi
     adb -s "$SERIAL" shell "chmod 755 /mnt/sdcard/e1-linux/e1web/e1webd.tmp && mv -f /mnt/sdcard/e1-linux/e1web/e1webd.tmp /mnt/sdcard/e1-linux/e1web/e1webd" \
         || { echo "DEPLOY_FAIL webdav_bin_chmod"; exit 1; }
-    local_sha=$(sha256sum "$E1_WEBDAV_BIN" | cut -d' ' -f1)
     remote_sha=$(adb -s "$SERIAL" shell "sha256sum /mnt/sdcard/e1-linux/e1web/e1webd" | cut -d' ' -f1 | tr -d '\r')
     [ "$local_sha" = "$remote_sha" ] || { echo "DEPLOY_FAIL webdav_bin_sha"; exit 1; }
     echo "webdav_bin=ok sha256=$local_sha"

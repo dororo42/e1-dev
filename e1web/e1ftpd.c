@@ -39,6 +39,7 @@
 
 static int g_readonly;
 static int g_verbose;
+static unsigned long g_tmp_seq;
 static char g_deny_root[PATH_MAX];   /* <root>/e1-linux/e1web, resolved */
 
 static void logmsg(const char *fmt, ...)
@@ -281,13 +282,28 @@ static int is_denied(const char *path)
             (real[strlen(g_deny_root)] == 0 || real[strlen(g_deny_root)] == '/'));
 }
 
-static void send_list(struct sess *s, const char *arg, int names_only)
+static int copy_fd(int src, int dst)
+{
+    char buf[4096];
+    for (;;) {
+        ssize_t n = read(src, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return 0;
+        if (write_all(dst, buf, (size_t)n) < 0) return -1;
+    }
+}
+
+static int send_list(struct sess *s, const char *arg, int names_only)
 {
     char path[1024];
     DIR *d;
     struct dirent *de;
     char line[1400];
     int total = 0;
+    int list_err = 0;
 
     if (arg && *arg) {
         /* Skip option tokens like "-a" / "-la"; keep the rest as the path. */
@@ -333,7 +349,7 @@ static void send_list(struct sess *s, const char *arg, int names_only)
         total++;
         if (names_only) {
             int n = snprintf(line, sizeof(line), "%s\r\n", de->d_name);
-            write_all(s->data_fd, line, (size_t)n);
+            if (n < 0 || write_all(s->data_fd, line, (size_t)n) < 0) { list_err = 1; break; }
         } else {
             localtime_r(&st.st_mtime, &tm);
             strftime(tbuf, sizeof(tbuf), "%b %e %H:%M", &tm);
@@ -342,16 +358,17 @@ static void send_list(struct sess *s, const char *arg, int names_only)
                     "%s %3d root root %12lld %s %s\r\n",
                     mode_str(st.st_mode, mbuf), 1,
                     (long long)st.st_size, tbuf, de->d_name);
-                write_all(s->data_fd, line, (size_t)n);
+                if (n < 0 || write_all(s->data_fd, line, (size_t)n) < 0) { list_err = 1; break; }
             }
         }
     }
     closedir(d);
     close_data(s);
-    if (names_only) {
-        /* NLST often precedes nothing else; keep a single 226. */
-    }
-    reply(s->ctrl, "226 Directory send OK (%d entries)", total);
+    if (list_err)
+        reply(s->ctrl, "426 Transfer aborted; directory write failed");
+    else
+        reply(s->ctrl, "226 Directory send OK (%d entries)", total);
+    return list_err ? -1 : 0;
 }
 
 /* ---- file transfers ---------------------------------------------------- */
@@ -360,6 +377,7 @@ static int send_file(struct sess *s, const char *path)
 {
     int fd = open(path, O_RDONLY);
     char buf[4096];
+    int ioerr = 0;
     if (fd < 0) {
         reply(s->ctrl, "550 Failed to open file");
         return -1;
@@ -377,56 +395,101 @@ static int send_file(struct sess *s, const char *path)
     for (;;) {
         ssize_t n = read(fd, buf, sizeof(buf));
         if (n < 0) {
-            if (errno == EINTR)
-                continue;
+            if (errno == EINTR) continue;
+            ioerr = 1;
             break;
         }
         if (n == 0)
             break;
-        if (write_all(s->data_fd, buf, (size_t)n) < 0)
+        if (write_all(s->data_fd, buf, (size_t)n) < 0) {
+            ioerr = 2;
             break;
+        }
     }
     close(fd);
     close_data(s);
-    reply(s->ctrl, "226 Transfer complete");
-    return 0;
+    if (ioerr == 2)
+        reply(s->ctrl, "426 Transfer aborted; data connection write failed");
+    else if (ioerr == 1)
+        reply(s->ctrl, "451 Local read error");
+    else
+        reply(s->ctrl, "226 Transfer complete");
+    return ioerr ? -1 : 0;
 }
 
 static int recv_file(struct sess *s, const char *path, int append)
 {
-    int flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
-    int fd = open(path, flags, 0666);
-    char buf[4096];
+    char tmp[4096], buf[4096];
+    int fd = -1, src_fd = -1, err = 0;
+    struct stat st;
+    int existed = (stat(path, &st) == 0 && S_ISREG(st.st_mode));
     if (g_readonly) {
         reply(s->ctrl, "550 Read-only server");
         return -1;
     }
+    if (append && existed) {
+        if (stat(path, &st) < 0 || st.st_size > 256 * 1024 * 1024) {
+            reply(s->ctrl, "550 Cannot append file");
+            return -1;
+        }
+    }
+    snprintf(tmp, sizeof(tmp), "%s.e1ftpd.%ld.%lu", path, (long)getpid(), ++g_tmp_seq);
+    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0666);
     if (fd < 0) {
         reply(s->ctrl, "550 Cannot create file");
         return -1;
     }
+    if (append && existed) {
+        src_fd = open(path, O_RDONLY);
+        if (src_fd < 0 || copy_fd(src_fd, fd) < 0) {
+            err = 1;
+            goto done;
+        }
+        close(src_fd);
+        src_fd = -1;
+    }
+    if (existed)
+        fchmod(fd, st.st_mode & 0777);
     reply(s->ctrl, "150 Ok to send data");
     for (;;) {
         struct pollfd p = { .fd = s->data_fd, .events = POLLIN };
         ssize_t n;
         int pr = poll(&p, 1, DATA_TIMEOUT_MS);
-        if (pr <= 0)
+        if (pr == 0) { err = 2; break; }
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            err = 1;
             break;
+        }
         n = read(s->data_fd, buf, sizeof(buf));
         if (n < 0) {
-            if (errno == EINTR)
-                continue;
+            if (errno == EINTR) continue;
+            err = 2;
             break;
         }
         if (n == 0)
             break;
-        if (write_all(fd, buf, (size_t)n) < 0)
+        if (write_all(fd, buf, (size_t)n) < 0) {
+            err = 1;
             break;
+        }
     }
-    close(fd);
+    if (close(fd) < 0) { fd = -1; err = 1; }
+    fd = -1;
+    if (!err && rename(tmp, path) < 0)
+        err = 1;
+done:
+    if (src_fd >= 0) close(src_fd);
+    if (fd >= 0) close(fd);
+    if (err) unlink(tmp);
     close_data(s);
-    reply(s->ctrl, "226 Transfer complete");
-    return 0;
+    if (err == 2)
+        reply(s->ctrl, "426 Transfer aborted; data connection error or timeout");
+    else if (err == 1)
+        reply(s->ctrl, "451 Local file error");
+    else
+        reply(s->ctrl, "226 Transfer complete");
+    return err ? -1 : 0;
 }
 
 static int size_of(const char *path, long long *out)

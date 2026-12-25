@@ -500,9 +500,7 @@ case "$cmd" in
             if [ "$port" -gt 0 ] 2>/dev/null && port_listening "$port"; then
                 emit_up "$p" "$host" "$port"
             else
-                kill -TERM -"$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null || :
-                rm -f "$PIDF" "$ENVF"
-                printf 'running=0\nroot=%s\n' "$ROOT"
+                printf 'running=1\nstate=degraded\nroot=%s\nerror=port_not_listening\n' "$ROOT"
             fi
         else
             printf 'running=0\nroot=%s\n' "$ROOT"

@@ -79,18 +79,23 @@
   var pads = document.getElementById('pads');
   var dot = document.getElementById('dot');
   var logEl = document.getElementById('log');
-  var ws = null, seq = 0, haveToken = !!token;
+  var ws = null, seq = 0;
 
   function api(path, body) {
-    var opt = { method: body === undefined ? 'GET' : 'POST' };
+    var opt = { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin' };
     if (body !== undefined) opt.body = body;
     if (token) opt.headers = { 'X-E1RS-Token': token };
     return fetch(path, opt);
   }
 
-  function cmd(line) {
-    if (!haveToken) return;
-    api('/api/cmd', line + '\n').catch(function () {});
+  function cmd(line, onSuccess) {
+    api('/api/cmd', line + '\n').then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (onSuccess) onSuccess();
+    }).catch(function () {
+      log('<b>command rejected</b> ' + line + ' — check access code');
+      document.getElementById('codeBox').style.display = 'block';
+    });
   }
 
   function log(html) {
@@ -121,8 +126,7 @@
     if (!p) return;
     p.setPointerCapture(e.pointerId);
     var n = p.dataset.note;
-    flash(+n, true);
-    cmd('trig 0 ' + n + ' on');
+    cmd('trig 0 ' + n + ' on', function () { flash(+n, true); });
   });
   pads.addEventListener('pointerup', function (e) {
     var p = e.target.closest('.pad');
@@ -136,19 +140,19 @@
     if (p) { flash(+p.dataset.note, false); cmd('trig 0 ' + p.dataset.note + ' off'); }
   });
 
-  document.getElementById('play').onclick = function () { cmd('play 1'); log('<b>play</b> 1'); };
-  document.getElementById('stop').onclick = function () { cmd('play 0'); log('<b>play</b> 0'); };
-  document.getElementById('panic').onclick = function () { cmd('panic'); log('<b>panic</b>'); };
+  document.getElementById('play').onclick = function () { cmd('play 1', function () { log('<b>play</b> 1'); }); };
+  document.getElementById('stop').onclick = function () { cmd('play 0', function () { log('<b>play</b> 0'); }); };
+  document.getElementById('panic').onclick = function () { cmd('panic', function () { log('<b>panic</b>'); }); };
 
   var bpm = document.getElementById('bpm');
   var bpmVal = document.getElementById('bpmVal');
   bpm.addEventListener('input', function () { bpmVal.textContent = bpm.value; });
-  bpm.addEventListener('change', function () { cmd('bpm ' + bpm.value); log('<b>bpm</b> ' + bpm.value); });
+  bpm.addEventListener('change', function () { cmd('bpm ' + bpm.value, function () { log('<b>bpm</b> ' + bpm.value); }); });
 
   document.getElementById('codeGo').onclick = function () {
     var v = document.getElementById('codeInput').value.trim();
     if (!v) return;
-    token = v; haveToken = true;
+    token = v;
     document.getElementById('codeBox').style.display = 'none';
     history.replaceState(null, '', '?k=' + encodeURIComponent(v));
     connect();

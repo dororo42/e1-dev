@@ -1,13 +1,51 @@
 name: build-picoloop-e1
 
 on:
+  push:
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+        with:
+          path: e1-dev
+
+      - name: Install host test dependencies
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev busybox-static
+
+      - name: Python, shell and JS checks
+        run: |
+          set -eu
+          python3 -m unittest discover -s e1-dev/tests -v
+          python3 -m py_compile e1-dev/picoloop-e1/patch_e1_midi.py e1-dev/tests/*.py
+          (cd e1-dev && for f in $(find launcher e1web tools tests experiments -type f -name '*.sh'); do
+            case "$f" in
+              e1web/vmpcweb.sh) busybox ash -n "$f" ;;
+              *) sh -n "$f" ;;
+            esac
+          done)
+          node --check e1-dev/experiments/e1rs/web/sw.js
+          node --check e1-dev/experiments/e1rs/web/e1-midi-shim.js
+          node --check e1-dev/e1web/padwolf/padwolf-e1.js
+
+      - name: C and Rust tests
+        run: |
+          set -eu
+          sudo apt-get install -y libasound2-dev
+          sh e1-dev/launcher/install/selftest.sh
+          sh e1-dev/tests/run-drumd-units.sh
+          gcc -fsyntax-only e1-dev/e1web/e1ftpd.c e1-dev/e1web/e1webd.c
+          (cd e1-dev/experiments/e1rs && cargo test --offline)
+
   build:
+    needs: checks
     runs-on: ubuntu-latest
     steps:
       - name: Checkout project

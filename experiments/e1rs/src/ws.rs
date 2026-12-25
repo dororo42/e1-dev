@@ -6,17 +6,19 @@
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::util::{base64, sha1};
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const WS_QUEUE_LIMIT: usize = 64;
+const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct Client {
     id: u64,
-    tx: Sender<String>,
+    tx: SyncSender<String>,
 }
 
 /// Fan-out channel: every MIDI event / state change goes to each subscriber.
@@ -37,7 +39,7 @@ impl Hub {
 
     pub fn subscribe(self: &Arc<Self>) -> (u64, Receiver<String>) {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(WS_QUEUE_LIMIT);
         self.clients.lock().unwrap().push(Client { id, tx });
         (id, rx)
     }
@@ -48,8 +50,13 @@ impl Hub {
 
     pub fn broadcast(&self, text: &str) {
         let mut list = self.clients.lock().unwrap();
-        list.retain(|c| c.tx.send(text.to_string()).is_ok());
-        self.sent.fetch_add(1, Ordering::Relaxed);
+        list.retain(|c| match c.tx.try_send(text.to_string()) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => false,
+        });
+        if !list.is_empty() {
+            self.sent.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     pub fn count(&self) -> usize {
@@ -89,11 +96,13 @@ pub fn serve(
     touch: bool,
 ) -> io::Result<()> {
     stream.set_nodelay(true).ok();
-
+    // Clear the HTTP request read timeout before long-lived WS frame reads.
     // A dedicated reader thread blocks on the socket.  When the browser
     // goes away (or sends Close) it shuts the socket down, which also
-    // unblocks the writer below.  Frame reads are never interrupted by a
-    // timeout, so a partially consumed frame cannot corrupt the stream.
+    // unblocks the writer below.  Frame reads rely on socket shutdown, not
+    // on the HTTP parsing timeout.
+    stream.set_read_timeout(None)?;
+    stream.set_write_timeout(Some(WS_WRITE_TIMEOUT))?;
     let mut rd = stream.try_clone()?;
     let killer = stream.try_clone()?;
     // crate::util::spawn, not std::thread::spawn: this thread exists once per

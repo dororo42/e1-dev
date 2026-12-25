@@ -230,7 +230,8 @@ fifo_send() {
         sleep 0.1
     done
     wait "$p" 2>/dev/null
-    return 0
+    rc=$?
+    [ "$rc" -eq 0 ]
 }
 
 # ---- request line + headers --------------------------------------------

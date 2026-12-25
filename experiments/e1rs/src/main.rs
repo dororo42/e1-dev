@@ -132,6 +132,11 @@ fn main() {
         demo: env::var("E1RS_DEMO").map(|v| v == "1").unwrap_or(false),
     });
 
+    if cfg.auth && cfg.token.is_empty() {
+        log::line("E1RS_AUTH=1 but token is empty or unreadable; refusing to start");
+        std::process::exit(2);
+    }
+
     let hub = Hub::new();
     let midi = Arc::new(Midi {
         hub: hub.clone(),
@@ -187,6 +192,10 @@ fn main() {
             live.fetch_sub(1, Ordering::SeqCst);
         }
     }
+}
+
+fn auth_config_ok(auth: bool, token: &str) -> bool {
+    !auth || !token.is_empty()
 }
 
 fn token_from_env() -> String {
@@ -402,6 +411,17 @@ fn handle(
                 let _ = http::write_head_only(&mut stream, 302, "Found", &headers);
                 log::line(&format!("{} /t/<ticket> 302 consumed", peer));
             }
+            ticket::Consume::Io => {
+                let _ = http::write_simple(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    "application/json; charset=utf-8",
+                    b"{\"ok\":false,\"status\":\"denied\",\"error\":\"ticket_io\"}\n",
+                    &[("Cache-Control", "no-store"), ("X-E1-Status", "denied")],
+                );
+                log::line(&format!("{} /t/<ticket> 500 io", peer));
+            }
             ticket::Consume::Busy => {
                 write_ticket_page(
                     &mut stream,
@@ -502,6 +522,13 @@ mod tests {
             ticket_path(&format!("/t/{}/%0d%0aX:%20y", "a".repeat(48))),
             Some(("a".repeat(48), "/".to_string()))
         );
+    }
+
+    #[test]
+    fn auth_config_fails_closed_when_explicit() {
+        assert!(auth_config_ok(false, ""));
+        assert!(!auth_config_ok(true, ""));
+        assert!(auth_config_ok(true, "secret"));
     }
 
     #[test]

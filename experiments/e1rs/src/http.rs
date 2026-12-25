@@ -67,7 +67,6 @@ impl Request {
 const MAX_REQUEST_LINE: usize = 8192;
 const MAX_HEADER_LINE: usize = 8192;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
-const MAX_BODY_BYTES: usize = 1024 * 1024;
 
 fn read_line_bounded<R: BufRead>(
     reader: &mut R,
@@ -87,6 +86,27 @@ fn safe_header(k: &str, v: &str) -> bool {
         && !v.is_empty()
         && !k.chars().any(|c| c.is_control() || c == ':' || c == ' ')
         && !v.chars().any(|c| c == '\r' || c == '\n' || c == '\0')
+}
+
+fn body_limit_for(method: &str, path: &str) -> usize {
+    match (method, path) {
+        ("POST", "/api/cmd") => 256,
+        ("POST", "/api/ticket") => 0,
+        ("GET", _) | ("HEAD", _) => 0,
+        _ => 4096,
+    }
+}
+
+fn read_body<R: Read>(reader: &mut R, len: usize) -> io::Result<Option<Vec<u8>>> {
+    let mut body = vec![0u8; len];
+    let mut got = 0;
+    while got < len {
+        match reader.read(&mut body[got..])? {
+            0 => return Ok(None),
+            k => got += k,
+        }
+    }
+    Ok(Some(body))
 }
 
 pub fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
@@ -134,25 +154,30 @@ pub fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
         }
     }
 
-    let mut body = Vec::new();
-    if let Some(len) = headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, v)| v.parse::<usize>().ok())
-    {
-        if len > MAX_BODY_BYTES {
+    let mut content_length: Option<usize> = None;
+    for (k, v) in &headers {
+        if k.eq_ignore_ascii_case("transfer-encoding") {
             return Ok(None);
         }
-        body.resize(len, 0);
-        let mut got = 0;
-        while got < len {
-            match reader.read(&mut body[got..])? {
-                0 => break,
-                k => got += k,
+        if k.eq_ignore_ascii_case("content-length") {
+            if content_length.is_some() {
+                return Ok(None);
+            }
+            match v.trim().parse::<usize>() {
+                Ok(len) => content_length = Some(len),
+                Err(_) => return Ok(None),
             }
         }
-        body.truncate(got);
     }
+    let limit = body_limit_for(&method, &path);
+    let body = match content_length {
+        Some(len) if len > limit => return Ok(None),
+        Some(len) => match read_body(&mut reader, len)? {
+            Some(b) => b,
+            None => return Ok(None),
+        },
+        None => Vec::new(),
+    };
 
     Ok(Some(Request {
         method,
@@ -427,6 +452,16 @@ mod tests {
     fn request_line_limit_is_defined() {
         assert_eq!(MAX_REQUEST_LINE, 8192);
         assert!(MAX_REQUEST_LINE <= MAX_HEADER_BYTES);
+    }
+
+    #[test]
+    fn body_limits_and_exact_reads() {
+        use std::io::Cursor;
+        assert_eq!(body_limit_for("POST", "/api/cmd"), 256);
+        assert_eq!(body_limit_for("POST", "/api/ticket"), 0);
+        assert_eq!(body_limit_for("GET", "/api/state"), 0);
+        assert_eq!(read_body(&mut Cursor::new(b"play 1"), 6).unwrap(), Some(b"play 1".to_vec()));
+        assert_eq!(read_body(&mut Cursor::new(b"play 1"), 8).unwrap(), None);
     }
 }
 
