@@ -172,18 +172,22 @@ jobs:
               DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
                 build-essential libasound2-dev binutils file
               CFLAGS="-O2 -std=gnu11 -fno-stack-protector -Wall -Wextra -D_GNU_SOURCE -pthread"
-              if gcc -no-pie -x c /dev/null -o /tmp/pie_probe 2>/dev/null; then
-                CFLAGS="$CFLAGS -no-pie"
-              else
+              # GCC 5.4 on Xenial treats -no-pie as -static; probe with a real
+              # dynamic link before choosing a non-PIE flag.
+              if gcc $CFLAGS -x c /dev/null -o /tmp/pie_probe -lasound 2>/dev/null && \
+                 readelf -h /tmp/pie_probe | grep -q 'Type:.*EXEC'; then
+                echo "drumd: default EXEC"
+              elif gcc $CFLAGS -Wl,-no-pie -x c /dev/null -o /tmp/pie_probe -lasound 2>/dev/null && \
+                   readelf -h /tmp/pie_probe | grep -q 'Type:.*EXEC'; then
                 CFLAGS="$CFLAGS -Wl,-no-pie"
+                echo "drumd: -Wl,-no-pie EXEC"
+              else
+                echo "drumd: cannot produce dynamic non-PIE EXEC"; exit 1
               fi
-              ASOUND=$(find /usr/lib /lib -name 'libasound.so.2.*' -type f | head -1)
-              [ -n "$ASOUND" ] || { echo "libasound.so.2 not found"; exit 1; }
-              echo "linking $ASOUND"
-              gcc $CFLAGS -static-libgcc -o /out/drumd drum/drumd.c "$ASOUND" \
+              gcc $CFLAGS -static-libgcc -o /out/drumd drum/drumd.c \
                 -Wl,--dynamic-linker=/lib/ld-linux-aarch64.so.1 -Wl,-z,noexecstack \
                 -Wl,-rpath-link,/usr/lib/aarch64-linux-gnu:/lib/aarch64-linux-gnu \
-                -lpthread -lrt -ldl -lm
+                -lasound -lpthread -lrt -ldl -lm
               readelf -d /out/drumd | grep -q libgcc_s && { echo "unexpected libgcc_s"; exit 1; } || :
               file /out/drumd
               readelf -h /out/drumd | grep -E "Machine:|Type:"
