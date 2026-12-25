@@ -2272,3 +2272,32 @@ Handoff 指针需由下一份本地套件更新到 90934b7；本段只记录产�
 - e1rs 验证：注入后 `/api/state` 的 `midi_seq` 从 1 增至 125，说明镜像字节确实进入 e1rs MIDI 解析并广播路径；WebSocket 客户端数为 0，因此未做浏览器端 WS 收包校验。
 - 最终设备状态：保留 opt-in flag（启用镜像功能）、测试用 e1rs 已停止并移除 readiness、Drummer 保持运行、未重启设备、未改 boot/hook。
 - 本地回归：Python 138（1 skipped）、Rust 12/12、installer selftest OK、drumd 1924 checks/0 failures、shell 语法全过。
+
+## 2026-12-25 · 12-14 评估报告核实与修复（CI 783bc05 / a5a48a1 / 36c42b6）
+
+报告：`/home/doro/reports/e1-dev_RK3308音频节点_Bug修复与性能优化评估报告_2026-12-14.md`，固定基线 `8c59691` 与当时本地/远端 tree 一致。核实结果：50 项均仍成立，无已修/误报；本轮按“先止损、后可验证”处理 31 项，剩余 19 项列明延期原因。
+
+### 已修复（31 项）
+
+- P0-01～P0-04：FTP 只读检查提前且上传临时文件原子替换；WebDAV PUT 临时文件原子替换、根 COPY 自递归快速拒绝；e1rs 显式认证但 token 缺失/不可读时拒绝启动。
+- P1-01～P1-04：WS 有界队列（64）、写超时 5 s、升级后清除 HTTP 10 s 读超时；票据删除失败返回 `Consume::Io`/500；Rust 与 Shell 统一 owner nonce，stale 锁用原子 quarantine 认领。
+- P1-05～P1-10：e1rs 严格读取完整 Content-Length 并拒绝重复/非法长度、Transfer-Encoding；路由级 body 限额（`/api/cmd` 256 B）；内置页允许开放/Cookie 模式发命令且仅成功后记日志；SW 仅缓存显式静态 shell、API/Range/no-store 直通；e1web 请求体短读/非法长度拒绝；`/api/launch stop` 以真实 idle 为准；`status` 分支只读不再杀进程；VMPC/Padwolf FIFO 写入传播 wait 结果。
+- P1-11～P1-15：drumd 退出调用 `push_event_locked` 避免自死锁；命令 FIFO 跨 read carry buffer；FTP 区分 226/426/451 且失败不留半成品；host-deploy 正确捕获 adb 退出码、唯一远端 stage、可选二进制先校验 tmp hash 再替换。
+- P1-21、P2-02、P2-03、P2-08、P2-12：SW 动态 API 不缓存；WebDAV path 不再把 `+` 转空格、href 编码 `&`；drumd `load_pad_spec` 使用独立 spec 副本；bridge 清理包改为完整 CC123 `80 80 B0 7B 00`。
+- ENG-01～ENG-05、ENG-07：安装器备份空间计入 userdata、mkdir 锁支持 pid/starttime/nonce 与原子回收；build-all 使用实际 Cargo target 且只为本次成功目标生成/校验 hash；CI 覆盖 push/PR 与 Python/shell/JS/C/Rust/drumd/installer 检查。
+- OPT-04：e1rs 请求体按路由限流，降低 64 并发内存上界。
+
+### 延期（19 项，不静默遗留）
+
+- P1-16（安装 SIGKILL 崩溃恢复）、P1-17/P1-18（launcher BT/DRM/watchdog 生命周期）、P1-19（QML GET/POST 代次）：需要完整 run.sh/QML stub 或真机父子生命周期验证，本轮不做高风险盲改。
+- P1-20（BLE running-status timestamp）：按报告改法会与设备现网样本 `80 80 99 3e 7f 89 3e 40` 冲突（`0x89` 是明确 Note Off），需先抓包确认设备封装，已撤回试验性修改。
+- P2-01/P2-04/P2-05/P2-06/P2-07：C 服务器路径截断递归、COPY/MOVE 覆盖事务、非 root root containment/PORT peer、WS RFC6455 子集，均需独立故障注入用例。
+- P2-09/P2-10/P2-11：QML schema/Timer/idle 时钟边界，需 QtTest/假 XHR。
+- ENG-06/ENG-08：sysroot stamp 扩展与镜像 digest/apt pin，需可复现构建输入清单。
+- OPT-01/OPT-02/OPT-03/OPT-05：需固定负载的基线/P50/P95/CPU/xrun 测量，不预设收益。
+
+### 验证与设备
+
+- 本机（遵守“构建走 GH”）：Python 149（1 skipped）、shell/JS 语法、installer selftest 通过。
+- GitHub Actions：`783bc05` 首轮在 C 编译发现 `send_list` 裸 return，已修；`a5a48a1` 全绿；`36c42b6` 及后续产品账提交由 push/PR CI 验证。
+- 设备本轮离线（adb 未连接），未执行真机部署；不得把 CI 通过写成设备已验收。

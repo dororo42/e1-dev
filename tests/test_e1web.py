@@ -1859,6 +1859,12 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertIn('q="$LOCKDIR.quarantine.$$.$(date +%s)"', src)
         self.assertIn('sed -n \'s/^nonce //p\'', src)
 
+    def test_ticket_lock_shell_owner_matches_rust(self):
+        src = (REPO / "e1web" / "shufflectl.sh").read_text()
+        self.assertIn("nonce %s", src)
+        self.assertIn("tk_q=\"$tk_lock.quarantine.$$.$tk_now\"", src)
+        self.assertIn('sed -n \'s/^nonce //p\'', src)
+
     def test_ci_covers_push_and_checks(self):
         src = (REPO / ".github" / "workflows" / "build-picoloop-e1.yml").read_text()
         self.assertIn("push:", src)
