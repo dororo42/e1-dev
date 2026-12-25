@@ -2349,3 +2349,28 @@ Handoff 指针需由下一份本地套件更新到 90934b7；本段只记录产�
 - e1rs 运行中（未重启设备）；readiness 正常。
 - drumd/bridge 已停止，ALSA 释放；FTP/WebDAV 未启动。
 - 未改 boot/hook；未重启设备；无常驻 adb 客户端残留。
+
+## 2026-12-25 · GH 交叉编译产物部署与 P0 真机验收（tree ea2e68a）
+
+在 USB 在线设备上完成 C/Rust 编译型产物上机与 P0 真机验收。
+
+### GH 构建与门禁
+
+- 扩展 `.github/workflows/build-picoloop-e1.yml` 新增并行 job `e1-binaries`，修复 `tools/Dockerfile` 的 rustup 安装与 `libc6-dev-arm64-cross` 依赖，产出独立 artifact `e1-aarch64-binaries`。
+- 静态产物：`e1ftpd=bb8e7d55…`、`e1webd=9631b1db…`（含根目录 PUT/MKCOL 修复）、`e1rs=d21a9799…`。
+- 动态 `drumd=30ba7f30…`：Xenial arm64 容器构建，EXEC AArch64、interpreter `/lib/ld-linux-aarch64.so.1`、NEEDED `libasound.so.2 / libpthread.so.0 / libc.so.6`、glibc 上限 2.17 ≤ 设备 2.26。
+- 真机发现并修复 WebDAV 根级父路径空串 bug（根 PUT/MKCOL 409 → 204/201），CI `51786285470` 全绿。
+
+### 备份与部署
+
+- 二进制备份：`/mnt/sdcard/e1-linux/e1web/backup-20261225-1940-binaries/`（旧 `e1ftpd/a13a2911`、`e1webd/ffd9cd3a`、`e1rs/0b47f3a9`、`drumd/12e9ce2b` + `SHA256SUMS`）。
+- 根路径修复备份：`/mnt/sdcard/e1-linux/e1web/backup-20261225-1950-e1webd/`（旧 `e1webd/f46511cd` + `SHA256SUMS`）。
+- 设备最终哈希与上述 GH artifact 一致。
+
+### P0/P1 真机结果
+
+- FTP 只读（`-R`）：`STOR p0-ftp-target` → `550 Read-only server`，文件保持 `OLD`；`RETR` 正常；deny 子树 `STOR e1-linux/e1web/e1rs` → `550 Access denied`。
+- WebDAV 根级 PUT：`204 No Content`，`OLD→NEW`；截断 PUT 保留 `NEW`；`COPY /` 到 `/p0-root-copy` → `409 Conflict` 且无自递归；deny 子树 GET `/e1-linux/e1web/e1rs` → `403`；超长路径 GET → `414`。
+- e1rs：`E1RS_AUTH=1` 且空 token 启动返回 exit=2 并打印 `refusing to start`；`/api/cmd` 257B body 被拒（无 200）；`/api/ping` 200；selfcheck `17 pass / 0 fail / 2 skip`。
+- 新 drumd：5 音和弦 note-on + note-off 批量直写 FIFO，`0.13s` 内 `hits +5`、`e1rs midi_seq +10`；启动日志出现 Xenial `libasound.so.2: no version information available` 告警，不影响运行。
+- 最终状态：e1rs 运行（readiness `pid 5256 start 642525`），drumd/bridge、FTP、WebDAV 停止；未重启设备、未改 boot/hook。
