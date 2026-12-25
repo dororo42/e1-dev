@@ -228,7 +228,9 @@ ticket_owner_write() {
     to_pid=$$
     to_start=$(ticket_starttime "$to_pid")
     [ -n "$to_start" ] || to_start=0
-    printf 'pid %s\nstart %s\nowner %s\n' "$to_pid" "$to_start" "$(date +%s)" \
+    TICKET_NONCE=$(date +%s)$$$(awk 'BEGIN{srand();print int(rand()*1000000)}')
+    printf 'pid %s\nstart %s\nowner %s\nnonce %s\n' \
+        "$to_pid" "$to_start" "$(date +%s)" "$TICKET_NONCE" \
         >"$1/owner" 2>/dev/null || :
 }
 
@@ -261,8 +263,13 @@ ticket_lock_take() {
             tk_dead=0
         fi
     fi
-    if [ "$tk_dead" = 1 ] && [ "$tk_age" -ge "$TICKET_LOCK_STALE" ]; then
-        rm -rf "$tk_lock" 2>/dev/null || :
+    case "$tk_start" in ''|*[!0-9]*) tk_start=0 ;; esac
+    if [ "$tk_pid" -gt 0 ] && [ "$tk_start" -gt 0 ] &&
+       [ "$tk_dead" = 1 ] && [ "$tk_age" -ge "$TICKET_LOCK_STALE" ]; then
+        # Atomically quarantine stale lock; only the winner reclaims it.
+        tk_q="$tk_lock.quarantine.$$.$tk_now"
+        mv "$tk_lock" "$tk_q" 2>/dev/null || return 1
+        rm -rf "$tk_q" 2>/dev/null || :
         if mkdir "$tk_lock" 2>/dev/null; then
             ticket_owner_write "$tk_lock"
             return 0
@@ -272,7 +279,11 @@ ticket_lock_take() {
 }
 
 ticket_lock_drop() {
-    rm -rf "$TICKET_FILE.lock" 2>/dev/null || :
+    tk_cur=$(sed -n 's/^nonce //p' "$TICKET_FILE.lock/owner" 2>/dev/null | head -1)
+    if [ -z "${TICKET_NONCE:-}" ] || [ "$tk_cur" = "$TICKET_NONCE" ]; then
+        rm -rf "$TICKET_FILE.lock" 2>/dev/null || :
+    fi
+    TICKET_NONCE=
 }
 
 # read_ticket PATH -> 0 and rt_code/rt_exp on success (shape-checked).
