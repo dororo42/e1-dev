@@ -1863,7 +1863,12 @@ class ReportBaselineFixTests(unittest.TestCase):
     def test_ws_queue_is_bounded_and_read_timeout_cleared(self):
         src = (REPO / "experiments" / "e1rs" / "src" / "ws.rs").read_text()
         self.assertIn("mpsc::sync_channel(WS_QUEUE_LIMIT)", src)
-        self.assertIn("try_send(text.to_string())", src)
+        self.assertIn("try_send(Outgoing::Text(text.to_string()))", src)
+        self.assertIn("pub fn handshake_valid", src)
+        self.assertIn("client frame must be masked", src)
+        self.assertIn("non-minimal frame length", src)
+        self.assertIn("Outgoing::Pong(payload)", src)
+        self.assertIn("Outgoing::Close(payload)", src)
         self.assertIn("set_read_timeout(None)?", src)
         self.assertIn("set_write_timeout(Some(WS_WRITE_TIMEOUT))?;", src)
 
