@@ -1941,6 +1941,19 @@ class OfflineOptimizationTests(unittest.TestCase):
         self.assertIn("dport < 1024 || strcmp(dip, s.peer)", src)
         self.assertIn("a > 255 || b > 255 || c > 255 || d > 255", src)
 
+    def test_drum_map_covers_all_16_pads(self):
+        lines = (REPO / "drum" / "drum.map.conf").read_text().splitlines()
+        notes = {}
+        for ln in lines:
+            if ln.startswith("pad"):
+                k, v = ln.split("=", 1)
+                notes[k] = v
+        self.assertEqual(len(notes), 16)
+        self.assertEqual(
+            [notes.get(f"pad{i}") for i in range(16)],
+            [f"note:{52 + i}" for i in range(16)],
+        )
+
     def test_sysroot_stamp_covers_all_inputs(self):
         src = (REPO / "tools" / "build-all.sh").read_text()
         self.assertIn("sysroot_input_digest()", src)
