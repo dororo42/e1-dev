@@ -177,14 +177,14 @@ jobs:
               else
                 CFLAGS="$CFLAGS -Wl,-no-pie"
               fi
-              gcc -v -print-search-dirs 2>&1 | tail -8
-              dpkg -L libasound2-dev | grep '\.so' || :
-              gcc $CFLAGS -o /out/drumd drum/drumd.c \
-                -L/usr/lib/aarch64-linux-gnu -L/lib/aarch64-linux-gnu \
-                -L/usr/lib/gcc/aarch64-linux-gnu/5 \
+              ASOUND=$(find /usr/lib /lib -name 'libasound.so.2.*' -type f | head -1)
+              [ -n "$ASOUND" ] || { echo "libasound.so.2 not found"; exit 1; }
+              echo "linking $ASOUND"
+              gcc $CFLAGS -static-libgcc -o /out/drumd drum/drumd.c "$ASOUND" \
                 -Wl,--dynamic-linker=/lib/ld-linux-aarch64.so.1 -Wl,-z,noexecstack \
                 -Wl,-rpath-link,/usr/lib/aarch64-linux-gnu:/lib/aarch64-linux-gnu \
-                -lasound -lpthread -lrt -ldl -lm
+                -lpthread -lrt -ldl -lm
+              readelf -d /out/drumd | grep -q libgcc_s && { echo "unexpected libgcc_s"; exit 1; } || :
               file /out/drumd
               readelf -h /out/drumd | grep -E "Machine:|Type:"
               readelf -d /out/drumd | grep NEEDED
