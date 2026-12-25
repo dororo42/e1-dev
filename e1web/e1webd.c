@@ -921,16 +921,22 @@ static void do_copy_move(int fd, const char *src, const char *dest,
     snprintf(dparent, sizeof(dparent), "%s", dst);
     char *slash = strrchr(dparent, '/');
     if (slash) *slash = 0;
+    if (slash == dparent) snprintf(dparent, sizeof(dparent), "/");
     struct stat ps;
     if (!slash || stat(dparent, &ps) < 0 || !S_ISDIR(ps.st_mode)) {
         simple_resp(fd, 409, "Conflict", "destination parent missing");
         return;
     }
-    if (dexisted) {
-        if (rm_recursive(dst) < 0) {
-            simple_resp(fd, 500, "Internal Server Error", "cannot overwrite");
-            return;
-        }
+    char bak[MAX_PATH_LEN];
+    int nb = snprintf(bak, sizeof(bak), "%s.e1webd.bak.%ld.%lu",
+                      dst, (long)getpid(), ++g_put_seq);
+    if (nb < 0 || (size_t)nb >= sizeof(bak) || lstat(bak, &(struct stat){0}) == 0) {
+        simple_resp(fd, 500, "Internal Server Error", "backup name unavailable");
+        return;
+    }
+    if (dexisted && rename(dst, bak) < 0) {
+        simple_resp(fd, 500, "Internal Server Error", "cannot back up destination");
+        return;
     }
     int rc;
     if (is_move) {
@@ -944,10 +950,23 @@ static void do_copy_move(int fd, const char *src, const char *dest,
         rc = copy_recursive(src, dst);
     }
     if (rc < 0) {
-        simple_resp(fd, 500, "Internal Server Error",
-                    is_move ? "move failed" : "copy failed");
+        if (dexisted) {
+            rm_recursive(dst);
+            if (rename(bak, dst) < 0)
+                simple_resp(fd, 500, "Internal Server Error",
+                            "operation failed and rollback failed");
+            else
+                simple_resp(fd, 500, "Internal Server Error",
+                            is_move ? "move failed; rolled back" : "copy failed; rolled back");
+        } else {
+            rm_recursive(dst);
+            simple_resp(fd, 500, "Internal Server Error",
+                        is_move ? "move failed" : "copy failed");
+        }
         return;
     }
+    if (dexisted)
+        rm_recursive(bak);
     if (dexisted)
         simple_resp(fd, 204, "No Content", "");
     else
