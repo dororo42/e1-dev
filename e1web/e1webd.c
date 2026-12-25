@@ -161,7 +161,9 @@ static void buf_init(struct buf *b)
     b->oom = 0;
     char tmp[128];
     for (;;) {
-        snprintf(tmp, sizeof(tmp), "/tmp/e1webd.dir.%ld.%lu",
+        /* Relative to the chroot/chdir root: "/tmp" would be resolved inside
+         * the chroot (/mnt/sdcard/tmp), which does not exist on the E1. */
+        snprintf(tmp, sizeof(tmp), ".e1webd.dir.%ld.%lu",
                  (long)getpid(), ++g_dir_seq);
         int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
         if (fd >= 0) {
@@ -548,7 +550,8 @@ static void do_propfind(int fd, const char *fs, const char *norm, int depth)
             int entries = 0;
             time_t deadline = time(NULL) + MAX_DIR_SECONDS;
             while ((de = readdir(d)) != NULL) {
-                if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+                if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..") ||
+                    !strncmp(de->d_name, ".e1webd.dir.", 12))
                     continue;
                 if (!dir_budget_ok(&b, &entries, deadline))
                     break;
