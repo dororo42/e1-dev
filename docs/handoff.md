@@ -2301,3 +2301,15 @@ Handoff 指针需由下一份本地套件更新到 90934b7；本段只记录产�
 - 本机（遵守“构建走 GH”）：Python 149（1 skipped）、shell/JS 语法、installer selftest 通过。
 - GitHub Actions：`783bc05` 首轮在 C 编译发现 `send_list` 裸 return，已修；`a5a48a1` 全绿；`36c42b6` 及后续产品账提交由 push/PR CI 验证。
 - 设备本轮离线（adb 未连接），未执行真机部署；不得把 CI 通过写成设备已验收。
+
+## 2026-12-25 · 设备未到位时的离线优化（tree af644cd）
+
+设备仍离线，本轮只做离线可验证、可回滚的改动；所有编译/单测均由 GitHub Actions 验证，最终 run `51705339823` checks + build 全绿。
+
+- OPT-03：BLE MIDI 过滤器支持 `-v batch=1` 输出 `hex esc` 双字段；bridge 每帧每目标一次 `printf '%b'`，去掉逐字节 `printf` 命令替换与逐字节 FIFO 写。Python 离线字节等价测试通过；真机延迟/CPU 仍待测量。
+- P2-01：WebDAV `read_line`/`url_decode`/`normalize_path`/`dest_path`/`map_path` 改为显式超长失败，超长请求行/头/路径返回 414/431，不再截断后路由。
+- P2-05：FTP 非 root 模式记录真实 root 路径并对所有解析结果做 root containment；无法解析的父路径 fail-closed。
+- P2-06：PASV accept 与 PORT 均绑定控制连接 peer IP；PORT 校验 0..255 段与高端口，防 FTP bounce/数据劫持。
+- ENG-06：sysroot stamp 改为 `sysroot_input_digest`，覆盖实际选中的 devlib、crt、nonshared 库、头目录和候选路径内容及顺序。
+- 本地验证：Python 155（1 skipped）、shell/bash/awk/JS 语法通过；CI `51705339823` 中 C 语法、drumd、Rust、installer、Python、shell/JS 与 picoloop 构建全绿。
+- 累计修复从 31 项增至 36 项，延期从 19 项降至 14 项（P1-16～20、P2-04/07/09/10/11、ENG-08、OPT-01/02/05）。
