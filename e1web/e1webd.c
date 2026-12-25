@@ -654,6 +654,7 @@ static void do_put(int fd, const char *fs, long long clen, int expect100)
     snprintf(parent, sizeof(parent), "%s", fs);
     char *slash = strrchr(parent, '/');
     if (slash) *slash = 0;
+    if (slash == parent) snprintf(parent, sizeof(parent), "/");
     struct stat ps;
     if (!slash || stat(parent, &ps) < 0 || !S_ISDIR(ps.st_mode)) {
         if (expect100) drain_body(fd, clen);
@@ -825,6 +826,7 @@ static void do_mkcol(int fd, const char *fs, long long clen)
     snprintf(parent, sizeof(parent), "%s", fs);
     char *slash = strrchr(parent, '/');
     if (slash) *slash = 0;
+    if (slash == parent) snprintf(parent, sizeof(parent), "/");
     struct stat ps;
     if (!slash || stat(parent, &ps) < 0 || !S_ISDIR(ps.st_mode)) {
         simple_resp(fd, 409, "Conflict", "parent collection does not exist");

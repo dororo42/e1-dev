@@ -1845,6 +1845,7 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertIn('"%s/.e1webd.tmp.%ld.%lu"', src)
         self.assertIn("rename(tmp, fs)", src)
         self.assertNotIn("unlink(fs);", src)
+        self.assertIn('if (slash == parent) snprintf(parent, sizeof(parent), "/");', src)
         self.assertIn('!strcmp(src, "/")', src)
         self.assertIn("dst[sl] == '\\0'", src)
         self.assertNotIn("} else if (*in == '+') {", src)
