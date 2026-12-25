@@ -1938,7 +1938,7 @@ class OfflineOptimizationTests(unittest.TestCase):
         self.assertIn("static char g_root_real[PATH_MAX]", src)
         self.assertIn("chdir(root) < 0 || !getcwd(g_root_real, sizeof(g_root_real))", src)
         self.assertIn("strcmp(fip, s->peer)", src)
-        self.assertIn("dport < 1024 || strcmp(dip, s->peer)", src)
+        self.assertIn("dport < 1024 || strcmp(dip, s.peer)", src)
         self.assertIn("a > 255 || b > 255 || c > 255 || d > 255", src)
 
     def test_sysroot_stamp_covers_all_inputs(self):

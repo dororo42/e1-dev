@@ -671,7 +671,7 @@ static void handle_client(int ctrl, const char *root, const char *peer)
                 sa.sin_addr.s_addr = htonl((a << 24) | (b << 16) | (c << 8) | d);
                 inet_ntop(AF_INET, &sa.sin_addr, dip, sizeof(dip));
                 /* Active mode must connect back to the control peer on a high port. */
-                if (dport < 1024 || strcmp(dip, s->peer)) {
+                if (dport < 1024 || strcmp(dip, s.peer)) {
                     reply(ctrl, "501 PORT peer mismatch");
                 } else {
                     close_data(&s);
