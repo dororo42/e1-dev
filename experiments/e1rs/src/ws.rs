@@ -256,6 +256,9 @@ fn read_frame<R: Read>(stream: &mut R) -> io::Result<Frame> {
     if is_control && !fin {
         return Err(invalid("fragmented control frame"));
     }
+    if !fin {
+        return Err(invalid("fragmented data frame not supported"));
+    }
     let len7 = u64::from(h[1] & 0x7f);
     let len = match len7 {
         0..=125 => len7,
