@@ -153,8 +153,8 @@ jobs:
               cp /tmp/cargo-target/aarch64-unknown-linux-gnu/release/e1rs /out/e1rs
               for f in e1ftpd e1webd e1rs; do
                 file /out/$f
-                readelf -h /out/$f | grep -E "Machine:|Type:"
-                readelf -l /out/$f | grep -q INTERP && { echo "unexpected interpreter in $f"; exit 1; } || :
+                aarch64-linux-gnu-readelf -h /out/$f | grep -E "Machine:|Type:"
+                aarch64-linux-gnu-readelf -l /out/$f | grep -q INTERP && { echo "unexpected interpreter in $f"; exit 1; } || :
               done
             '
 
