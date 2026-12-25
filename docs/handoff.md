@@ -2420,3 +2420,29 @@ Handoff 指针需由下一份本地套件更新到 90934b7；本段只记录产�
 
 - e1rs 运行（readiness `pid 26439 start 228819`）；FTP/WebDAV/drumd/bridge 停止；未重启设备、未改 boot/hook。
 - SMC-PAD 仍未连接（`bluetoothctl devices Connected` 为空），完整 BLE bridge 会话与 OPT-03 负载量测待外设在线。
+
+## 2026-12-25 · OPT-05 WebDAV 有界流式目录响应（tree b6758b4）
+
+将 PROPFIND/HTML 目录列表从可增长内存 buffer 改为**有界临时文件流式生成 + Content-Length 回传**：内存 O(1)，上限 `MAX_DIR_ENTRIES=20000`、`MAX_DIR_BYTES=8 MiB`、`MAX_DIR_SECONDS=15`，超限返回 `507 Insufficient Storage`，目录扫描跳过 `.e1webd.dir.*` 临时文件。临时文件位于 chroot 根内（相对路径），以 `O_RDWR|O_CREAT|O_EXCL` 打开，响应后 unlink。
+
+### CI 与真机纠偏
+
+- CI `51794806592` 首版全绿；设备真机暴露并修复两个 chroot/流读问题：`/tmp/...` 在 chroot 内不存在、`O_WRONLY` 无法回读，`51795817096` 与 `51796782100` 全绿后部署。
+- 备份：`/mnt/sdcard/e1-linux/e1web/backup-20261225-2126-p204-p207/`（旧 `e1webd=bcf59802`，可作回滚点）、`backup-20261225-2148-opt05/`、`backup-20261225-2155-opt05b/`、`backup-20261225-2204-opt05c/`。
+- 设备最终 `e1webd=db1eb29505f118baa875f01a596053d9098d467b002046c81f1165f63ce6ad9d`。
+
+### 1k/10k 文件同负载基准（设备临时目录，已清理）
+
+| 负载 | 请求 | 旧版 TTFB / 总耗时 / 峰值 RSS | OPT-05 TTFB / 总耗时 / 峰值 RSS | 响应字节 |
+|---|---|---|---|---|
+| 1k | PROPFIND | 42.7 / 311.3 ms / ~1 MB | 128.3 / 230.9 ms / 92 KB | 389,465 |
+| 1k | GET 目录 | 20.1 / 50.6 ms / <1 MB | 33.6 / 52.9 ms / 800 KB | 47,137 |
+| 10k | PROPFIND | 284.9 / 1918.2 ms / ~4 MB | 1178.3 / 1979.9 ms / 796 KB | 3,888,463 |
+| 10k | GET 目录 | 131.9 / 241.9 ms / ~1 MB | 254.4 / 361.4 ms / 800 KB | 468,134 |
+
+结论：10k PROPFIND 峰值 RSS 从约 4 MB 降至 796 KB（约 5× 下降），响应字节完全一致；代价是首字节时间上升（先写有界临时文件再发送以保持 Content-Length），总耗时约 +3%。若需更低 TTFB，后续可加显式 chunked 模式并保留当前模式作回退。
+
+### 回归
+
+- WebDAV P0/P2-04：根 PUT 204、deny GET 403、超长 URI 414、根 COPY 409、symlink 触发复制失败 500 且旧目录保留、`KEEP` 在 / `a.txt` 不在、无 `.e1webd.dir.*` 残留。
+- selfcheck `17 pass / 0 fail / 2 skip`；e1rs 保持运行，FTP/WebDAV 停止；未重启设备、未改 boot/hook。
