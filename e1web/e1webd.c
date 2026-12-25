@@ -165,7 +165,7 @@ static void buf_init(struct buf *b)
          * the chroot (/mnt/sdcard/tmp), which does not exist on the E1. */
         snprintf(tmp, sizeof(tmp), ".e1webd.dir.%ld.%lu",
                  (long)getpid(), ++g_dir_seq);
-        int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        int fd = open(tmp, O_RDWR | O_CREAT | O_EXCL, 0600);
         if (fd >= 0) {
             b->fd = fd;
             snprintf(b->path, sizeof(b->path), "%s", tmp);

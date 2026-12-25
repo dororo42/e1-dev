@@ -1879,6 +1879,7 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertIn("#define MAX_DIR_BYTES (8u * 1024u * 1024u)", src)
         self.assertIn("#define MAX_DIR_SECONDS 15", src)
         self.assertIn('".e1webd.dir.%ld.%lu"', src)
+        self.assertIn("O_RDWR | O_CREAT | O_EXCL", src)
         self.assertIn('!strncmp(de->d_name, ".e1webd.dir.", 12)', src)
         self.assertIn("dir_budget_ok", src)
         self.assertIn("lseek(b->fd, 0, SEEK_SET)", src)
