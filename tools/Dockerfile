@@ -58,7 +58,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu \
         linux-libc-dev-arm64-cross \
         libasound2-dev \
-        rustup \
     && rm -rf /var/lib/apt/lists/*
 
 # The pinned Xenial glibc dev tree, verified by hash before it is unpacked.
@@ -70,13 +69,18 @@ RUN set -eux; \
     rm -f /tmp/oldcrt.deb; \
     grep -Eq "define[[:space:]]+__GLIBC_MINOR__[[:space:]]+24$" /opt/e1-oldcrt/usr/include/features.h
 
-# rustup's own installer is bypassed: the Ubuntu package pins nothing and stays out
-# of the way of an existing ~/.rustup, and the target must be the aarch64 gnu one.
+# Use the official rustup installer: Ubuntu's rustup package expects a login
+# shell's cargo/rustup environment, which Docker RUN does not provide.
+ENV RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    PATH=/opt/cargo/bin:$PATH
 RUN set -eux; \
-    rustup toolchain install "$RUST_TC" --profile minimal --target aarch64-unknown-linux-gnu; \
+    wget -qO- https://sh.rustup.rs | sh -s -- -y --no-modify-path \
+        --default-toolchain "$RUST_TC" --profile minimal \
+        --target aarch64-unknown-linux-gnu; \
     rustup default "$RUST_TC"; \
     rustc --version; \
-    ls -d /root/.rustup/toolchains/${RUST_TC}-*/lib/rustlib/aarch64-unknown-linux-gnu
+    ls -d /opt/rustup/toolchains/${RUST_TC}-*/lib/rustlib/aarch64-unknown-linux-gnu
 
 ENV E1_OLDCRT_DIR=/opt/e1-oldcrt
 ENV E1_DEVLIB=/opt/e1-devlibs
