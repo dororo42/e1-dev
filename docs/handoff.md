@@ -2374,3 +2374,12 @@ Handoff 指针需由下一份本地套件更新到 90934b7；本段只记录产�
 - e1rs：`E1RS_AUTH=1` 且空 token 启动返回 exit=2 并打印 `refusing to start`；`/api/cmd` 257B body 被拒（无 200）；`/api/ping` 200；selfcheck `17 pass / 0 fail / 2 skip`。
 - 新 drumd：5 音和弦 note-on + note-off 批量直写 FIFO，`0.13s` 内 `hits +5`、`e1rs midi_seq +10`；启动日志出现 Xenial `libasound.so.2: no version information available` 告警，不影响运行。
 - 最终状态：e1rs 运行（readiness `pid 5256 start 642525`），drumd/bridge、FTP、WebDAV 停止；未重启设备、未改 boot/hook。
+
+## 2026-12-25 · USB 断开后 CI 可验证修复 P2-04/P2-07（tree d160106）
+
+本轮 USB adb 中途断开（`lsusb` 仅剩 `04ca:3016` 蓝牙适配器；设备局域网 `192.168.2.194` 仍在线），无法继续 adb 部署或 peer 拒绝注入。已按“构建走 GH”完成两项离线可验证修复，CI `51789826252` checks + build + e1-binaries 全绿，产物待 USB 恢复后备份部署。
+
+- P2-04：`e1web/e1webd.c` 的 `COPY/MOVE` 覆盖由“先删后写”改为事务：原目标原子改名为 `.e1webd.bak.*` → 写入新目标 → 成功删备份、失败删半成品并回滚；同时修复根级父目录空串。
+- P2-07：`experiments/e1rs/src/ws.rs` 与 `http.rs` 实现 RFC6455 子集：严格 HTTP/1.1 GET + Upgrade/Connection token + Sec-WebSocket-Version 13 + 16B base64 nonce；客户端帧必须掩码；拒绝保留位、分片、续帧、二进制/保留 opcode、非最小长度、超长帧；Ping→Pong、Close→Close 回帧且通过同一订阅队列唤醒写线程。Rust 单测 18 项通过。
+- 产物（run `51789826252`）：`e1webd` 与 `e1rs` 有新哈希，其余 `e1ftpd/drumd` 未变；尚未部署到设备（USB 离线）。
+- 待 USB 恢复：备份当前 `e1webd/e1rs` → 部署新产物 → 复测 COPY/MOVE 覆盖失败回滚、WS Ping/Pong/Close 与畸形帧拒绝；补 FTP PASV/PORT 非控制 peer 拒绝、SMC-PAD 完整 BLE 会话。
