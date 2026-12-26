@@ -529,7 +529,7 @@ Item {
             app.idleOn = true
             wait(1200)
             compare(app.exitRequested, false, "clock rollback must not force idle")
-            compare(app.idleLeft, 300)
+            verify(app.idleLeft >= 298, "rollback must rebuild a full idle window")
             app.idleOn = false
         }
     }

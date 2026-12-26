@@ -327,12 +327,12 @@ Window {
     function vmpcApply(j) {
         if (!ApiGen.stateSchema(j)) return;
         if (j.activity !== undefined) win.noteNet(j.activity);
-        win.vmpcRunning = !!j.running;
-        if (j.alsa) win.vmpcAlsa = j.alsa;
+        if (j.running !== undefined) win.vmpcRunning = !!j.running;
+        if (j.alsa !== undefined) win.vmpcAlsa = j.alsa;
         if (j.gain !== undefined) win.vmpcGain = j.gain;
-        if (!j.ok && j.error)
+        if (j.ok === false && j.error)
             win.vmpcErr = vmpcErrText(j.error);
-        else
+        else if (j.ok !== undefined)
             win.vmpcErr = "";
     }
     function vmpcGet() {
@@ -420,11 +420,11 @@ Window {
     function padwolfApply(j) {
         if (!ApiGen.stateSchema(j)) return;
         if (j.activity !== undefined) win.noteNet(j.activity);
-        win.padwolfRunning = !!j.running;
+        if (j.running !== undefined) win.padwolfRunning = !!j.running;
         if (j.port > 0) win.padwolfPort = j.port;
-        if (!j.ok && j.error)
+        if (j.ok === false && j.error)
             win.padwolfErr = padwolfErrText(j.error);
-        else
+        else if (j.ok !== undefined)
             win.padwolfErr = "";
     }
     function padwolfGet() {
@@ -665,6 +665,8 @@ Window {
 
     function acceptLaunch(j, action, requestEpoch, requestMode) {
         if (!ApiGen.stateSchema(j)) return false;
+        if (j.mode !== "drum" && j.mode !== "synth" && j.mode !== "idle" && j.mode !== "") return false;
+        if (action !== "stop" && j.mode !== "drum" && j.mode !== "synth") return false;
         var newMode = (j.mode === "drum" || j.mode === "synth") ? j.mode : "";
         if (action === "stop") {
             win.mode = newMode;
@@ -833,15 +835,15 @@ Window {
     function ftpApply(j) {
         if (!ApiGen.stateSchema(j)) return;
         if (j.activity !== undefined) win.noteNet(j.activity);
-        win.ftpRunning = !!j.running;
-        win.ftpReadwrite = !(j.readwrite === 0 || j.readwrite === false);
-        win.ftpHost = j.host || "";
-        win.ftpPort = j.port || 0;
-        win.ftpUrl = j.url || "";
-        win.ftpRoot = j.root || "";
-        if (!j.ok && j.error)
+        if (j.running !== undefined) win.ftpRunning = !!j.running;
+        if (j.readwrite !== undefined) win.ftpReadwrite = !(j.readwrite === 0 || j.readwrite === false);
+        if (j.host !== undefined) win.ftpHost = j.host || "";
+        if (j.port !== undefined) win.ftpPort = j.port || 0;
+        if (j.url !== undefined) win.ftpUrl = j.url || "";
+        if (j.root !== undefined) win.ftpRoot = j.root || "";
+        if (j.ok === false && j.error)
             win.ftpErr = ftpErrText(j.error);
-        else
+        else if (j.ok !== undefined)
             win.ftpErr = "";
     }
 
@@ -932,14 +934,14 @@ Window {
     function readerApply(j) {
         if (!ApiGen.stateSchema(j)) return;
         if (j.activity !== undefined) win.noteNet(j.activity);
-        win.readerRunning = !!j.running;
-        win.readerHost = j.host || "";
-        win.readerPort = j.port || 0;
-        win.readerUrl = j.url || "";
-        win.readerRoot = j.root || "";
-        if (!j.ok && j.error)
+        if (j.running !== undefined) win.readerRunning = !!j.running;
+        if (j.host !== undefined) win.readerHost = j.host || "";
+        if (j.port !== undefined) win.readerPort = j.port || 0;
+        if (j.url !== undefined) win.readerUrl = j.url || "";
+        if (j.root !== undefined) win.readerRoot = j.root || "";
+        if (j.ok === false && j.error)
             win.readerErr = readerErrText(j.error);
-        else
+        else if (j.ok !== undefined)
             win.readerErr = "";
     }
 
@@ -1011,15 +1013,15 @@ Window {
     function webdavApply(j) {
         if (!ApiGen.stateSchema(j)) return;
         if (j.activity !== undefined) win.noteNet(j.activity);
-        win.webdavRunning = !!j.running;
-        win.webdavReadwrite = !(j.readwrite === 0 || j.readwrite === false);
-        win.webdavHost = j.host || "";
-        win.webdavPort = j.port || 0;
-        win.webdavUrl = j.url || "";
-        win.webdavRoot = j.root || "";
-        if (!j.ok && j.error)
+        if (j.running !== undefined) win.webdavRunning = !!j.running;
+        if (j.readwrite !== undefined) win.webdavReadwrite = !(j.readwrite === 0 || j.readwrite === false);
+        if (j.host !== undefined) win.webdavHost = j.host || "";
+        if (j.port !== undefined) win.webdavPort = j.port || 0;
+        if (j.url !== undefined) win.webdavUrl = j.url || "";
+        if (j.root !== undefined) win.webdavRoot = j.root || "";
+        if (j.ok === false && j.error)
             win.webdavErr = webdavErrText(j.error);
-        else
+        else if (j.ok !== undefined)
             win.webdavErr = "";
     }
 
@@ -1091,14 +1093,14 @@ Window {
     function shuffleApply(j) {
         if (!ApiGen.stateSchema(j)) return;
         if (j.activity !== undefined) win.noteNet(j.activity);
-        win.shuffleRunning = !!j.running;
-        win.shuffleHost = j.host || "";
-        win.shufflePort = j.port || 0;
-        win.shuffleUrl = j.url || "";
-        win.shuffleRoot = j.root || "";
-        if (!j.ok && j.error)
+        if (j.running !== undefined) win.shuffleRunning = !!j.running;
+        if (j.host !== undefined) win.shuffleHost = j.host || "";
+        if (j.port !== undefined) win.shufflePort = j.port || 0;
+        if (j.url !== undefined) win.shuffleUrl = j.url || "";
+        if (j.root !== undefined) win.shuffleRoot = j.root || "";
+        if (j.ok === false && j.error)
             win.shuffleErr = shuffleErrText(j.error);
-        else
+        else if (j.ok !== undefined)
             win.shuffleErr = "";
     }
 
@@ -1126,11 +1128,11 @@ Window {
 
     function radioApply(j) {
         if (!ApiGen.stateSchema(j) || !ApiGen.isPlainObject(j.wifi) || !ApiGen.isPlainObject(j.bt)) return;
-        win.wifiState = j.wifi.state || "off";
-        win.wifiSsid = j.wifi.ssid || "";
-        win.wifiIp = j.wifi.ip || "";
-        win.btState = j.bt.state || "off";
-        win.btName = j.bt.name || "";
+        if (j.wifi.state !== undefined) win.wifiState = j.wifi.state;
+        if (j.wifi.ssid !== undefined) win.wifiSsid = j.wifi.ssid;
+        if (j.wifi.ip !== undefined) win.wifiIp = j.wifi.ip;
+        if (j.bt.state !== undefined) win.btState = j.bt.state;
+        if (j.bt.name !== undefined) win.btName = j.bt.name;
     }
 
     // Loopback request: deliberately NOT fed into noteNet(), so looking at
