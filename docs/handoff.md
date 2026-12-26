@@ -2554,3 +2554,14 @@ sh: write error: Device or resource busy
 - 日志证据：开机发生 3 天级时钟回跳 `idle clock rollback 1798533916->1798268575`，随后 `idle 300s reached (touch=1798268575 net=1798268767 now=1798269067)` while `/tmp/e1-activity` 在退出后仍更新。P2-11 只处理回拨、且 `noteNet()` 把未来戳直接丢弃，时钟偏斜时会把用户活动抹掉导致误退。
 - 修复：`api.sh` `/api/radio` 增加 `uptime`（`/proc/uptime`）；`api-gen.js` `stateSchema` 允许数值 `uptime`；`main.qml` 新增 `noteUptime()` 对比 wall/uptime 步长（>5s 判为时钟步进重建基线），`idleTimer` 同时检测前跳与回拨（>5s），`noteNet()` 对未来戳钳到 `now` 而非丢弃，首次到 0 增加 2 秒确认窗口并重查 activity（`idleConfirm`）。
 - 备份 `/mnt/sdcard/e1-linux/e1web/backup-20261226-1700-idle/`；设备 `api.sh=40564c80`、`main.qml=6787d880`、`api-gen.js=5c921a49`；CI `51924201351` 全绿，Python 167 项、安装版 QtTest `27+5 passed`，`/api/radio` 实测返回 `uptime=6818`。
+
+## 2026-12-26 · 方案 A：E1 无头 RemoteFM1 面板 + LAN 网页（tree a451774）
+
+- `remote-fm1/e1_remotefm1.c`：C99 无头面板核心，维护 240×240 BE RGB565 面板，调用 RemoteFM1 `rfm_screen_encode` 生成 TILES 差分，用 `rfm_tiles_apply` 做参考解码校验；单线程 poll HTTP/SSE 服务（0.0.0.0:18098），`/stream` 推送 `event: tiles`（hex  Bodies），`/event` 接收 key/knob 控制，`/status` 统计；读取 `/tmp/e1-drum-midi.fifo` 的 canonical BLE-MIDI 点亮琴键；token+`X-E1-Request: 1`+同源校验。
+- `remote-fm1/web/index.html`：浏览器 240×240 canvas + PROTOCOL section 3 TILES 解码（RAW/FILL/PAL/RLE/COPY）、SSE 订阅、指针按键/旋钮回传、停止按钮。
+- `.github/workflows/build-picoloop-e1.yml`：固定检出 `dororo42/RemoteFM1@ef126587`，在 arm64 Ubuntu 16.04 容器编译 `e1-remotefm1`（含 `screen.c`/`codec.c`/`tiles_ref.c`，glibc≤2.26 门禁），随 `e1-aarch64-binaries` 上传。
+- 启动器：`HomePage.qml` 压缩为 5 行新增 RemoteFM1 行；`main.qml` 状态/切换/8s 轮询；`api.sh` `/api/remotefm`（token/CSRF/同源/`note_activity`）与 drum/synth 启动互斥；`remotefmctl.sh` 后台启动停止、逐行 key=value；`targets.conf` 增加脚本与网页条目。
+- 备份 `/mnt/sdcard/e1-linux/e1web/backup-20261226-1800-remotefm1/`；设备 `e1-remotefm1=49b8ba20`、`index.html=f7f9e867`、`remotefmctl.sh=6e09d631`、`api.sh=81ccd99f`、`main.qml=ff3fef32`、`HomePage.qml=d26f4f97`。
+- CI `51930103064`、`51931623094`、`51932653972`、`51933368908`、`51934048689` 全绿；Python 169 项、安装版 QtTest `29+5 passed`。
+- 真机 E2E：`/api/remotefm start` 返回 running/pid/url；SSE 首帧 10386 hex；`/event key=3&down=1` 后 `events=1`、`decode_errs=0`；`/api/remotefm stop` 干净退出。测试后已停止，等用户从启动器按钮启动。
+- 后续：接入真实固件核心（目前为内置 FM-1 面板演示模型）与音频输出（当前仅点亮琴键，未占用 ALSA）。
