@@ -2501,3 +2501,12 @@ sh: write error: Device or resource busy
 - 新增 token+CSRF+同源保护的 `/api/usbdiag`（只读 `/oem/.usb_config`、UDC、state、f1/f2、adbd、hook 日志）与 `/api/adb`（`action=rebind|soft_connect`），CI `51889485346`、`51890149125` 全绿；`api.sh=e3000011`。实测未授权 401、无 CSRF 403、bad_action 400；`soft_connect` 在已连接态可免拔插恢复 adb；设备无 `timeout` applet，已改为直接调用 `S50usbdevice start adb`。
 - `adb tcpip 5555` 打印 `restarting in TCP mode port: 5555` 但 5555 未监听且 USB 掉线，随后自行恢复；该 Android 4.2.2 adbd 构建无 property 服务，WiFi adb 不可用。
 - hook v4 `43408ef2` 在 `S50usbdevice start adb` 成功后增加 `soft_connect` N→Y。自行重启闭环验证（uptime 28s）：`[hook] adb boot rebind ok`、`[hook] adb soft_connect toggled`，但 `/api/usbdiag` 显示 **`udc_state="not attached"`、`idProduct=0x0019`**；LAN `soft_connect` 仍为 `not attached`。证明冷启动失败在 **VBUS/extcon/OTG attach 层**，不是 configfs/UDC 绑定层；需再次拔插恢复 adb 后读 `/sys/class/extcon`、`/sys/bus/platform/devices/ff400000.usb` 等 sysfs，找软件触发 VBUS attach 的入口。
+
+### 2026-12-26 · 冷启动 ADB 最终解决：`otg_mode=peripheral`（hook v6 `3e278d59`）
+
+拔插恢复后对比 sysfs 找到根因：`/sys/class/extcon/extcon0/state` 与 cable.* 全只读，已连接态为 `USB=1 SDP=1 CDP=1`；可写的 `/sys/devices/platform/ff008000.syscon/ff008000.syscon:usb2-phy@100/otg_mode` 接受 `otg|host|peripheral`。冷启动 `otg` 模式下 PMIC `rk816-bat` extcon 未拉高 VBUS，dwc2 UDC 停在 `not attached`，`soft_connect` 无效。写入 `peripheral`（device-only，不等 VBUS）后，LAN `rebind` 在 2 秒内自行恢复 `configured`、adb 在线。
+
+- hook v5 `589066ae` 首次闭环验证：`otg_mode=peripheral`、`udc_state=configured`、主机 `2207:0019` + `9bf85236432e9459 device` 自动枚举；但 4 次 busy 重试日志噪声且延后 12 秒。
+- 精简为 hook v6 `3e278d59`：开机写 `peripheral` + 幂等配置缺失兜底（不再 4 次重试/soft_connect）；v5 备份 `/userdata/system/SogouE1.bak-20261226-1158-v5`。
+- 第二次重启复验通过：`otg_mode=peripheral`、`udc_state=configured`、主机 `2207:0019` + adb、日志仅一次无害 busy。启动器运行时 `/tmp/e1launcher/api-gen.js=80886e4b`、`main.qml=9a38f9fd`；拉起 e1rs 后 selfcheck `18 pass / 0 fail / 1 skip`（S13 ftp stopped）。
+- 备份链：`backup-20261226-1125-api/`、`backup-20261226-1130-hookv4/`、`backup-20261226-1150-hookv5/`、`backup-20261226-1155-hookv5/`。主机临时 `/tmp/e1_recovery_token` 已删除。
