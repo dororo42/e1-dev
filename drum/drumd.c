@@ -1489,7 +1489,17 @@ int main(int argc, char **argv)
         long peak = 0;
         int block_peak_in = 0;
         unsigned long block_shaped = 0;
-        int pr = poll(pfd, 2, 20);
+        /* OPT-01: let ALSA avail bound the idle wait.  A 20 ms poll before
+         * every 5.8 ms block wastes ~3.4 blocks of latency when the playback
+         * buffer is nearly full; if there is room for at least one block we
+         * still wait up to 20 ms for commands (idle CPU stays low), otherwise
+         * refill immediately to avoid an xrun. */
+        snd_pcm_sframes_t avail = snd_pcm_avail_update(pcm);
+        if (avail < 0) {
+            snd_pcm_recover(pcm, (int)avail, 1);
+            avail = 0;
+        }
+        int pr = poll(pfd, 2, avail < (snd_pcm_sframes_t)FRAMES ? 0 : 20);
 
         if (pr > 0) {
             char buf[4096];
@@ -1568,8 +1578,30 @@ int main(int argc, char **argv)
         }
 
         {
-            snd_pcm_sframes_t w = snd_pcm_writei(pcm, out, FRAMES);
-            if (w < 0) snd_pcm_recover(pcm, (int)w, 1);
+            /* Handle short writes and recover failures instead of dropping
+             * the remainder of a block silently. */
+            snd_pcm_sframes_t off = 0, w;
+            int tries = 0;
+            while (off < (snd_pcm_sframes_t)FRAMES && tries < 8) {
+                w = snd_pcm_writei(pcm, out + off * 2,
+                                   (snd_pcm_uframes_t)(FRAMES - off));
+                if (w == -EAGAIN) {
+                    usleep(1000);
+                    tries++;
+                    continue;
+                }
+                if (w < 0) {
+                    if (snd_pcm_recover(pcm, (int)w, 1) < 0) {
+                        fprintf(stderr, "drumd: ALSA recover failed: %s\n",
+                                snd_strerror((int)w));
+                        break;
+                    }
+                    tries++;
+                    continue;
+                }
+                if (w == 0) break;
+                off += w;
+            }
         }
 
         if (!running) break;

@@ -1931,6 +1931,13 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertNotIn('kill "$KEEP_PID"', run)
         self.assertNotIn('wait "$KEEP_PID"', run)
 
+    def test_drumd_alsa_avail_scheduling(self):
+        src = (REPO / "drum" / "drumd.c").read_text()
+        self.assertIn("snd_pcm_avail_update(pcm)", src)
+        self.assertIn("avail < (snd_pcm_sframes_t)FRAMES ? 0 : 20", src)
+        self.assertIn("snd_pcm_writei(pcm, out + off * 2", src)
+        self.assertIn("ALSA recover failed", src)
+
     def test_launcher_bt_bootstrap_ownership(self):
         src = (REPO / "launcher" / "run.sh").read_text()
         self.assertIn("bt_bootstrap_cancel()", src)
