@@ -1912,6 +1912,14 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertNotIn('kill "$KEEP_PID"', run)
         self.assertNotIn('wait "$KEEP_PID"', run)
 
+    def test_lan_usb_adb_recovery_endpoint(self):
+        src = (REPO / "e1web" / "api.sh").read_text()
+        self.assertIn("usbdiag_reply()", src)
+        self.assertIn("usb_adb_reply()", src)
+        self.assertIn("/sys/class/udc/ff400000.usb/soft_connect", src)
+        self.assertIn("lan_write_ok ||", src)
+        self.assertIn("has_csrf \"$query\" || has_csrf \"$body_in\"", src)
+
     def test_launcher_adb_guard_enforces_function(self):
         src = (REPO / "launcher" / "run.sh").read_text()
         self.assertIn("grep -Eq '^usb_adb_en$' \"$oem\"", src)

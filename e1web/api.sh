@@ -990,6 +990,70 @@ fi
 # helper itself drops loopback (launcher poll) callers.
 note_activity
 
+# ---- LAN USB/ADB recovery (token + CSRF + same-origin gated) --------------
+# Exists so a cold-boot USB gadget failure can be diagnosed and recovered
+# without a physical replug.  No arbitrary shell: only fixed gadget actions.
+usb_gadget_snap() {
+    ud_cfg=/sys/kernel/config/usb_gadget/rockchip
+    ud_udc=$(cat "$ud_cfg/UDC" 2>/dev/null || :)
+    ud_state=$(cat /sys/class/udc/ff400000.usb/state 2>/dev/null || :)
+    ud_pid=$(cat "$ud_cfg/idProduct" 2>/dev/null || :)
+    ud_oem=$(grep '^usb_' /oem/.usb_config 2>/dev/null | tr '\n' ' ')
+    ud_fn=$(for f in "$ud_cfg"/configs/b.1/f[0-9]; do
+        [ -e "$f" ] || continue
+        basename "$(readlink "$f")"
+    done | tr '\n' ' ')
+    ud_adbd=$(pidof adbd 2>/dev/null || echo none)
+    ud_log=$(grep -E '\[hook\]|adb|write error|Device or resource busy' \
+        /tmp/e1launcher.log 2>/dev/null | tail -12 | tr '\000-\037' ' ' | tr '\n' ';')
+}
+
+usbdiag_reply() {
+    usb_gadget_snap
+    reply '200' 'application/json; charset=utf-8' \
+        "$(printf '{"ok":true,"usb_config":"%s","udc":"%s","udc_state":"%s","idProduct":"%s","functions":"%s","adbd":"%s","log":"%s"}' \
+            "$(json_escape "$ud_oem")" "$(json_escape "$ud_udc")" \
+            "$(json_escape "$ud_state")" "$(json_escape "$ud_pid")" \
+            "$(json_escape "$ud_fn")" "$(json_escape "$ud_adbd")" \
+            "$(json_escape "$ud_log")")"
+}
+
+usb_adb_reply() {
+    ud_action=$(printf '%s' "$body_in&$query" | tr '&' '\n' | \
+        sed -n 's/^action=//p' | head -1 | tr -d '\r')
+    case "$ud_action" in
+        rebind)
+            ud_out=$(timeout 15 /etc/init.d/S50usbdevice start adb 2>&1 || :)
+            usb_gadget_snap
+            ud_ok=true
+            case "$ud_out" in
+                *"write error"*|*"Device or resource busy"*) ud_ok=false ;;
+            esac
+            reply '200' 'application/json; charset=utf-8' \
+                "$(printf '{"ok":%s,"action":"rebind","udc_state":"%s","output":"%s"}' \
+                    "$ud_ok" "$(json_escape "$ud_state")" \
+                    "$(json_escape "$(printf '%s' "$ud_out" | tr '\000-\037' ' ')")")"
+            ;;
+        soft_connect)
+            ud_sc=/sys/class/udc/ff400000.usb/soft_connect
+            [ -w "$ud_sc" ] || {
+                reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"no_soft_connect"}'
+                return 0
+            }
+            printf 'N' > "$ud_sc" 2>/dev/null || :
+            sleep 1
+            printf 'Y' > "$ud_sc" 2>/dev/null || :
+            usb_gadget_snap
+            reply '200' 'application/json; charset=utf-8' \
+                "$(printf '{"ok":true,"action":"soft_connect","udc_state":"%s"}' \
+                    "$(json_escape "$ud_state")")"
+            ;;
+        *)
+            reply '400' 'application/json; charset=utf-8' '{"ok":false,"error":"bad_action"}'
+            ;;
+    esac
+}
+
 # Token-in-path entry: /<TOKEN> or /<TOKEN>/rest...  -> set session cookie,
 # 302 to the clean path.  Bookmark once; no ?token= anywhere afterwards.
 if [ -n "$TOKEN" ] && { [ "$path" = "/$TOKEN" ] || [ "${path#/$TOKEN/}" != "$path" ]; }; then
@@ -1125,6 +1189,15 @@ case "$path" in
         ;;
     /api/shuffle/ticket)
         [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
+        has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
+        ;;
+    /api/usbdiag)
+        [ "$method" = GET ] || { reply '405' 'text/plain' 'use GET'; exit 0; }
+        is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
+        ;;
+    /api/adb)
+        [ "$method" = POST ] || { reply '405' 'text/plain' 'use POST'; exit 0; }
+        lan_write_ok || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_origin_or_request"}'; exit 0; }
         has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
         ;;
     /api/poweroff)
@@ -2705,6 +2778,12 @@ $lrest"
         ' "$TMP")
         rm -f "$TMP"
         reply '200' 'application/json; charset=utf-8' "$body"
+        ;;
+    /api/usbdiag)
+        usbdiag_reply
+        ;;
+    /api/adb)
+        usb_adb_reply
         ;;
     /api/poweroff)
         # Answer before anything goes down.  The stop+sync+poweroff helper runs
