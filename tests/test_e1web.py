@@ -1931,6 +1931,16 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertNotIn('kill "$KEEP_PID"', run)
         self.assertNotIn('wait "$KEEP_PID"', run)
 
+    def test_build_environment_digest_and_manifest(self):
+        docker = (REPO / "tools" / "Dockerfile").read_text()
+        wf = (REPO / ".github" / "workflows" / "build-picoloop-e1.yml").read_text()
+        self.assertIn("FROM ubuntu@${UBUNTU_DIGEST}", docker)
+        self.assertIn("sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09", docker)
+        self.assertIn("/opt/e1-build-manifest.txt", docker)
+        self.assertIn("arm64v8/ubuntu@sha256:f4c51ba054967fd4b06715f1b67078efbe9ca152e8be98d8f3c1f4d08c6042f8", wf)
+        self.assertIn("E1_BUILD_MANIFEST.txt", wf)
+        self.assertIn("E1_DRUMD_BUILD_MANIFEST.txt", wf)
+
     def test_lan_usb_adb_recovery_endpoint(self):
         src = (REPO / "e1web" / "api.sh").read_text()
         self.assertIn("usbdiag_reply()", src)

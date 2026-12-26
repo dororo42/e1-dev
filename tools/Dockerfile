@@ -6,9 +6,11 @@
 #       e1-builder tools/build-all.sh --keep-going
 #
 # Why a container at all: the working recipe lived in /tmp on one machine and in a
-# handoff note, and both drifted away.  Everything that decides whether an artifact
-# runs on the device is pinned here by version or by hash, so a rebuild years from
-# now either reproduces the deployed binary or fails with a named reason.
+# handoff note, and both drifted away.  The base image digest, Xenial dev deb hash
+# and Rust toolchain version are pinned; apt package versions are recorded in
+# /opt/e1-build-manifest.txt (copied into the CI artifact) rather than pinned to
+# exact versions, so a rebuild is reproducible-by-input-list but not guaranteed
+# byte-identical if Ubuntu's apt packages change.
 #
 # Pinned inputs
 #   * gcc-aarch64-linux-gnu / binutils from Ubuntu 24.04.  The *host* glibc behind
@@ -46,8 +48,10 @@
 #     09936007fc4c2a4785a593312a848c2b  libasound.so.2.0.0
 #
 # Build-arg overrides: E1_OLDCRT_URL for a mirror, RUST_TC for the toolchain.
-FROM ubuntu:24.04
+ARG UBUNTU_DIGEST=sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+FROM ubuntu@${UBUNTU_DIGEST}
 
+ARG UBUNTU_DIGEST
 ARG OLDCRT_URL=http://old-releases.ubuntu.com/ubuntu/pool/main/g/glibc/libc6-dev_2.24-9ubuntu2.2_arm64.deb
 ARG OLDCRT_SHA256=1c8034d3711ec1ab8af7028ca7e37be3fa415be8e7cc5f01804062e806cc7c82
 ARG RUST_TC=1.96.1
@@ -86,5 +90,19 @@ RUN set -eux; \
 ENV E1_OLDCRT_DIR=/opt/e1-oldcrt
 ENV E1_DEVLIB=/opt/e1-devlibs
 ENV E1_RUST_TOOLCHAIN=$RUST_TC
+
+# Record every toolchain input that is not pinned to an exact version.  The CI
+# copies this file into the artifact so a deployed binary can be traced back to
+# the exact apt package versions used to build it.
+RUN set -eu; {
+    echo "base_image=ubuntu@${UBUNTU_DIGEST}"
+    echo "oldcrt_url=${OLDCRT_URL}"
+    echo "oldcrt_sha256=${OLDCRT_SHA256}"
+    echo "rust_toolchain=${RUST_TC}"
+    rustc --version
+    aarch64-linux-gnu-gcc --version | head -1
+    dpkg-query -W -f='deb ${Package} ${Version} ${Architecture}\n' | LC_ALL=C sort
+} > /opt/e1-build-manifest.txt
+
 WORKDIR /src
 CMD ["tools/build-all.sh", "--keep-going"]
