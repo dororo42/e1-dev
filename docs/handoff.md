@@ -2596,3 +2596,12 @@ sh: write error: Device or resource busy
   - `/home/doro/RemoteFM1/design/standalone-mockup/`：作者批准的 480×480 = **240×240 面板 2×** 原型（Jersey10 OFL 像素字体、8 套主题色板、各视图 sprite，对应 E1 设备端列表/翻页 UI）；
   - `Quixotic7/RemoteFM1Android`（GPL-3.0-only）：`ui/FirmwareSidebar.kt`、`firmware/FirmwareListing.kt`、`firmware/FirmwareThumbs.kt`、`ui/faceplate/*`、`ui/theme/Theme.kt`（固件列表/缩略图/主题参考）。
 - 授权：复用 GPL-3.0-only 的网页/目录代码需 E1 侧分发兼容 GPL-3.0 并提供源码与署名；MPL-2.0/OFL 素材按文件署名即可。
+
+## 2026-12-26 · 需求优先级再纠正（用户确认）
+
+- 上一条「选好后 E1 通过音量键/触摸翻页独立操作」表述有误。正确语义与优先级：
+  1. **E1 无头服务端运行 RemoteFM1 固件核心**（架构不变）；
+  2. **第一优先：网页端实现固件列表与切换**（网页核心需求）；
+  3. **第二优先：E1 设备端独立固件选择页面**（音量加减键或触摸翻页选固件），它与网页端切换是两条独立路径，而不是「网页选好之后的后续操作」；
+  4. **第三优先：网页端操控**（重要性往后排）。
+- 因此当前 `e1-remotefm1` 的演示面板与 TILES/SSE 仅作传输层占位；后续应先做网页端固件列表/切换（复用上游 `web/site` 固件浏览器 UI 与目录），再做 E1 设备端固件选择页面，最后才是网页操控。
