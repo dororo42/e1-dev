@@ -2518,3 +2518,10 @@ sh: write error: Device or resource busy
 - **P1-20 结论**：报告 fixture `80 80 90 3c 40 81 3e 41` 存在编码歧义——`0x81` 与真实 Note Off `0x89` 同属 `0x80..0xBF`（BLE timestamp 末字节与 MIDI channel status 重叠区）；按报告把该区解释为 timestamp 会破坏现有 `80 80 99 3e 7f 89 3e 40` 的真实 Note Off。改动已回退，保持真实 filter；若后续抓到设备实际发出的 running-status + 新 timestamp 样本，再针对性修。
 - **P2-12 回归**：bridge cleanup 完整 `80 80 B0 7B 00`（CC123），新增 `test_cleanup_cc123_packet_is_complete`；CI `51895162700` 全绿，Python 162 项通过。
 - 当前 drumd+BLE bridge 保持运行以便继续试音；停止用 `sh /mnt/sdcard/e1-linux/e1web/stop-drum.sh`。
+
+## 2026-12-26 · ENG-08 构建环境 digest pin 与构建清单（tree 573e9da）
+
+- `tools/Dockerfile`：`FROM ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09`（24.04 OCI 索引），保留 `OLDCRT_SHA256=1c8034d3...` 与 `RUST_TC=1.96.1`；新增 `/opt/e1-build-manifest.txt` 记录 base digest、oldcrt hash、rustc、gcc 与 `dpkg-query -W` 全量包版本。
+- `.github/workflows/build-picoloop-e1.yml`：drumd 容器固定 `arm64v8/ubuntu@sha256:f4c51ba054967fd4b06715f1b67078efbe9ca152e8be98d8f3c1f4d08c6042f8`；生成并上传 `E1_BUILD_MANIFEST.txt` 与 `E1_DRUMD_BUILD_MANIFEST.txt`。
+- 可复现性声明由“完全 pin”改为准确表述：base digest + oldcrt hash + Rust 版本固定，apt 版本记入清单而非逐包 pin，不承诺跨 apt 更新字节一致。
+- CI `51902565734` 全绿（期间修正 Dockerfile RUN 续行与 `bash -lc '...'` 内单引号/变量展开两处问题）；产物 `sha256sum -c SHA256SUMS` 全通过，且与设备已部署二进制逐字节一致：`e1webd=db1eb295`、`e1rs=f8b6e767`、`drumd=30ba7f30`（`e1ftpd=bb8e7d55`）。
