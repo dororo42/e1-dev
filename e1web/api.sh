@@ -997,6 +997,7 @@ usb_gadget_snap() {
     ud_cfg=/sys/kernel/config/usb_gadget/rockchip
     ud_udc=$(cat "$ud_cfg/UDC" 2>/dev/null || :)
     ud_state=$(cat /sys/class/udc/ff400000.usb/state 2>/dev/null || :)
+    ud_otg=$(cat /sys/devices/platform/ff008000.syscon/ff008000.syscon:usb2-phy@100/otg_mode 2>/dev/null || :)
     ud_pid=$(cat "$ud_cfg/idProduct" 2>/dev/null || :)
     ud_oem=$(grep '^usb_' /oem/.usb_config 2>/dev/null | tr '\n' ' ')
     ud_fn=$(for f in "$ud_cfg"/configs/b.1/f[0-9]; do
@@ -1011,11 +1012,11 @@ usb_gadget_snap() {
 usbdiag_reply() {
     usb_gadget_snap
     reply '200' 'application/json; charset=utf-8' \
-        "$(printf '{"ok":true,"usb_config":"%s","udc":"%s","udc_state":"%s","idProduct":"%s","functions":"%s","adbd":"%s","log":"%s"}' \
+        "$(printf '{"ok":true,"usb_config":"%s","udc":"%s","udc_state":"%s","otg_mode":"%s","idProduct":"%s","functions":"%s","adbd":"%s","log":"%s"}' \
             "$(json_escape "$ud_oem")" "$(json_escape "$ud_udc")" \
-            "$(json_escape "$ud_state")" "$(json_escape "$ud_pid")" \
-            "$(json_escape "$ud_fn")" "$(json_escape "$ud_adbd")" \
-            "$(json_escape "$ud_log")")"
+            "$(json_escape "$ud_state")" "$(json_escape "$ud_otg")" \
+            "$(json_escape "$ud_pid")" "$(json_escape "$ud_fn")" \
+            "$(json_escape "$ud_adbd")" "$(json_escape "$ud_log")")"
 }
 
 usb_adb_reply() {
