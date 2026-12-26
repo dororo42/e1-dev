@@ -2495,3 +2495,9 @@ sh: write error: Device or resource busy
 ### 2026-12-26 · hook v3 冷启动验证失败
 
 用户重启后核实：`uptime_s=249`（新 boot），`lsusb` 仍无 `2207:001x`、`adb devices` 空，LAN `192.168.2.194` 正常。说明 hook v3（`3b2bd721`，4 次 × 3s 重试 `S50usbdevice start adb`）仍未能在冷启动完成 UDC 重绑/主机枚举。待再次拔插恢复 adb 后读取 `/tmp/e1launcher.log` 的 `adb rebind attempt`/`write error` 与 `/sys/class/udc/ff400000.usb/state` 再决定延长等待、等待 UDC 空闲态或改用 extcon/VBUS 侧处理；本轮不再盲改 hook。
+
+## 2026-12-26 · LAN 恢复端点与冷启动 `not attached` 根因（tree 0bc554b）
+
+- 新增 token+CSRF+同源保护的 `/api/usbdiag`（只读 `/oem/.usb_config`、UDC、state、f1/f2、adbd、hook 日志）与 `/api/adb`（`action=rebind|soft_connect`），CI `51889485346`、`51890149125` 全绿；`api.sh=e3000011`。实测未授权 401、无 CSRF 403、bad_action 400；`soft_connect` 在已连接态可免拔插恢复 adb；设备无 `timeout` applet，已改为直接调用 `S50usbdevice start adb`。
+- `adb tcpip 5555` 打印 `restarting in TCP mode port: 5555` 但 5555 未监听且 USB 掉线，随后自行恢复；该 Android 4.2.2 adbd 构建无 property 服务，WiFi adb 不可用。
+- hook v4 `43408ef2` 在 `S50usbdevice start adb` 成功后增加 `soft_connect` N→Y。自行重启闭环验证（uptime 28s）：`[hook] adb boot rebind ok`、`[hook] adb soft_connect toggled`，但 `/api/usbdiag` 显示 **`udc_state="not attached"`、`idProduct=0x0019`**；LAN `soft_connect` 仍为 `not attached`。证明冷启动失败在 **VBUS/extcon/OTG attach 层**，不是 configfs/UDC 绑定层；需再次拔插恢复 adb 后读 `/sys/class/extcon`、`/sys/bus/platform/devices/ff400000.usb` 等 sysfs，找软件触发 VBUS attach 的入口。
