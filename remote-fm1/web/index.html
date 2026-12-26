@@ -40,64 +40,72 @@ function paint() {
   }
   ctx.putImageData(img, 0, 0);
 }
+/* One SSE event carries a whole frame: several concatenated TILES bodies,
+ * each "frame16 flags8 nrects8" + rects; only the last body has END (flags&1). */
 function applyTiles(b) {
-  if (b.length < 4) { errs++; return; }
-  const flags = b[2], nrects = b[3];
-  let pos = 4;
-  for (let r = 0; r < nrects; r++) {
-    if (pos + 5 > b.length) { errs++; break; }
-    const x = b[pos], y = b[pos + 1], w = b[pos + 2], h = b[pos + 3], enc = b[pos + 4];
-    pos += 5;
-    if (w < 1 || h < 1 || x + w > 240 || y + h > 240) { errs++; break; }
-    if (enc === 0) {                                   // RAW
-      if (pos + 2 * w * h > b.length) { errs++; break; }
-      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
-        put((y + j) * 240 + x + i, b[pos], b[pos + 1]); pos += 2;
-      }
-    } else if (enc === 1) {                            // FILL
-      if (pos + 2 > b.length) { errs++; break; }
-      for (let p = 0; p < w * h; p++) put((y + Math.floor(p / w)) * 240 + x + (p % w), b[pos], b[pos + 1]);
-      pos += 2;
-    } else if (enc === 2) {                            // PAL
-      if (pos + 1 > b.length) { errs++; break; }
-      const np = b[pos++];
-      if (np < 2 || np > 16) { errs++; break; }
-      const bpp = np <= 2 ? 1 : np <= 4 ? 2 : 4;
-      const rowbytes = (w * bpp + 7) >> 3;
-      if (pos + 2 * np + rowbytes * h > b.length) { errs++; break; }
-      const pal = b.subarray(pos, pos + 2 * np), idx = pos + 2 * np;
-      for (let j = 0; j < h; j++) {
-        const row = idx + j * rowbytes;
-        for (let i = 0; i < w; i++) {
-          const bit = i * bpp;
-          const v = (b[row + (bit >> 3)] >> (8 - bpp - (bit & 7))) & ((1 << bpp) - 1);
-          if (v >= np) { errs++; break; }
-          put((y + j) * 240 + x + i, pal[v * 2], pal[v * 2 + 1]);
+  let pos = 0;
+  while (pos + 4 <= b.length) {
+    const flags = b[pos + 2], nrects = b[pos + 3];
+    let p = pos + 4, bad = false;
+    for (let r = 0; r < nrects; r++) {
+      if (p + 5 > b.length) { errs++; bad = true; break; }
+      const x = b[p], y = b[p + 1], w = b[p + 2], h = b[p + 3], enc = b[p + 4];
+      p += 5;
+      if (w < 1 || h < 1 || x + w > 240 || y + h > 240) { errs++; bad = true; break; }
+      if (enc === 0) {                                   // RAW
+        if (p + 2 * w * h > b.length) { errs++; bad = true; break; }
+        for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+          put((y + j) * 240 + x + i, b[p], b[p + 1]); p += 2;
         }
-      }
-      pos += 2 * np + rowbytes * h;
-    } else if (enc === 3) {                            // RLE
-      let done = 0, total = w * h;
-      while (done < total) {
-        if (pos + 3 > b.length) { errs++; break; }
-        const len = b[pos] + 1;
-        if (done + len > total) { errs++; break; }
-        for (let k = 0; k < len; k++, done++)
-          put((y + Math.floor(done / w)) * 240 + x + (done % w), b[pos + 1], b[pos + 2]);
-        pos += 3;
-      }
-    } else if (enc === 4) {                            // COPY
-      if (pos + 2 > b.length) { errs++; break; }
-      const sx = b[pos], sy = b[pos + 1]; pos += 2;
-      if (sx + w > 240 || sy + h > 240) { errs++; break; }
-      const tile = new Uint8Array(2 * w * h);
-      for (let j = 0; j < h; j++)
-        tile.set(shadow.subarray(2 * ((sy + j) * 240 + sx), 2 * ((sy + j) * 240 + sx + w)), 2 * w * j);
-      for (let j = 0; j < h; j++)
-        shadow.set(tile.subarray(2 * w * j, 2 * w * (j + 1)), 2 * ((y + j) * 240 + x));
-    } else { errs++; break; }
+      } else if (enc === 1) {                            // FILL
+        if (p + 2 > b.length) { errs++; bad = true; break; }
+        for (let k = 0; k < w * h; k++)
+          put((y + Math.floor(k / w)) * 240 + x + (k % w), b[p], b[p + 1]);
+        p += 2;
+      } else if (enc === 2) {                            // PAL
+        if (p + 1 > b.length) { errs++; bad = true; break; }
+        const np = b[p++];
+        if (np < 2 || np > 16) { errs++; bad = true; break; }
+        const bpp = np <= 2 ? 1 : np <= 4 ? 2 : 4;
+        const rowbytes = (w * bpp + 7) >> 3;
+        if (p + 2 * np + rowbytes * h > b.length) { errs++; bad = true; break; }
+        const pal = b.subarray(p, p + 2 * np), idx = p + 2 * np;
+        for (let j = 0; j < h; j++) {
+          const row = idx + j * rowbytes;
+          for (let i = 0; i < w; i++) {
+            const bit = i * bpp;
+            const v = (b[row + (bit >> 3)] >> (8 - bpp - (bit & 7))) & ((1 << bpp) - 1);
+            if (v >= np) { errs++; bad = true; break; }
+            put((y + j) * 240 + x + i, pal[v * 2], pal[v * 2 + 1]);
+          }
+          if (bad) break;
+        }
+        p += 2 * np + rowbytes * h;
+      } else if (enc === 3) {                            // RLE
+        let done = 0, total = w * h;
+        while (done < total) {
+          if (p + 3 > b.length) { errs++; bad = true; break; }
+          const len = b[p] + 1;
+          if (done + len > total) { errs++; bad = true; break; }
+          for (let k = 0; k < len; k++, done++)
+            put((y + Math.floor(done / w)) * 240 + x + (done % w), b[p + 1], b[p + 2]);
+          p += 3;
+        }
+      } else if (enc === 4) {                            // COPY
+        if (p + 2 > b.length) { errs++; bad = true; break; }
+        const sx = b[p], sy = b[p + 1]; p += 2;
+        if (sx + w > 240 || sy + h > 240) { errs++; bad = true; break; }
+        const tile = new Uint8Array(2 * w * h);
+        for (let j = 0; j < h; j++)
+          tile.set(shadow.subarray(2 * ((sy + j) * 240 + sx), 2 * ((sy + j) * 240 + sx + w)), 2 * w * j);
+        for (let j = 0; j < h; j++)
+          shadow.set(tile.subarray(2 * w * j, 2 * w * (j + 1)), 2 * ((y + j) * 240 + x));
+      } else { errs++; bad = true; break; }
+    }
+    if (bad) break;
+    if (flags & 1) { frames++; paint(); }
+    pos = p;
   }
-  if (flags & 1) { frames++; paint(); }
 }
 function send(body) {
   fetch('/event', {

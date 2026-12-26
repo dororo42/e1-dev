@@ -1972,6 +1972,8 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertIn("/tmp/e1-activity", src)
         self.assertIn('POST /stop', src)
         self.assertIn("applyTiles", html)
+        self.assertIn("while (pos + 4 <= b.length)", html)
+        self.assertIn("if (flags & 1) { frames++; paint(); }", html)
         self.assertNotIn("TOK", html)
         self.assertIn("e1-remotefm1", wf)
         self.assertIn("ef126587df400e5ed7db40712cc16eda680745a9", wf)
