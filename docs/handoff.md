@@ -2480,3 +2480,14 @@ USB 重新插拔后立即恢复 adb；读取设备证实 `/oem/.usb_config=usb_a
 - 备份：`/userdata/system/launcher/backup-20261226-1015-p209/`（旧 `main.qml=5871676a`、`api-gen.js=7f7bdc58`）。
 - 最终设备：`main.qml=9a38f9fd`、`api-gen.js=80886e4b`、`run.sh=5c3ea2a4`、`hook=bc517e1c`。
 - CI `51880550370`、`51881548198` 全绿；设备 QtTest 双套件 `LauncherSwipe 25 passed` + `ApiGeneration 5 passed`，`QML_SUITE_OK`；Python 160 项通过。未重启设备、未改 boot 分区。
+
+## 2026-12-26 · ADB 冷启动 EBUSY 根因与 hook v3 重试软重插（待重启验证）
+
+重启后 USB 仍未枚举；拔插恢复后读到本次启动日志头两行：
+
+```text
+[hook] adb usb function down, forcing S50usbdevice start adb
+sh: write error: Device or resource busy
+```
+
+证明 hook v2 已触发，但开机早期 dwc2 UDC 忙，`S50usbdevice start adb` 写 UDC 返回 EBUSY 且脚本不报错退出，直到物理拔插才建立主机枚举。hook v2 `bc517e1c` 备份至 `/userdata/system/SogouE1.bak-20261226-1046`（+ `.sha256`）；新 v3 `3b2bd721` 改为**每 boot 一次、等 UDC 节点就绪后最多 4 次重试 `S50usbdevice start adb`**，检测输出含 `Device or resource busy`/`write error` 则 3 秒后重试，成功写 `/tmp/e1-adb-boot-bound` 标记（tmpfs 每 boot 一次），避免周期性断连；`sh -n` 通过。当前设备原生系统、adb 在线，**待用户重启一次验证冷启动无需拔插自动枚举 `2207:001x`**。
