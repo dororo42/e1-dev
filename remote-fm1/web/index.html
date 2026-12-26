@@ -34,6 +34,16 @@ canvas{width:min(96vw,360px);height:min(96vw,360px);image-rendering:pixelated;to
 input[type=file],input[type=text]{background:var(--well);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font:13px var(--ui)}
 #msg{color:var(--amber);font:500 12px var(--ui);min-height:18px;margin-top:10px}
 pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);border-radius:8px;padding:10px;font:12px var(--ui);color:var(--muted);max-height:240px;overflow:auto}
+.liblist{margin:10px 0;max-height:320px;overflow:auto;border:1px solid var(--border);border-radius:8px}
+.lrow{display:flex;align-items:center;gap:10px;padding:8px 10px;border-bottom:1px solid var(--line);font:13px var(--ui)}
+.lrow:last-child{border-bottom:0}
+.lrow .lname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lbadge{font:700 11px var(--ui);padding:3px 8px;border-radius:999px;background:var(--raised);color:var(--muted)}
+.lbadge.installed{background:var(--accent-soft);color:var(--accent)}
+.lbadge.update{background:var(--amber);color:var(--on-accent)}
+.lrow .btn{padding:4px 10px;font-size:12px}
+#prog{height:4px;background:var(--well);border-radius:4px;overflow:hidden;margin:6px 0}
+#prog>i{display:block;height:100%;width:0;background:var(--accent)}
 </style>
 </head>
 <body>
@@ -64,19 +74,34 @@ pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);b
         <div class="row"><button class="btn" id="stop">停止引擎</button></div>
         <p class="badge">选好固件后可关闭本页，E1 无头独立运行；面板操控为次要功能。</p>
       </div>
+      <div class="card">
+        <h3>蓝牙连接（SMC-PAD · 参考 drummed）</h3>
+        <div id="btstat" class="badge">读取中…</div>
+        <div class="row">
+          <select id="btdev" class="btn"><option value="">选择设备…</option></select>
+          <button class="btn" id="btscan">扫描</button>
+          <button class="btn primary" id="btconn">连接</button>
+          <button class="btn" id="btdisc">断开</button>
+        </div>
+        <div id="btmsg" class="badge"></div>
+      </div>
     </div>
   </section>
   <section class="view" id="library">
     <div class="card">
       <h3>E1 本地固件库</h3>
       <div id="libstat" class="badge">读取中…</div>
-      <div class="row"><button class="btn primary" id="sync">从上游同步目录</button>
-        <span class="badge">浏览器拉取上游 GitHub 目录后写入 E1（E1 无外网）</span></div>
+      <div class="row"><button class="btn primary" id="sync">同步上游目录</button>
+        <button class="btn" id="updateall">更新全部</button>
+        <span class="badge">浏览器拉取上游 feeds 后写入 E1（E1 无外网）</span></div>
+      <div class="fb-chips" id="libfilter"></div>
+      <div id="liblist" class="liblist"></div>
       <div class="row"><span class="badge">目录 JSON</span><input type="file" id="fcat" accept=".json,application/json"></div>
       <div class="row"><span class="badge">缩略图雪碧图</span><input type="file" id="ftiles" accept="image/png"></div>
       <div class="row"><span class="badge">固件 ID</span><input type="text" id="fwid" placeholder="例如 fizz">
         <span class="badge">格式</span><select id="fwfmt" class="btn"><option value="rfm1">.rfm1</option><option value="fwsc">.fwsc</option></select>
         <input type="file" id="ffw" accept=".rfm1,.fwsc,application/octet-stream"></div>
+      <div id="prog"><i></i></div>
       <div id="libmsg"></div>
       <pre id="log"></pre>
     </div>
@@ -156,11 +181,103 @@ function loadCatalog() {
     render();
   }).catch(e => $('conn').textContent = '连接失败：' + e);
 }
-function loadLib() {
-  fetch('/library').then(r => r.json()).then(j => {
-    $('libstat').textContent = '目录 ' + j.catalog_firmwares + ' 项 · 本地固件 ' + j.local_fw +
-      ' 个 (' + (j.local_bytes / 1024 / 1024).toFixed(1) + ' MB) · 当前 ' + j.active;
-  }).catch(() => {});
+const FEEDS = [
+  {name:'remotefm1.com', url:'https://remotefm1.com/catalog.json'},
+  {name:'RemoteFM1FW releases', url:'https://api.github.com/repos/Quixotic7/RemoteFM1FW/releases/latest'},
+  {name:'RemoteFM1FW catalog', url:'https://raw.githubusercontent.com/Quixotic7/RemoteFM1FW/main/catalog/catalog.json'},
+  {name:'RemoteFM1 site', url:'https://raw.githubusercontent.com/Quixotic7/RemoteFM1/main/web/site/catalog.json'}
+];
+const LIB_FILTERS = ['All','Installed','Update','Install'];
+let LIB_FILTER = 'All', INSTALLED = {};
+const setProg = v => { $('prog').firstElementChild.style.width = (v || 0) + '%'; };
+
+async function loadLib() {
+  try {
+    const [j, st] = await Promise.all([fetch('/library').then(r=>r.json()),
+                                       fetch('/library/state').then(r=>r.json())]);
+    INSTALLED = {};
+    for (const it of (st.items || [])) INSTALLED[it.id] = it;
+    $('libstat').textContent = '目录 ' + j.catalog_firmwares + ' 项 · 已安装 ' + (j.installed || 0) +
+      ' · 可更新 ' + (j.updates || 0) + ' · 本地固件 ' + j.local_fw + ' 个 (' +
+      (j.local_bytes / 1024 / 1024).toFixed(1) + ' MB) · 当前 ' + j.active;
+    renderLibList();
+  } catch (e) { $('libstat').textContent = '读取失败：' + e; }
+}
+function fwState(f) {
+  const cur = INSTALLED[f.id];
+  if (cur) return cur.version && f.version && cur.version !== f.version ? 'Update' : 'Installed';
+  return f.download && f.download.url ? 'Install' : 'Catalog';
+}
+function renderLibList() {
+  $('libfilter').innerHTML = '';
+  for (const c of LIB_FILTERS) {
+    const b = document.createElement('button');
+    b.className = 'fb-chip' + (c === LIB_FILTER ? ' on' : '');
+    b.textContent = c;
+    b.onclick = () => { LIB_FILTER = c; renderLibList(); };
+    $('libfilter').appendChild(b);
+  }
+  const list = $('liblist'); list.innerHTML = '';
+  for (const f of (CAT.firmwares || [])) {
+    const st = fwState(f);
+    if (LIB_FILTER !== 'All' && st !== LIB_FILTER) continue;
+    const row = document.createElement('div'); row.className = 'lrow';
+    const nm = document.createElement('div'); nm.className = 'lname';
+    nm.textContent = (f.name || f.id) + ' · ' + (f.version || '') + ' · ' + (f.author || '');
+    const badge = document.createElement('span');
+    badge.className = 'lbadge' + (st === 'Installed' ? ' installed' : st === 'Update' ? ' update' : '');
+    badge.textContent = st;
+    row.append(nm, badge);
+    if (f.download && f.download.url) {
+      const btn = document.createElement('button');
+      btn.className = 'btn' + (st === 'Update' ? ' primary' : '');
+      btn.textContent = st === 'Update' ? '更新' : st === 'Installed' ? '重装' : '安装';
+      btn.onclick = () => installFw(f, btn);
+      row.appendChild(btn);
+    }
+    list.appendChild(row);
+  }
+}
+async function sha256Hex(buf) {
+  if (!window.crypto || !crypto.subtle) return '';
+  const h = await crypto.subtle.digest('SHA-256', buf);
+  return Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2,'0')).join('');
+}
+async function installFw(f, btn) {
+  if (!f.download || !f.download.url) return;
+  if (btn) btn.disabled = true;
+  const label = '安装 ' + (f.name || f.id) + ' ' + (f.version || '');
+  $('libmsg').textContent = label + ' …'; log(label);
+  try {
+    const r = await fetch(f.download.url);
+    if (!r.ok) throw new Error('download HTTP ' + r.status);
+    const buf = await r.arrayBuffer();
+    const digest = await sha256Hex(buf);
+    if (f.download.sha256 && digest && digest !== f.download.sha256.toLowerCase())
+      throw new Error('sha256 mismatch');
+    const j = await post('/library/fw', buf, {
+      'X-E1-Fw-Id': f.id,
+      'X-E1-Fw-Version': f.version || '',
+      'X-E1-Fw-SHA256': digest || (f.download.sha256 || ''),
+      'X-E1-Fw-Format': (f.download.url || '').endsWith('.fwsc') ? 'fwsc' : 'rfm1'
+    });
+    if (!j.ok) throw new Error(j.error || 'write failed');
+    log(label + ' ok (' + buf.byteLength + ' B)');
+  } catch (e) { $('libmsg').textContent = label + ' 失败：' + e; log(label + ' error: ' + e); }
+  if (btn) btn.disabled = false;
+  await loadLib();
+}
+async function updateAll() {
+  const todo = (CAT.firmwares || []).filter(f => {
+    const st = fwState(f);
+    return (st === 'Install' || st === 'Update') && f.download && f.download.url;
+  });
+  for (let i = 0; i < todo.length; i++) {
+    setProg(Math.round(i * 100 / todo.length));
+    await installFw(todo[i]);
+  }
+  setProg(100);
+  $('libmsg').textContent = '批量更新完成：' + todo.length + ' 项';
 }
 $('q').addEventListener('input', e => { QUERY = e.target.value; render(); });
 document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
@@ -168,27 +285,69 @@ document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
   document.querySelectorAll('.view').forEach(x => x.classList.remove('on'));
   b.classList.add('on'); $(b.dataset.view).classList.add('on');
   if (b.dataset.view === 'library') loadLib();
+  if (b.dataset.view === 'panel') btPoll();
 });
 $('stop').onclick = () => post('/stop', '').then(() => { $('pstat').textContent = '已请求停止'; });
 $('sync').onclick = async () => {
-  try {
-    const r = await fetch('https://raw.githubusercontent.com/Quixotic7/RemoteFM1/main/web/site/catalog.json');
-    const up = await r.json();
-    const compact = {
-      about: 'Synced by E1 web library from RemoteFM1 web/site/catalog.json',
-      generated: up.generated, tile_cell: CAT.tile_cell || 96, tile_cols: CAT.tile_cols || 8,
-      tiles: CAT.tiles || {},
-      firmwares: (up.firmwares || []).map(f => ({
-        id:f.id, name:f.name, version:f.version, author:f.author,
-        category:f.category, tag:f.tag, license:f.license
-      }))
-    };
-    const j = await post('/library/catalog', JSON.stringify(compact));
-    $('libmsg').textContent = j.ok ? '目录已同步到 E1' : ('同步失败：' + j.error);
-    log('catalog sync: ' + JSON.stringify(j));
-    if (j.ok) { loadCatalog(); loadLib(); }
-  } catch (e) { $('libmsg').textContent = '上游拉取失败（浏览器需可访问 GitHub）：' + e; log('sync error: ' + e); }
+  $('libmsg').textContent = '同步上游 feeds…'; setProg(10);
+  const byId = {};
+  for (const f of (CAT.firmwares || [])) byId[f.id] = Object.assign({}, f);
+  for (let i = 0; i < FEEDS.length; i++) {
+    const feed = FEEDS[i];
+    setProg(10 + Math.round(i * 60 / FEEDS.length));
+    try {
+      const r = await fetch(feed.url);
+      if (!r.ok) { log('feed ' + feed.name + ': HTTP ' + r.status); continue; }
+      const j = await r.json();
+      let n = 0;
+      if (j.releases || j.assets) {                     // GitHub releases/latest
+        for (const a of (j.assets || [])) {
+          const m = /^([a-z0-9_.-]+)-([0-9][^/]*)\.rfm1$/i.exec(a.name || '');
+          if (!m) continue;
+          const id = m[1], ver = m[2];
+          const e = byId[id] || (byId[id] = {id, name:id, version:ver});
+          e.version = ver;
+          e.download = {url:a.browser_download_url, size:a.size,
+                        sha256:(a.digest || '').replace(/^sha256:/,'')};
+          n++;
+        }
+      } else if (j.firmwares && Array.isArray(j.firmwares)) {
+        for (const f of j.firmwares) {
+          const e = byId[f.id] || (byId[f.id] = {id:f.id, name:f.name || f.id});
+          for (const k of ['name','version','author','category','tag','license','what','image'])
+            if (f[k] !== undefined) e[k] = f[k];
+          if (f.rfm1 || f.download) {
+            const d = f.rfm1 || f.download;
+            e.download = {url:d.url || (new URL(d.file || '', feed.url).href),
+                          size:d.size, sha256:d.sha256};
+          }
+          n++;
+        }
+      } else if (j.firmwares && typeof j.firmwares === 'object') {
+        for (const id of Object.keys(j.firmwares)) {
+          const c = j.firmwares[id], e = byId[id] || (byId[id] = {id, name:c.name || id});
+          for (const k of ['name','author','category','tag','what','image'])
+            if (c[k] !== undefined) e[k] = c[k];
+          n++;
+        }
+      }
+      log('feed ' + feed.name + ': ' + n + ' 项');
+    } catch (e) { log('feed ' + feed.name + ' 失败：' + e); }
+  }
+  const compact = {
+    about: 'Synced by E1 web library from RemoteFM1 feeds',
+    feeds: FEEDS, synced: new Date().toISOString(),
+    tile_cell: CAT.tile_cell || 96, tile_cols: CAT.tile_cols || 8,
+    tiles: CAT.tiles || {},
+    firmwares: Object.keys(byId).sort().map(k => byId[k])
+  };
+  const j = await post('/library/catalog', JSON.stringify(compact));
+  setProg(100);
+  $('libmsg').textContent = j.ok ? ('目录已同步：' + compact.firmwares.length + ' 项') : ('同步失败：' + j.error);
+  log('catalog sync: ' + JSON.stringify(j));
+  if (j.ok) { await loadCatalog(); await loadLib(); }
 };
+$('updateall').onclick = () => updateAll();
 $('fcat').onchange = e => e.target.files[0].arrayBuffer().then(b =>
   post('/library/catalog', b).then(j => { $('libmsg').textContent = j.ok ? '目录已导入' : '目录无效'; log('catalog import: ' + JSON.stringify(j)); if (j.ok) { loadCatalog(); loadLib(); } }));
 $('ftiles').onchange = e => e.target.files[0].arrayBuffer().then(b =>
@@ -200,6 +359,42 @@ $('ffw').onchange = e => {
     'X-E1-Fw-Id': id, 'X-E1-Fw-Format': $('fwfmt').value
   }).then(j => { $('libmsg').textContent = j.ok ? ('已导入 ' + j.file + ' (' + j.bytes + ' B)') : ('导入失败：' + j.error); log('fw import: ' + JSON.stringify(j)); if (j.ok) loadLib(); }));
 };
+
+/* ---- Bluetooth connection (mirrors drummed /api/bt via 18098 /bt proxy) ---- */
+let BT_STATUS = {}, BT_DEVICES = [];
+async function btPoll() {
+  try {
+    const [s, d] = await Promise.all([fetch('/bt').then(r=>r.json()),
+                                      fetch('/bt/devices').then(r=>r.json())]);
+    BT_STATUS = s; BT_DEVICES = d.devices || [];
+    const sel = $('btdev'), cur = sel.value;
+    sel.innerHTML = '<option value="">选择设备…</option>';
+    for (const dev of BT_DEVICES) {
+      const o = document.createElement('option');
+      o.value = dev.mac;
+      o.textContent = (dev.name || dev.mac) + (dev.connected === 'yes' ? ' · 已连接' : '');
+      sel.appendChild(o);
+    }
+    if (cur && BT_DEVICES.some(v => v.mac === cur)) sel.value = cur;
+    else if (s.mac) sel.value = s.mac;
+    $('btstat').textContent = (s.name || s.mac || '未选择设备') +
+      ' · 连接:' + (s.connected === 'yes' ? '是' : '否') +
+      ' · 配对:' + (s.paired === 'yes' ? '是' : '否') +
+      ' · 扫描:' + (s.scanning ? '中' : '否') +
+      ' · 桥:' + (s.bridge === 'yes' ? '运行' : '未运行') +
+      ' · MIDI:' + (s.midi === 'yes' ? '通' : '无');
+    if (s.scanning || s.connected === 'no') setTimeout(btPoll, 2000);
+  } catch (e) { $('btstat').textContent = '蓝牙状态读取失败：' + e; }
+}
+function btAction(action, mac) {
+  const body = 'action=' + action + (mac ? '&mac=' + encodeURIComponent(mac) : '');
+  post('/bt', body, {'Content-Type':'application/x-www-form-urlencoded'})
+    .then(j => { $('btmsg').textContent = j.ok === false ? ('失败：' + (j.error || 'unknown')) : ('已执行 ' + action); btPoll(); })
+    .catch(e => { $('btmsg').textContent = String(e); });
+}
+$('btscan').onclick = () => btAction('scan');
+$('btconn').onclick = () => { const m = $('btdev').value; if (!m) { $('btmsg').textContent = '请先选择设备'; return; } btAction('connect', m); };
+$('btdisc').onclick = () => { const m = $('btdev').value || BT_STATUS.mac; if (!m) { $('btmsg').textContent = '请先选择设备'; return; } btAction('disconnect', m); };
 
 /* ---- E1 240x240 panel preview (TILES over SSE), secondary to library ---- */
 const canvas = $('c'), ctx = canvas.getContext('2d');

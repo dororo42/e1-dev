@@ -62,6 +62,16 @@ case "${1:-status}" in
         # by drumd.
         [ -x "$SELF_DIR/stop-drum.sh" ] && sh "$SELF_DIR/stop-drum.sh" >/dev/null 2>&1 || :
         [ -x "$SELF_DIR/control.sh" ] && sh "$SELF_DIR/control.sh" stop >/dev/null 2>&1 || :
+        # BLE-MIDI bridge (same script/filter as drummed) so SMC-PAD notes
+        # reach /tmp/e1-drum-midi.fifo and light up the RemoteFM1 panel.
+        cp "$SELF_DIR/../picoloop/tools/e1-ble-midi-bridge.sh" /tmp/e1-ble-midi-bridge.sh 2>/dev/null || :
+        cp "$SELF_DIR/../picoloop/tools/e1-ble-midi-filter.awk" /tmp/e1-ble-midi-filter.awk 2>/dev/null || :
+        chmod 755 /tmp/e1-ble-midi-bridge.sh /tmp/e1-ble-midi-filter.awk 2>/dev/null || :
+        if [ -x /tmp/e1-ble-midi-bridge.sh ]; then
+            : > "$SELF_DIR/remotefm-bridge.log" 2>/dev/null || :
+            ( E1_MIDI_FIFO=/tmp/e1-drum-midi.fifo E1_BRIDGE_BASE=/tmp/e1-drum-bridge                 exec setsid nohup /tmp/e1-ble-midi-bridge.sh ) >>"$SELF_DIR/remotefm-bridge.log" 2>&1 &
+            printf '%s\n' "$!" > "$SELF_DIR/remotefm-bridge.pid"
+        fi
         # No setsid: on busybox/util-linux setsid can fork when the caller is
         # a process-group leader, so $! would be the short-lived parent and
         # the pidfile would point at a dead process.  nohup + background gives
@@ -94,6 +104,20 @@ case "${1:-status}" in
             done
             kill -0 "$p" 2>/dev/null && kill -KILL "$p" 2>/dev/null || :
         fi
+        if [ -f "$SELF_DIR/remotefm-bridge.pid" ]; then
+            bp=$(cat "$SELF_DIR/remotefm-bridge.pid" 2>/dev/null || :)
+            [ -n "$bp" ] && kill -TERM "$bp" 2>/dev/null || :
+            rm -f "$SELF_DIR/remotefm-bridge.pid"
+        fi
+        for d in /proc/[0-9]*; do
+            [ -d "$d" ] || continue
+            p=${d#/proc/}
+            [ "$p" = "$$" ] && continue
+            c=$(cat "$d/comm" 2>/dev/null || :)
+            case "$c" in e1-ble-midi-br*) ;; *) continue ;; esac
+            tr '\0' ' ' < "$d/cmdline" 2>/dev/null | grep -q 'e1-ble-midi-bridge.sh' &&
+                kill -TERM "$p" 2>/dev/null || :
+        done
         rm -f "$PIDF"
         printf 'running=0\npid=\nport=%s\nurl=\n' "$PORT"
         ;;

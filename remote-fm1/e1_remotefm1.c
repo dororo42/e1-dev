@@ -15,6 +15,7 @@
  * C99, no external libraries, glibc <= 2.26. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -382,28 +383,123 @@ static int fw_select(const char *id)
     return 1;
 }
 
-static void library_stats(uint32_t *fw_count, uint64_t *fw_bytes)
+/* Find a JSON string field inside the same object as "id":"<id>". */
+static int json_field_near(const char *json, const char *field, const char *id,
+                           char *out, size_t outn)
+{
+    char needle[FW_ID_MAX + 16], fkey[48];
+    const char *p, *end, *s;
+    size_t i = 0;
+    if (!json || !id) return 0;
+    snprintf(needle, sizeof needle, "\"id\":\"%s\"", id);
+    p = strstr(json, needle);
+    if (!p) return 0;
+    end = strchr(p, '}');
+    if (!end || end - p > 2048) end = p + 1024;
+    snprintf(fkey, sizeof fkey, "\"%s\":\"", field);
+    s = p;
+    while (s < end && !(s = strstr(s, fkey))) {}
+    if (!s || s >= end) return 0;
+    s += strlen(fkey);
+    while (*s && *s != '"' && s < end && i + 1 < outn) out[i++] = *s++;
+    out[i] = 0;
+    return 1;
+}
+
+static void library_stats(uint32_t *fw_count, uint64_t *fw_bytes,
+                          uint32_t *installed, uint32_t *updates)
 {
     char *dir = join_path("fw");
     DIR *d;
     struct dirent *e;
-    *fw_count = 0; *fw_bytes = 0;
+    *fw_count = 0; *fw_bytes = 0; *installed = 0; *updates = 0;
     if (!dir) return;
     d = opendir(dir);
     if (d) {
         while ((e = readdir(d))) {
-            char p[640];
+            char p[640], id[FW_ID_MAX + 1] = "", ext[16] = "", mp[640];
             struct stat st;
+            const char *dot;
+            size_t il;
             if (e->d_name[0] == '.') continue;
             snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
-            if (stat(p, &st) == 0 && S_ISREG(st.st_mode)) {
-                (*fw_count)++;
-                *fw_bytes += (uint64_t)st.st_size;
+            if (stat(p, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+            dot = strrchr(e->d_name, '.');
+            if (!dot) continue;
+            snprintf(ext, sizeof ext, "%s", dot);
+            if (strcmp(ext, ".rfm1") != 0 && strcmp(ext, ".fwsc") != 0) continue;
+            (*fw_count)++;
+            *fw_bytes += (uint64_t)st.st_size;
+            il = (size_t)(dot - e->d_name);
+            if (il == 0 || il >= sizeof id) continue;
+            memcpy(id, e->d_name, il); id[il] = 0;
+            if (!safe_id(id)) continue;
+            snprintf(mp, sizeof mp, "%s/%s.meta", dir, id);
+            {
+                FILE *mf = fopen(mp, "rb");
+                char mbuf[512], cur_ver[96] = "", cat_ver[96] = "";
+                size_t mn = mf ? fread(mbuf, 1, sizeof mbuf - 1, mf) : 0;
+                if (mf) { mbuf[mn] = 0; fclose(mf); }
+                if (json_field_near(g_catalog, "version", id, cat_ver, sizeof cat_ver)) {
+                    (*installed)++;
+                    if (mn && json_field_near(mbuf, "version", id, cur_ver, sizeof cur_ver) &&
+                        strcmp(cur_ver, cat_ver) != 0)
+                        (*updates)++;
+                }
             }
         }
         closedir(d);
     }
     free(dir);
+}
+
+/* Proxy a BT status/action request to the drummed /api/bt endpoint on 18080.
+ * Using a loopback socket keeps X-E1-Request and Origin internal and avoids
+ * browser CORS restrictions between :18098 and :18080. */
+static int api_proxy(const char *path, const char *post_body, char *out, size_t outn)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in sa;
+    struct timeval tv = {30, 0};
+    char req[1024], hdr[2048], *body;
+    size_t sent = 0, got = 0;
+    ssize_t r;
+    int ok = 0;
+    if (fd < 0) return 0;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sa.sin_port = htons(18080);
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    if (connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0) { close(fd); return 0; }
+    if (post_body) {
+        snprintf(req, sizeof req,
+            "POST %s HTTP/1.1\r\nHost: 127.0.0.1:18080\r\n"
+            "X-E1-Request: 1\r\nOrigin: http://127.0.0.1:18080\r\n"
+            "Content-Type: application/x-www-form-urlencoded\r\n"
+            "Content-Length: %zu\r\nConnection: close\r\n\r\n%s",
+            path, strlen(post_body), post_body);
+    } else {
+        snprintf(req, sizeof req,
+            "GET %s HTTP/1.1\r\nHost: 127.0.0.1:18080\r\nConnection: close\r\n\r\n", path);
+    }
+    while (sent < strlen(req)) {
+        r = write(fd, req + sent, strlen(req) - sent);
+        if (r <= 0) { close(fd); return 0; }
+        sent += (size_t)r;
+    }
+    while (got < sizeof hdr - 1 && (r = read(fd, hdr + got, sizeof hdr - 1 - got)) > 0)
+        got += (size_t)r;
+    hdr[got] = 0;
+    body = strstr(hdr, "\r\n\r\n");
+    if (body) {
+        body += 4;
+        snprintf(out, outn, "%s", body);
+        ok = 1;
+    }
+    close(fd);
+    return ok;
 }
 
 /* Mirror api.sh note_activity: a non-loopback LAN client using this panel
@@ -562,7 +658,7 @@ static void handle_client(client_t *c)
     char *hdr_end, *line;
     size_t body_off, cl = 0, n;
     int is_post, is_stream, is_status, is_stop, is_fw_post, is_fw_get, is_lib_get;
-    int is_lib_cat, is_lib_tiles, is_lib_fw;
+    int is_lib_cat, is_lib_tiles, is_lib_fw, is_bt_get, is_bt_dev_get, is_bt_post;
     char host[128] = "", oh[128] = "", org_hdr[256] = "";
 
     if (c->len < 4) return;
@@ -581,6 +677,9 @@ static void handle_client(client_t *c)
     is_lib_cat = strncmp(line, "POST /library/catalog", 21) == 0;
     is_lib_tiles = strncmp(line, "POST /library/tiles", 19) == 0;
     is_lib_fw = strncmp(line, "POST /library/fw", 16) == 0;
+    is_bt_get = strncmp(line, "GET /bt", 7) == 0;
+    is_bt_dev_get = strncmp(line, "GET /bt/devices", 15) == 0;
+    is_bt_post = strncmp(line, "POST /bt", 8) == 0;
     {
         /* Content-Length is before the blank line, so search from the start. */
         char *hp = strcasestr(c->buf, "Content-Length:");
@@ -658,6 +757,14 @@ static void handle_client(client_t *c)
                 snprintf(fmt, sizeof fmt, "fwsc");
             snprintf(name, sizeof name, "fw/%s.%s", id, fmt);
             if (write_atomic(name, (const uint8_t *)(c->buf + body_off), n)) {
+                char ver[64] = "", sha[80] = "", mp[320], meta[256];
+                if (get_header(c->buf, "X-E1-Fw-Version:", ver, sizeof ver) ||
+                    get_header(c->buf, "X-E1-Fw-SHA256:", sha, sizeof sha)) {
+                    snprintf(mp, sizeof mp, "fw/%s.meta", id);
+                    snprintf(meta, sizeof meta, "{\"id\":\"%s\",\"version\":\"%s\",\"sha256\":\"%s\",\"bytes\":%zu}\n",
+                             id, ver, sha, n);
+                    write_atomic(mp, (const uint8_t *)meta, strlen(meta));
+                }
                 char out[160];
                 snprintf(out, sizeof out,
                          "{\"ok\":true,\"firmware\":\"%s\",\"file\":\"%s\",\"bytes\":%zu}\n",
@@ -668,12 +775,57 @@ static void handle_client(client_t *c)
             }
             goto done;
         }
+        if (is_bt_post) {
+            char act[24] = "", mac[24] = "", safe[96];
+            char *am;
+            if (sscanf(c->buf + body_off, "action=%23[^&\r\n]", act) != 1) act[0] = 0;
+            am = strstr(c->buf + body_off, "mac=");
+            if (am) sscanf(am + 4, "%23[^&\r\n]", mac);
+            if (strcmp(act, "scan") != 0 && strcmp(act, "connect") != 0 &&
+                strcmp(act, "disconnect") != 0 && strcmp(act, "trust") != 0 &&
+                strcmp(act, "untrust") != 0) {
+                write_resp(c->fd, 400, "application/json", "{\"ok\":false,\"error\":\"bad_action\"}\n");
+                goto done;
+            }
+            if (strcmp(act, "scan") != 0) {
+                size_t i;
+                if (strlen(mac) != 17) {
+                    write_resp(c->fd, 400, "application/json", "{\"ok\":false,\"error\":\"bad_mac\"}\n");
+                    goto done;
+                }
+                for (i = 0; i < 17; i++) {
+                    if (i == 2 || i == 5 || i == 8 || i == 11 || i == 14) {
+                        if (mac[i] != ':') { write_resp(c->fd, 400, "application/json", "{\"ok\":false,\"error\":\"bad_mac\"}\n"); goto done; }
+                    } else if (!isxdigit((unsigned char)mac[i])) {
+                        write_resp(c->fd, 400, "application/json", "{\"ok\":false,\"error\":\"bad_mac\"}\n"); goto done;
+                    }
+                }
+            }
+            snprintf(safe, sizeof safe, "action=%s%s%s", act, mac[0] ? "&mac=" : "", mac);
+            {
+                char out[4096];
+                if (api_proxy("/api/bt", safe, out, sizeof out))
+                    write_resp(c->fd, 200, "application/json", out);
+                else
+                    write_resp(c->fd, 502, "application/json", "{\"ok\":false,\"error\":\"bt_api_unavailable\"}\n");
+            }
+            goto done;
+        }
         if (is_fw_post || is_lib_cat || is_lib_tiles || is_lib_fw) {
             write_resp(c->fd, 400, "application/json", "{\"ok\":false,\"error\":\"bad_request\"}\n");
             goto done;
         }
         handle_event(c->buf + body_off);
         write_resp(c->fd, 200, "application/json", "{\"ok\":true}\n");
+        goto done;
+    }
+    if (is_bt_get || is_bt_dev_get) {
+        char out[4096];
+        const char *path = is_bt_dev_get ? "/api/bt/devices" : "/api/bt";
+        if (api_proxy(path, NULL, out, sizeof out))
+            write_resp(c->fd, 200, "application/json", out);
+        else
+            write_resp(c->fd, 502, "application/json", "{\"ok\":false,\"error\":\"bt_api_unavailable\"}\n");
         goto done;
     }
     if (is_stream) {
@@ -699,18 +851,54 @@ static void handle_client(client_t *c)
         write_resp(c->fd, 200, "application/json", out);
         goto done;
     }
+    if (strncmp(line, "GET /library/state", 18) == 0) {
+        char *dir = join_path("fw"), out[8192];
+        DIR *d;
+        struct dirent *e;
+        size_t len = 0;
+        out[0] = 0;
+        if (dir) {
+            d = opendir(dir);
+            if (d) {
+                while ((e = readdir(d)) && len + 256 < sizeof out) {
+                    char p[640], buf[256];
+                    size_t bn;
+                    FILE *f;
+                    if (strlen(e->d_name) < 5 || strcmp(e->d_name + strlen(e->d_name) - 5, ".meta") != 0)
+                        continue;
+                    snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+                    f = fopen(p, "rb");
+                    if (!f) continue;
+                    bn = fread(buf, 1, sizeof buf - 1, f);
+                    fclose(f);
+                    buf[bn] = 0;
+                    if (len > 0 && out[len - 1] == '\n') len--;
+                    len += (size_t)snprintf(out + len, sizeof out - len, "%s%s", len ? "," : "", buf);
+                }
+                closedir(d);
+            }
+            free(dir);
+        }
+        {
+            char resp[8600];
+            snprintf(resp, sizeof resp, "{\"ok\":true,\"items\":[%s]}\n", out);
+            write_resp(c->fd, 200, "application/json", resp);
+        }
+        goto done;
+    }
     if (is_lib_get) {
         uint32_t fc = 0; uint64_t fb = 0;
-        uint32_t cat_n = 0;
+        uint32_t cat_n = 0, installed = 0, updates = 0;
         const char *p;
-        library_stats(&fc, &fb);
+        library_stats(&fc, &fb, &installed, &updates);
         for (p = g_catalog; p && *p; p++) if (strncmp(p, "\"id\"", 4) == 0) cat_n++;
         {
-            char out[256];
+            char out[320];
             snprintf(out, sizeof out,
                 "{\"ok\":true,\"catalog_firmwares\":%u,\"local_fw\":%u,"
-                "\"local_bytes\":%llu,\"active\":\"%s\",\"catalog_size\":%zu}\n",
-                cat_n, fc, (unsigned long long)fb, g_fw_id, g_catalog_len);
+                "\"local_bytes\":%llu,\"active\":\"%s\",\"catalog_size\":%zu,"
+                "\"installed\":%u,\"updates\":%u}\n",
+                cat_n, fc, (unsigned long long)fb, g_fw_id, g_catalog_len, installed, updates);
             write_resp(c->fd, 200, "application/json", out);
         }
         goto done;
