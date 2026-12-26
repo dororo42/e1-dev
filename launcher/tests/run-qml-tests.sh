@@ -12,6 +12,7 @@ trap 'exit 130' INT
 cp -R "$BASE/qml" "$TMP/qml"
 printf '.pragma library\nvar TOK = "";\nvar IDLE = 300;\nvar TOOLS_TITLE = "Tools";\n' > "$TMP/qml/token.js"
 cp "$HERE/tst_swipe.qml" "$TMP/tst_swipe.qml"
+cp "$HERE/tst_api_generation.qml" "$TMP/tst_api_generation.qml"
 export QT_QPA_PLATFORM=offscreen
 export QT_QPA_PLATFORM_PLUGIN_PATH=/usr/lib/qt/plugins/
 export QMLSCENE_DEVICE=softwarecontext
@@ -21,10 +22,12 @@ export QT_QPA_FONTDIR=/usr/share/fonts
 export LC_CTYPE=C.UTF-8
 export LD_LIBRARY_PATH=/data/system/lib:/data
 rc=0
-qmltestrunner -input "$TMP/tst_swipe.qml" -o "$TMP/results.txt",txt || rc=$?
-# Report the whole credential-free QtTest result; enforce a totals line even
-# on older adb versions that do not propagate a device command's exit code.
-cat "$TMP/results.txt"
+for t in tst_swipe tst_api_generation; do
+    qmltestrunner -input "$TMP/$t.qml" -o "$TMP/$t.txt",txt || rc=$?
+    # Report the whole credential-free QtTest result; enforce a totals line
+    # even on older adb versions that do not propagate a device exit code.
+    cat "$TMP/$t.txt"
+    awk '/^QWARN|^QFATAL|^FAIL/ {bad=1} /^Totals: / {seen=1; if ($4 != 0 || $6 != 0) bad=1} END {exit !seen || bad}' "$TMP/$t.txt" || rc=1
+done
 [ "$rc" -eq 0 ]
-awk '/^QWARN|^QFATAL|^FAIL/ {bad=1} /^Totals: / {seen=1; if ($4 != 0 || $6 != 0) bad=1} END {exit !seen || bad}' "$TMP/results.txt"
 echo QML_SUITE_OK

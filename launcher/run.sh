@@ -176,10 +176,11 @@ cleanup_ui() {
         kill -0 "$QPID" 2>/dev/null && kill -KILL "$QPID" 2>/dev/null
         wait "$QPID" 2>/dev/null || :
     fi
-    if [ -n "$KEEP_PID" ]; then
-        kill "$KEEP_PID" 2>/dev/null || :
-        wait "$KEEP_PID" 2>/dev/null || :
-    fi
+    # Leave KEEP_PID alone: watchdog_loop is backgrounded with its stdio off,
+    # has a bounded tail (E1_KEEP_TAIL rounds after QPID dies), skips ensure_bt
+    # during that tail, and exits by itself.  Killing it here defeated the very
+    # crash/handover upkeep window the loop exists to provide; the hook can
+    # exec the native app without waiting for the tail to finish.
     # The UI is gone and the hook is about to exec the native app: arm the
     # Bluetooth re-check.  Gated on UI_UP so a refused/never-started instance
     # (exit 75) and a QA instance that never owned the screen leave the live
@@ -203,6 +204,7 @@ printf '.pragma library\nvar TOK = "%s";\nvar IDLE = %s;\nvar TOOLS_TITLE = "%s"
     "$TOK" "$IDLE" "$TOOLS" > "$RT/token.js"
 chmod 600 "$RT/token.js"
 cp -f "$BASE/qml/main.qml" "$RT/main.qml"
+cp -f "$BASE/qml/api-gen.js" "$RT/api-gen.js"
 # Split pages/components are loaded by relative imports from main.qml.  Clear
 # the old copies so a renamed/removed component never lingers in /tmp.
 rm -rf "$RT/pages" "$RT/components"

@@ -1885,6 +1885,22 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertIn("lseek(b->fd, 0, SEEK_SET)", src)
         self.assertIn("directory too large", src)
 
+    def test_launcher_api_generation_and_keeper_tail(self):
+        qml = (REPO / "launcher" / "qml" / "main.qml").read_text()
+        gen = (REPO / "launcher" / "qml" / "api-gen.js").read_text()
+        run = (REPO / "launcher" / "run.sh").read_text()
+        self.assertIn('import "api-gen.js" as ApiGen', qml)
+        self.assertIn('cp -f "$BASE/qml/api-gen.js" "$RT/api-gen.js"', run)
+        self.assertIn("function getFresh(name, token)", gen)
+        for name in ("vmpc", "padwolf", "ftp", "reader", "webdav", "shuffle", "radio"):
+            self.assertIn('ApiGen.getToken("%s")' % name, qml)
+            self.assertIn('ApiGen.getFresh("%s", gen)' % name, qml)
+            self.assertIn('ApiGen.startPost("%s")' % name, qml)
+        self.assertGreaterEqual(qml.count("guard.finish()"), 14)
+        # P1-18: main process must not kill the watchdog tail on exit.
+        self.assertNotIn('kill "$KEEP_PID"', run)
+        self.assertNotIn('wait "$KEEP_PID"', run)
+
     def test_launcher_adb_guard_enforces_function(self):
         src = (REPO / "launcher" / "run.sh").read_text()
         self.assertIn("grep -Eq '^usb_adb_en$' \"$oem\"", src)

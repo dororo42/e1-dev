@@ -1,6 +1,7 @@
 import QtQuick 2.9
 import QtQuick.Window 2.2
 import "token.js" as T
+import "api-gen.js" as ApiGen
 import "pages"
 import "components"
 
@@ -333,11 +334,13 @@ Window {
     function vmpcGet() {
         if (vmpcBusy || vmpcGetting) return;
         vmpcGetting = true;
+        var gen = ApiGen.getToken("vmpc");
         var x = new XMLHttpRequest();
         x.timeout = 8000;   // a lost reply must not stop later status refreshes
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             vmpcGetting = false;
+            if (!ApiGen.getFresh("vmpc", gen)) return;
             if (x.status !== 200) { win.vmpcErr = "无法连接本机服务"; return; }
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { win.vmpcErr = "响应格式错误"; return; }
@@ -352,18 +355,21 @@ Window {
         win.resetIdle();
         if (vmpcBusy) return;
         vmpcBusy = true;
+        var guard = ApiGen.startPost("vmpc");
         vmpcErr = "";
         var act = vmpcRunning ? "stop" : "start";
         var x = new XMLHttpRequest();
         x.timeout = 25000;
         x.ontimeout = function () {
             vmpcBusy = false;
+            if (!guard.finish()) return;
             win.vmpcErr = "控制口 25 秒未响应，引擎可能已启动，再点一次即可确认";
             setStatus("状态：" + win.vmpcErr, "busy");
         };
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             vmpcBusy = false;
+            if (!guard.finish()) return;
             if (x.status === 0) return;   // ontimeout above already said why
             if (x.status !== 200) { win.vmpcErr = "操作失败 HTTP " + x.status; return; }
             var j;
@@ -419,12 +425,14 @@ Window {
     function padwolfGet() {
         if (win.padwolfBusy || win.padwolfGetting) return;
         win.padwolfGetting = true;
+        var gen = ApiGen.getToken("padwolf");
         var x = new XMLHttpRequest();
         x.timeout = 8000;   // a lost reply must not stop later status refreshes
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             if (!win) return;   // page destroyed while the request was in flight
             win.padwolfGetting = false;
+            if (!ApiGen.getFresh("padwolf", gen)) return;
             if (x.status !== 200) { win.padwolfErr = "无法连接本机服务"; return; }
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { win.padwolfErr = "响应格式错误"; return; }
@@ -438,12 +446,14 @@ Window {
         win.resetIdle();
         if (win.padwolfBusy) return;
         win.padwolfBusy = true;
+        var guard = ApiGen.startPost("padwolf");
         win.padwolfErr = "";
         var act = win.padwolfRunning ? "stop" : "start";
         var x = new XMLHttpRequest();
         x.timeout = 25000;
         x.ontimeout = function () {
             win.padwolfBusy = false;
+            if (!guard.finish()) return;
             win.padwolfErr = "控制口 25 秒未响应，页面可能已启动，再点一次即可确认";
             setStatus("状态：" + win.padwolfErr, "busy");
         };
@@ -451,6 +461,7 @@ Window {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             if (!win) return;   // page destroyed while the request was in flight
             win.padwolfBusy = false;
+            if (!guard.finish()) return;
             if (x.status === 0) return;   // ontimeout above already said why
             if (x.status !== 200) { win.padwolfErr = "操作失败 HTTP " + x.status; return; }
             var j;
@@ -467,6 +478,7 @@ Window {
     function vmpcVolStep(dir) {
         if (!win.vmpcRunning || win.vmpcVolBusy) return;
         win.vmpcVolBusy = true;
+        var guard = ApiGen.startPost("vmpc");
         var act = dir > 0 ? "volup" : "voldown";
         var x = new XMLHttpRequest();
         // Throttled by a repeat key: a stuck vmpcVolBusy would silence the body
@@ -475,6 +487,7 @@ Window {
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             win.vmpcVolBusy = false;
+            if (!guard.finish()) return;
             if (x.status !== 200) return;
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { return; }
@@ -823,11 +836,13 @@ Window {
     function ftpGet() {
         if (ftpBusy || ftpWaiting || ftpGetting) return;
         ftpGetting = true;
+        var gen = ApiGen.getToken("ftp");
         var x = new XMLHttpRequest();
         x.timeout = 8000;   // a lost reply must not stop later status refreshes
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             ftpGetting = false;
+            if (!ApiGen.getFresh("ftp", gen)) return;
             if (x.status !== 200) { win.ftpErr = "无法连接本机服务"; return; }
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { win.ftpErr = "响应格式错误"; return; }
@@ -841,6 +856,7 @@ Window {
     function ftpToggle() {
         if (ftpBusy || ftpWaiting) return;
         ftpBusy = true;
+        var guard = ApiGen.startPost("ftp");
         ftpErr = "";
         var act = ftpRunning ? "stop" : "start";
         var x = new XMLHttpRequest();
@@ -849,12 +865,14 @@ Window {
         x.timeout = 25000;
         x.ontimeout = function () {
             ftpBusy = false;
+            if (!guard.finish()) return;
             win.ftpErr = "控制口 25 秒未响应，服务可能已启动，再点一次即可确认";
             setStatus("状态：" + win.ftpErr, "busy");
         };
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             ftpBusy = false;
+            if (!guard.finish()) return;
             if (x.status === 0) return;   // ontimeout above already said why
             if (x.status !== 200) { win.ftpErr = "操作失败 HTTP " + x.status; return; }
             var j;
@@ -914,11 +932,13 @@ Window {
     function readerGet() {
         if (readerBusy || readerWaiting || readerGetting) return;
         readerGetting = true;
+        var gen = ApiGen.getToken("reader");
         var x = new XMLHttpRequest();
         x.timeout = 8000;   // a lost reply must not stop later status refreshes
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             readerGetting = false;
+            if (!ApiGen.getFresh("reader", gen)) return;
             if (x.status !== 200) { win.readerErr = "无法连接本机服务"; return; }
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { win.readerErr = "响应格式错误"; return; }
@@ -932,18 +952,21 @@ Window {
     function readerToggle() {
         if (readerBusy || readerWaiting) return;
         readerBusy = true;
+        var guard = ApiGen.startPost("reader");
         readerErr = "";
         var act = readerRunning ? "stop" : "start";
         var x = new XMLHttpRequest();
         x.timeout = 25000;
         x.ontimeout = function () {
             readerBusy = false;
+            if (!guard.finish()) return;
             win.readerErr = "控制口 25 秒未响应，服务可能已启动，再点一次即可确认";
             setStatus("状态：" + win.readerErr, "busy");
         };
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             readerBusy = false;
+            if (!guard.finish()) return;
             if (x.status === 0) return;   // ontimeout above already said why
             if (x.status !== 200) { win.readerErr = "操作失败 HTTP " + x.status; return; }
             var j;
@@ -987,11 +1010,13 @@ Window {
     function webdavGet() {
         if (webdavBusy || webdavWaiting || webdavGetting) return;
         webdavGetting = true;
+        var gen = ApiGen.getToken("webdav");
         var x = new XMLHttpRequest();
         x.timeout = 8000;   // a lost reply must not stop later status refreshes
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             webdavGetting = false;
+            if (!ApiGen.getFresh("webdav", gen)) return;
             if (x.status !== 200) { win.webdavErr = "无法连接本机服务"; return; }
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { win.webdavErr = "响应格式错误"; return; }
@@ -1005,18 +1030,21 @@ Window {
     function webdavToggle() {
         if (webdavBusy || webdavWaiting) return;
         webdavBusy = true;
+        var guard = ApiGen.startPost("webdav");
         webdavErr = "";
         var act = webdavRunning ? "stop" : "start";
         var x = new XMLHttpRequest();
         x.timeout = 25000;
         x.ontimeout = function () {
             webdavBusy = false;
+            if (!guard.finish()) return;
             win.webdavErr = "控制口 25 秒未响应，服务可能已启动，再点一次即可确认";
             setStatus("状态：" + win.webdavErr, "busy");
         };
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             webdavBusy = false;
+            if (!guard.finish()) return;
             if (x.status === 0) return;   // ontimeout above already said why
             if (x.status !== 200) { win.webdavErr = "操作失败 HTTP " + x.status; return; }
             var j;
@@ -1059,6 +1087,7 @@ Window {
     function shuffleGet() {
         if (shuffleBusy || shuffleWaiting || shuffleGetting) return;
         shuffleGetting = true;
+        var gen = ApiGen.getToken("shuffle");
         var x = new XMLHttpRequest();
         // Bounded poll: the flag is only cleared in onreadystatechange, so a
         // request that never completes would stop every later status refresh.
@@ -1066,6 +1095,7 @@ Window {
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             shuffleGetting = false;
+            if (!ApiGen.getFresh("shuffle", gen)) return;
             if (x.status !== 200) return;   // keep the last known state
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { return; }
@@ -1091,12 +1121,14 @@ Window {
     function radioGet() {
         if (win.radioGetting) return;
         win.radioGetting = true;
+        var gen = ApiGen.getToken("radio");
         var x = new XMLHttpRequest();
         x.timeout = 4000;
         x.ontimeout = function () { win.radioGetting = false; };
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             win.radioGetting = false;
+            if (!ApiGen.getFresh("radio", gen)) return;
             if (x.status !== 200) return;      // keep the last known state
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { return; }
@@ -1133,6 +1165,7 @@ Window {
         }
         if (win.radioBusy) return;
         win.radioBusy = true;
+        var guard = ApiGen.startPost("radio");
         var prev = st;
         if (kind === "wifi") win.wifiState = "starting";
         else win.btState = "starting";
@@ -1142,6 +1175,7 @@ Window {
         x.timeout = 15000;
         var done = function (ok) {
             win.radioBusy = false;
+            if (!guard.finish()) return;
             if (!ok) {
                 if (kind === "wifi") win.wifiState = prev;
                 else win.btState = prev;
@@ -1172,6 +1206,7 @@ Window {
         win.navigationEpoch++;
         var requestEpoch = win.navigationEpoch;
         shuffleBusy = true;
+        var guard = ApiGen.startPost("shuffle");
         shuffleErr = "";
         var act = shuffleRunning ? "stop" : "start";
         setStatus(act === "start" ? "状态：ShuffleDrummer 启动中…（3–5 秒）"
@@ -1186,12 +1221,14 @@ Window {
         x.timeout = 25000;
         x.ontimeout = function () {
             shuffleBusy = false;
+            if (!guard.finish()) return;
             win.shuffleErr = "控制口 25 秒未响应，服务可能已启动，再点一次即可确认";
             setStatus("状态：" + win.shuffleErr, "busy");
         };
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
             shuffleBusy = false;
+            if (!guard.finish()) return;
             if (x.status === 0) return;   // ontimeout above already said why
             if (x.status !== 200) {
                 win.shuffleErr = "操作失败 HTTP " + x.status;

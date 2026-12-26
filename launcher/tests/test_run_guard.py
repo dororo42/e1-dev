@@ -54,6 +54,10 @@ HG_MATCH = re.search(r'^bt_handover_guard\(\) \{\n.*?^\}', RUN, re.M | re.S)
 assert HG_MATCH, 'production bt_handover_guard function missing'
 HANDOVER = HG_MATCH.group(0)
 
+CLEANUP_MATCH = re.search(r'^cleanup_ui\(\) \{\n.*?^\}', RUN, re.M | re.S)
+assert CLEANUP_MATCH, 'production cleanup_ui function missing'
+CLEANUP = CLEANUP_MATCH.group(0)
+
 
 class WatchdogTests(unittest.TestCase):
     def run_loop(self, alive_rounds, tail, net_ready, net_hold='0'):
@@ -238,12 +242,40 @@ class HandoverGuardTests(unittest.TestCase):
         self.assertNotIn('while [ "$i" -le 2 ]', HANDOVER)
 
 
+class CleanupKeeperTests(unittest.TestCase):
+    def test_cleanup_leaves_watchdog_tail_alive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = pathlib.Path(tmp, 'trace')
+            rt = pathlib.Path(tmp, 'rt')
+            script = '\n'.join([
+                'QPID=', 'UI_UP=0',
+                'RT=%s' % rt,
+                'LOG=%s' % pathlib.Path(tmp, 'log'),
+                'TRACE=%s' % trace,
+                'bt_handover_guard() { echo guard >>"$TRACE"; }',
+                CLEANUP,
+                'sleep 5 & KEEP_PID=$!',
+                'cleanup_ui',
+                'kill -0 "$KEEP_PID" 2>/dev/null && echo alive >>"$TRACE" || echo dead >>"$TRACE"',
+                'kill "$KEEP_PID" 2>/dev/null || :',
+                'wait "$KEEP_PID" 2>/dev/null || :',
+            ])
+            subprocess.run(['sh', '-c', script], check=False, timeout=15)
+            rows = trace.read_text().split() if trace.is_file() else []
+            self.assertIn('alive', rows)
+            self.assertNotIn('dead', rows)
+
+
 class HardeningStructureTests(unittest.TestCase):
     """Cheap wiring checks: the behavioural tests above prove what the loop
     does, these prove nothing quietly moved out from under them."""
 
     def test_keeper_is_still_tracked_for_cleanup(self):
         self.assertRegex(RUN, r'watchdog_loop >/dev/null 2>&1 &\nKEEP_PID=\$!')
+
+    def test_cleanup_does_not_kill_keeper_tail(self):
+        self.assertNotIn('kill "$KEEP_PID"', CLEANUP)
+        self.assertNotIn('wait "$KEEP_PID"', CLEANUP)
 
     def test_handover_guard_still_runs_only_after_a_real_ui(self):
         self.assertRegex(RUN, r'\[ "\$\{UI_UP:-0\}" = 1 \] && bt_handover_guard')
