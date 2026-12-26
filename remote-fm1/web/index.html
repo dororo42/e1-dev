@@ -17,14 +17,12 @@ body{background:var(--window);color:var(--text);font-family:var(--ui);margin:0}
 main{max-width:980px;margin:0 auto;padding:16px}
 .view{display:none}.view.on{display:block}
 .fb-bar{margin-bottom:14px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:12px}
-.tile{position:relative;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:8px;cursor:pointer;display:flex;flex-direction:column;gap:4px;min-height:158px}
-.tile:hover{border-color:var(--accent)}
-.tile.active{border:2px solid var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
-.thumb{width:96px;height:96px;border-radius:6px;background-size:96px 96px;background-repeat:no-repeat;image-rendering:pixelated;display:flex;align-items:flex-end;justify-content:center;padding:4px;box-sizing:border-box;font:700 16px var(--title);color:#fff;text-shadow:0 1px 3px #000}
-.tname{font:700 12px/1.2 var(--ui);color:var(--row-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.tver{font:500 11px var(--ui);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.tick{position:absolute;top:6px;right:6px;background:var(--accent);color:var(--on-accent);border-radius:999px;font:700 11px var(--ui);padding:2px 7px}
+.grid{columns:5 136px;column-gap:14px}
+.tile{break-inside:avoid;display:inline-block;width:100%;text-align:center;background:transparent;border:0;padding:0 0 16px;cursor:pointer}
+.thumb{width:96px;height:96px;margin:0 auto 6px;border-radius:8px;background-repeat:no-repeat;image-rendering:pixelated;display:flex;align-items:flex-end;justify-content:center;padding:4px;box-sizing:border-box;font:700 16px var(--title);color:#fff;text-shadow:0 1px 3px #000}
+.tname{display:inline-block;max-width:100%;font:700 13px/1.25 var(--ui);color:var(--row-text);text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px 8px;border-radius:6px}
+.tile:hover .tname{background:var(--raised)}
+.tile.active .tname{background:var(--accent);color:var(--on-accent);box-shadow:0 0 0 2px var(--accent-soft)}
 .side{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start}
 canvas{width:min(96vw,360px);height:min(96vw,360px);image-rendering:pixelated;touch-action:none;border:1px solid var(--border);border-radius:8px;background:#000}
 .card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px;flex:1;min-width:260px}
@@ -105,11 +103,10 @@ function hue(id) {
 function thumbStyle(f) {
   const t = CAT.tiles && CAT.tiles[f.id];
   if (t) {
-    const cell = CAT.tile_cell || 96, cols = CAT.tile_cols || 8;
-    return 'background-image:url(/tiles.png);background-position:-' + (t[0] * 96 / cell) * 96 +
-           'px -' + (t[1] * 96 / cell) * 96 + 'px;background-color:#141210';
+    return 'background-image:url(/tiles.png);background-position:-' + t[0] + 'px -' + t[1] + 'px;' +
+           'width:' + t[2] + 'px;height:' + t[3] + 'px;background-color:#141210';
   }
-  return 'background:' + hue(f.id);
+  return 'background:' + hue(f.id) + ';width:96px;height:96px';
 }
 function render() {
   const cats = ['All'];
@@ -136,10 +133,7 @@ function render() {
     if (!CAT.tiles || !CAT.tiles[f.id]) th.textContent = (f.name || f.id).slice(0, 2).toUpperCase();
     const nm = document.createElement('div');
     nm.className = 'tname'; nm.textContent = f.name || f.id;
-    const vr = document.createElement('div');
-    vr.className = 'tver'; vr.textContent = [f.version, f.author].filter(Boolean).join(' · ');
-    el.append(th, nm, vr);
-    if (f.id === ACTIVE) { const tk = document.createElement('span'); tk.className = 'tick'; tk.textContent = '当前'; el.appendChild(tk); }
+    el.append(th, nm);
     el.onclick = () => selectFw(f.id);
     $('grid').appendChild(el);
   }
