@@ -46,14 +46,14 @@ url() {
 case "${1:-status}" in
     status)
         if alive; then
-            printf 'running=1 pid=%s port=%s url=%s\n' "$(pid)" "$PORT" "$(url)"
+            printf 'running=1\npid=%s\nport=%s\nurl=%s\n' "$(pid)" "$PORT" "$(url)"
         else
-            printf 'running=0 pid= port=%s url=\n' "$PORT"
+            printf 'running=0\npid=\nport=%s\nurl=\n' "$PORT"
         fi
         ;;
     start)
         if alive; then
-            printf 'running=1 pid=%s port=%s url=%s\n' "$(pid)" "$PORT" "$(url)"
+            printf 'running=1\npid=%s\nport=%s\nurl=%s\n' "$(pid)" "$PORT" "$(url)"
             exit 0
         fi
         [ -x "$BIN" ] || die no_binary
@@ -63,10 +63,12 @@ case "${1:-status}" in
         # by drumd.
         [ -x "$SELF_DIR/stop-drum.sh" ] && sh "$SELF_DIR/stop-drum.sh" >/dev/null 2>&1 || :
         [ -x "$SELF_DIR/control.sh" ] && sh "$SELF_DIR/control.sh" stop >/dev/null 2>&1 || :
-        (
-            E1_RFM_PORT="$PORT" E1_RFM_WEB="$WEB" \
-                exec setsid nohup "$BIN" </dev/null >>"$LOG" 2>&1 &
-        )
+        # No setsid: on busybox/util-linux setsid can fork when the caller is
+        # a process-group leader, so $! would be the short-lived parent and
+        # the pidfile would point at a dead process.  nohup + background gives
+        # $! as the real binary pid; the CGI parent exits and init reparents it.
+        E1_RFM_PORT="$PORT" E1_RFM_WEB="$WEB" \
+            nohup "$BIN" </dev/null >>"$LOG" 2>&1 &
         p=$!
         printf '%s\n' "$p" > "$PIDF"
         n=0
@@ -76,7 +78,7 @@ case "${1:-status}" in
             n=$((n + 1))
         done
         if alive; then
-            printf 'running=1 pid=%s port=%s url=%s\n' "$(pid)" "$PORT" "$(url)"
+            printf 'running=1\npid=%s\nport=%s\nurl=%s\n' "$(pid)" "$PORT" "$(url)"
         else
             rm -f "$PIDF"
             die start_failed
@@ -94,7 +96,7 @@ case "${1:-status}" in
             kill -0 "$p" 2>/dev/null && kill -KILL "$p" 2>/dev/null || :
         fi
         rm -f "$PIDF"
-        printf 'running=0 pid= port=%s url=\n' "$PORT"
+        printf 'running=0\npid=\nport=%s\nurl=\n' "$PORT"
         ;;
     *)
         die bad_action

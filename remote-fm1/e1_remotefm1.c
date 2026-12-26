@@ -336,6 +336,8 @@ static void handle_event(const char *body)
             g_dirty = 1;
         }
     }
+    fprintf(stderr, "e1-remotefm1: event body=[%s] key=%d val=%d events=%u\n",
+            body, n, v, g_events);
 }
 
 static void handle_client(client_t *c)
