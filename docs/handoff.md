@@ -2471,3 +2471,12 @@ USB 重新插拔后立即恢复 adb；读取设备证实 `/oem/.usb_config=usb_a
 - QtTest 双套件：`LauncherSwipe 22 passed / 0 failed` + `ApiGeneration 4 passed / 0 failed`，`QML_SUITE_OK`。
 - 当前为原生系统页面（`/usr/bin/SogouE1 pid 651`），e1rs 未运行，selfcheck `13 pass / 4 fail / 2 skip` 属原生模式预期；启动器启动后 `run.sh:207` 会复制 `api-gen.js` 到 `/tmp/e1launcher/api-gen.js`。
 - 可选未做：启动器 ToolsPage「恢复 ADB」按钮（只强制 `S50usbdevice start adb`、不提供关闭），如需要可与 P2-09/10/11 一起做。
+
+## 2026-12-26 · P2-09/10/11 QML 状态机加固部署（tree 70e3fba）
+
+- P2-09：`api-gen.js` 新增 `isPlainObject`/`stateSchema`，`main.qml` 所有 `*Apply`/`acceptLaunch` 与解析点在 Apply 前校验；字段存在才更新，不再把 `null`/数组/错误类型或 `{}` 误判为停止/清空。`acceptLaunch` 对 start/refresh 要求合法 mode，对 stop 保留 `idle`/空 mode 的既有验收。
+- P2-10：VMPC 音量长按 `volRepeat` 在窗口失活、`keyCatcher` 失焦、确认框打开、VMPC 停止时统一停止；新增 `volRepeating`/`confirmOpen` 别名供 QtTest 观测。
+- P2-11：`idleTimer` 检测墙上时钟回拨并重建基线；`noteNet()` 拒绝超过当前时间 +2s 的未来活动戳；`used` 不再因负差被钳 0 而长期不触发。
+- 备份：`/userdata/system/launcher/backup-20261226-1015-p209/`（旧 `main.qml=5871676a`、`api-gen.js=7f7bdc58`）。
+- 最终设备：`main.qml=9a38f9fd`、`api-gen.js=80886e4b`、`run.sh=5c3ea2a4`、`hook=bc517e1c`。
+- CI `51880550370`、`51881548198` 全绿；设备 QtTest 双套件 `LauncherSwipe 25 passed` + `ApiGeneration 5 passed`，`QML_SUITE_OK`；Python 160 项通过。未重启设备、未改 boot 分区。
