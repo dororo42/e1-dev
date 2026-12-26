@@ -238,10 +238,17 @@ static void emit_tiles(void *ctx, const uint8_t *body, uint32_t n, int last)
 
 static int write_all(int fd, const char *p, size_t n)
 {
+    time_t deadline = time(NULL) + 10;
     while (n > 0) {
         ssize_t w = write(fd, p, n);
         if (w < 0) {
             if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                struct pollfd pfd;
+                pfd.fd = fd; pfd.events = POLLOUT; pfd.revents = 0;
+                if (poll(&pfd, 1, 500) <= 0 && time(NULL) > deadline) return -1;
+                continue;
+            }
             return -1;
         }
         if (w == 0) return -1;
