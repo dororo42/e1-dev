@@ -60,6 +60,14 @@ jobs:
           ref: 2fc821ff42652bbdd5e6046b9dbbeb923e04a173
           path: picoloop
 
+      - name: Checkout RemoteFM1 upstream (screen encoder)
+        uses: actions/checkout@v4
+        with:
+          repository: dororo42/RemoteFM1
+          ref: ef126587df400e5ed7db40712cc16eda680745a9
+          path: remotefm1
+          token: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Run local regression tests
         run: python3 -m unittest discover -s e1-dev/tests -v
 
@@ -195,11 +203,37 @@ jobs:
               } > /out/E1_DRUMD_BUILD_MANIFEST.txt
             '
 
+      - name: Build e1-remotefm1 headless panel host
+        run: |
+          set -eu
+          docker run --rm --platform linux/arm64 \
+            -v "$GITHUB_WORKSPACE/e1-dev":/src \
+            -v "$GITHUB_WORKSPACE/remotefm1":/rfm \
+            -v "$GITHUB_WORKSPACE/artifact":/out \
+            -w /src arm64v8/ubuntu@sha256:f4c51ba054967fd4b06715f1b67078efbe9ca152e8be98d8f3c1f4d08c6042f8 bash -lc '
+              set -eu
+              sed -i "s|http://archive.ubuntu.com/ubuntu|http://old-releases.ubuntu.com/ubuntu|g" /etc/apt/sources.list
+              sed -i "s|http://security.ubuntu.com/ubuntu|http://old-releases.ubuntu.com/ubuntu|g" /etc/apt/sources.list
+              apt-get -o Acquire::Check-Valid-Until=false update
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential file
+              CFLAGS="-O2 -std=gnu11 -Wall -Wextra -D_GNU_SOURCE"
+              gcc $CFLAGS -I/rfm/host/include -I/rfm/proto -I/rfm/firmware/src \
+                -o /out/e1-remotefm1 \
+                remote-fm1/e1_remotefm1.c \
+                /rfm/host/src/screen.c /rfm/host/src/codec.c /rfm/host/src/tiles_ref.c \
+                -lm -lpthread
+              file /out/e1-remotefm1
+              readelf -h /out/e1-remotefm1 | grep -E "Machine:|Type:"
+              maxv=$(objdump -T /out/e1-remotefm1 | grep -o "GLIBC_[0-9.]*" | sed "s/GLIBC_//" | sort -V | tail -1)
+              echo "e1-remotefm1 max glibc=$maxv"
+              [ "$maxv" = "$(printf "%s\n%s\n" "$maxv" "2.26" | sort -V | head -1)" ]
+            '
+
       - name: Gate and package aarch64 binaries
         run: |
           set -eu
           cd "$GITHUB_WORKSPACE/artifact"
-          sha256sum e1ftpd e1webd e1rs drumd > SHA256SUMS
+          sha256sum e1ftpd e1webd e1rs drumd e1-remotefm1 > SHA256SUMS
           sha256sum -c SHA256SUMS
           ls -l
 
@@ -212,6 +246,7 @@ jobs:
             artifact/e1webd
             artifact/e1rs
             artifact/drumd
+            artifact/e1-remotefm1
             artifact/SHA256SUMS
             artifact/E1_BUILD_MANIFEST.txt
             artifact/E1_DRUMD_BUILD_MANIFEST.txt

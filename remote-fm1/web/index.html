@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>RemoteFM1 · E1 无头面板</title>
+<style>
+body{margin:0;background:#0a1016;color:#cfe4ef;font:14px system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;min-height:100vh}
+header{width:100%;padding:10px 14px;box-sizing:border-box;background:#121c26;border-bottom:1px solid #284050;display:flex;justify-content:space-between;align-items:center}
+canvas{width:min(96vw,480px);height:min(96vw,480px);image-rendering:pixelated;touch-action:none;border:1px solid #284050;margin-top:12px;background:#000}
+#bar{margin-top:10px;font-size:12px;color:#7fa0b4}
+#msg{margin-top:6px;font-size:12px;color:#e0a850;min-height:18px}
+button{margin-top:10px;background:#1c2e3c;color:#cfe4ef;border:1px solid #3a5a70;border-radius:6px;padding:6px 12px;font-size:12px}
+</style>
+</head>
+<body>
+<header><strong>RemoteFM1 · E1 Headless</strong><span id="conn">连接中…</span></header>
+<canvas id="c" width="240" height="240"></canvas>
+<div id="bar">点按琴键或旋钮以控制</div>
+<div id="msg"></div>
+<button id="stop">停止引擎</button>
+<script>
+const Q = new URLSearchParams(location.search);
+const TOK = Q.get('token') || '';
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const img = ctx.createImageData(240, 240);
+const shadow = new Uint8Array(240 * 240 * 2);       // BE RGB565, PROTOCOL section 3
+let frames = 0, errs = 0, lastKey = -1;
+
+function put(px, hi, lo) {
+  shadow[px * 2] = hi;
+  shadow[px * 2 + 1] = lo;
+}
+function paint() {
+  for (let p = 0; p < 240 * 240; p++) {
+    const hi = shadow[p * 2], lo = shadow[p * 2 + 1], o = p * 4;
+    img.data[o] = ((hi >> 3) & 31) * 255 / 31;
+    img.data[o + 1] = (((hi & 7) << 3) | ((lo >> 5) & 7)) * 255 / 63;
+    img.data[o + 2] = (lo & 31) * 255 / 31;
+    img.data[o + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+function applyTiles(b) {
+  if (b.length < 4) { errs++; return; }
+  const flags = b[2], nrects = b[3];
+  let pos = 4;
+  for (let r = 0; r < nrects; r++) {
+    if (pos + 5 > b.length) { errs++; break; }
+    const x = b[pos], y = b[pos + 1], w = b[pos + 2], h = b[pos + 3], enc = b[pos + 4];
+    pos += 5;
+    if (w < 1 || h < 1 || x + w > 240 || y + h > 240) { errs++; break; }
+    if (enc === 0) {                                   // RAW
+      if (pos + 2 * w * h > b.length) { errs++; break; }
+      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+        put((y + j) * 240 + x + i, b[pos], b[pos + 1]); pos += 2;
+      }
+    } else if (enc === 1) {                            // FILL
+      if (pos + 2 > b.length) { errs++; break; }
+      for (let p = 0; p < w * h; p++) put((y + Math.floor(p / w)) * 240 + x + (p % w), b[pos], b[pos + 1]);
+      pos += 2;
+    } else if (enc === 2) {                            // PAL
+      if (pos + 1 > b.length) { errs++; break; }
+      const np = b[pos++];
+      if (np < 2 || np > 16) { errs++; break; }
+      const bpp = np <= 2 ? 1 : np <= 4 ? 2 : 4;
+      const rowbytes = (w * bpp + 7) >> 3;
+      if (pos + 2 * np + rowbytes * h > b.length) { errs++; break; }
+      const pal = b.subarray(pos, pos + 2 * np), idx = pos + 2 * np;
+      for (let j = 0; j < h; j++) {
+        const row = idx + j * rowbytes;
+        for (let i = 0; i < w; i++) {
+          const bit = i * bpp;
+          const v = (b[row + (bit >> 3)] >> (8 - bpp - (bit & 7))) & ((1 << bpp) - 1);
+          if (v >= np) { errs++; break; }
+          put((y + j) * 240 + x + i, pal[v * 2], pal[v * 2 + 1]);
+        }
+      }
+      pos += 2 * np + rowbytes * h;
+    } else if (enc === 3) {                            // RLE
+      let done = 0, total = w * h;
+      while (done < total) {
+        if (pos + 3 > b.length) { errs++; break; }
+        const len = b[pos] + 1;
+        if (done + len > total) { errs++; break; }
+        for (let k = 0; k < len; k++, done++)
+          put((y + Math.floor(done / w)) * 240 + x + (done % w), b[pos + 1], b[pos + 2]);
+        pos += 3;
+      }
+    } else if (enc === 4) {                            // COPY
+      if (pos + 2 > b.length) { errs++; break; }
+      const sx = b[pos], sy = b[pos + 1]; pos += 2;
+      if (sx + w > 240 || sy + h > 240) { errs++; break; }
+      const tile = new Uint8Array(2 * w * h);
+      for (let j = 0; j < h; j++)
+        tile.set(shadow.subarray(2 * ((sy + j) * 240 + sx), 2 * ((sy + j) * 240 + sx + w)), 2 * w * j);
+      for (let j = 0; j < h; j++)
+        shadow.set(tile.subarray(2 * w * j, 2 * w * (j + 1)), 2 * ((y + j) * 240 + x));
+    } else { errs++; break; }
+  }
+  if (flags & 1) { frames++; paint(); }
+}
+function send(body) {
+  fetch('/event?token=' + encodeURIComponent(TOK), {
+    method: 'POST',
+    headers: {'Content-Type': 'application/x-www-form-urlencoded', 'X-E1-Request': '1'},
+    body: body
+  }).catch(e => { document.getElementById('msg').textContent = String(e); });
+}
+function keyAt(x, y) {
+  if (y < 144 || y > 224) return -1;
+  const oct = x < 120 ? 0 : 1;
+  const white = [0, 13, 26, 39, 52, 65, 78, 91];
+  const black = [1, 1, 0, 1, 1, 1, 0, 0];
+  const lx = x - 18 - oct * 104;
+  if (lx < 0 || lx >= 104) return -1;
+  for (let s = 0; s < 7; s++)
+    if (black[s] && lx >= white[s] + 10 && lx < white[s] + 18 && y < 192)
+      return oct * 8 + s;
+  for (let s = 0; s < 8; s++)
+    if (lx >= white[s] && lx < white[s] + 12)
+      return oct * 8 + s;
+  return -1;
+}
+function knobAt(x, y) {
+  if (y < 32 || y > 64) return -1;
+  for (let i = 0; i < 7; i++) {
+    const cx = 24 + i * 32;
+    if (x >= cx - 12 && x <= cx + 12) return i;
+  }
+  return -1;
+}
+let downKey = -1;
+canvas.addEventListener('pointerdown', e => {
+  const r = canvas.getBoundingClientRect();
+  const x = (e.clientX - r.left) * 240 / r.width, y = (e.clientY - r.top) * 240 / r.height;
+  const k = keyAt(x, y);
+  if (k >= 0) { downKey = k; send('key=' + k + '&down=1'); return; }
+  const n = knobAt(x, y);
+  if (n >= 0) {
+    const val = Math.max(0, Math.min(127, Math.round((x - (24 + n * 32) + 11) * 127 / 22)));
+    send('knob=' + n + '&val=' + val);
+  }
+});
+canvas.addEventListener('pointerup', () => {
+  if (downKey >= 0) { send('key=' + downKey + '&down=0'); downKey = -1; }
+});
+canvas.addEventListener('pointercancel', () => {
+  if (downKey >= 0) { send('key=' + downKey + '&down=0'); downKey = -1; }
+});
+document.getElementById('stop').addEventListener('click', () => {
+  fetch('/api/remotefm?csrf=' + encodeURIComponent(TOK), {
+    method: 'POST',
+    headers: {'Content-Type':'application/x-www-form-urlencoded', 'X-E1-Request':'1'},
+    body: 'action=stop'
+  }).then(() => { document.getElementById('msg').textContent = '已请求停止'; });
+});
+if (!TOK) {
+  document.getElementById('msg').textContent = '缺少 token，请从启动器 QR 链接进入';
+} else {
+  const es = new EventSource('/stream?token=' + encodeURIComponent(TOK));
+  es.addEventListener('open', () => { document.getElementById('conn').textContent = '已连接'; });
+  es.addEventListener('tiles', e => {
+    const hex = e.data || '';
+    const b = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < b.length; i++) b[i] = parseInt(hex.substr(i * 2, 2), 16);
+    applyTiles(b);
+  });
+  es.addEventListener('error', () => { document.getElementById('conn').textContent = '重连中…'; });
+  setInterval(() => {
+    fetch('/status?token=' + encodeURIComponent(TOK)).then(r => r.json()).then(d => {
+      document.getElementById('bar').textContent =
+        '帧 ' + frames + ' · 事件 ' + d.events + ' · 解码错 ' + errs + ' / ' + d.decode_errs;
+    }).catch(() => {});
+  }, 3000);
+}
+</script>
+</body>
+</html>

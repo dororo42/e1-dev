@@ -1945,6 +1945,17 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertNotIn('kill "$KEEP_PID"', run)
         self.assertNotIn('wait "$KEEP_PID"', run)
 
+    def test_remote_fm1_headless_build(self):
+        src = (REPO / "remote-fm1" / "e1_remotefm1.c").read_text()
+        html = (REPO / "remote-fm1" / "web" / "index.html").read_text()
+        wf = (REPO / ".github" / "workflows" / "build-picoloop-e1.yml").read_text()
+        self.assertIn("rfm_screen_encode", src)
+        self.assertIn("rfm_tiles_apply", src)
+        self.assertIn("event: tiles", src)
+        self.assertIn("applyTiles", html)
+        self.assertIn("e1-remotefm1", wf)
+        self.assertIn("ef126587df400e5ed7db40712cc16eda680745a9", wf)
+
     def test_drumd_alsa_avail_scheduling(self):
         src = (REPO / "drum" / "drumd.c").read_text()
         self.assertIn("snd_pcm_avail_update(pcm)", src)
