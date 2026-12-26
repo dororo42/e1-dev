@@ -1945,6 +1945,20 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertNotIn('kill "$KEEP_PID"', run)
         self.assertNotIn('wait "$KEEP_PID"', run)
 
+    def test_remote_fm1_launcher_and_api(self):
+        api = (REPO / "e1web" / "api.sh").read_text()
+        ctl = (REPO / "e1web" / "remotefmctl.sh").read_text()
+        qml = (REPO / "launcher" / "qml" / "main.qml").read_text()
+        home = (REPO / "launcher" / "qml" / "pages" / "HomePage.qml").read_text()
+        targets = (REPO / "launcher" / "install" / "targets.conf").read_text()
+        self.assertIn("/api/remotefm)", api)
+        self.assertIn("remotefmctl.sh", api)
+        self.assertIn("E1_RFM_PORT=", ctl)
+        self.assertIn("function remoteFmToggle()", qml)
+        self.assertIn("signal remoteFmClicked()", home)
+        self.assertIn("e1web/remotefmctl.sh|", targets)
+        self.assertIn("remote-fm1/web/index.html|", targets)
+
     def test_remote_fm1_headless_build(self):
         src = (REPO / "remote-fm1" / "e1_remotefm1.c").read_text()
         html = (REPO / "remote-fm1" / "web" / "index.html").read_text()

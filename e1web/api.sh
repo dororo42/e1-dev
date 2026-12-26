@@ -1205,6 +1205,16 @@ case "$path" in
         lan_write_ok || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_origin_or_request"}'; exit 0; }
         has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
         ;;
+    /api/remotefm)
+        if [ "$method" = GET ]; then
+            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
+        elif [ "$method" = POST ]; then
+            lan_write_ok || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_origin_or_request"}'; exit 0; }
+            has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
+        else
+            reply '405' 'text/plain' 'method not allowed'; exit 0
+        fi
+        ;;
     /api/poweroff)
         # Destructive: stop the web services and power the device off.  Local
         # writes are already gated by CSRF; the launcher sends the same token.
@@ -1827,6 +1837,8 @@ $lrest"
         esac
         case "$laction" in
             start)
+                # RemoteFM1 owns the BLE-MIDI FIFO; free it before starting an engine.
+                [ -x "$BASE/remotefmctl.sh" ] && sh "$BASE/remotefmctl.sh" stop >/dev/null 2>&1 || :
                 case "$lmode" in
                     drum)
                         if launch_drum_pid >/dev/null; then
@@ -2789,6 +2801,31 @@ $lrest"
         ;;
     /api/adb)
         usb_adb_reply
+        ;;
+    /api/remotefm)
+        raction=$(printf '%s' "$body_in&$query" | tr '&' '\n' | sed -n 's/^action=//p' | head -1 | tr -d '\r')
+        case "$raction" in start|stop) ;; *) raction=status ;; esac
+        [ "$raction" = start ] && wait_launch_ip >/dev/null
+        rout=$(sh "$BASE/remotefmctl.sh" "$raction" 2>&1) || rstat=$?
+        rget() { printf '%s\n' "$rout" | sed -n "s/^$1=//p" | head -1 | tr -d '\r'; }
+        rrun=false
+        [ "$(rget running)" = 1 ] && rrun=true
+        rpid=$(rget pid)
+        case "$rpid" in ''|*[!0-9]*) rpid=0 ;; esac
+        rport=$(rget port)
+        case "$rport" in ''|*[!0-9]*) rport=18098 ;; esac
+        rurl=$(rget url)
+        [ "$rrun" = true ] || rurl=
+        rerr=$(rget error)
+        rok=true
+        if [ "${rstat:-0}" -ne 0 ]; then
+            rok=false
+            [ -n "$rerr" ] || rerr=remotefm_failed
+        fi
+        reply '200' 'application/json; charset=utf-8' \
+            "$(printf '{"ok":%s,"running":%s,"pid":%s,"port":%s,"url":"%s","error":"%s","activity":%s}' \
+                "$rok" "$rrun" "$rpid" "$rport" "$(json_escape "$rurl")" \
+                "$(json_escape "$rerr")" "$(activity_now)")"
         ;;
     /api/poweroff)
         # Answer before anything goes down.  The stop+sync+poweroff helper runs

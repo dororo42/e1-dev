@@ -145,6 +145,99 @@ Window {
     property string padwolfErr: ""
     property int padwolfPort: 18091
 
+    // ---- RemoteFM1 headless panel host (home row) ----
+    // E1 runs e1-remotefm1 in the background; the LAN browser renders its
+    // 240x240 panel from TILES over SSE and sends key/knob events back.
+    property bool remoteFmRunning: false
+    property bool remoteFmBusy: false
+    property bool remoteFmGetting: false
+    property string remoteFmErr: ""
+    property string remoteFmUrl: ""
+    property int remoteFmPort: 18098
+
+
+    function remoteFmLabel() {
+        if (win.remoteFmBusy) return win.remoteFmRunning ? "停止中…" : "启动中…";
+        if (win.remoteFmRunning) return "运行中";
+        return win.remoteFmErr !== "" ? "失败" : "未启动";
+    }
+    function remoteFmColor() {
+        if (win.remoteFmBusy) return "#ffd60a";
+        if (win.remoteFmRunning) return "#35e07a";
+        if (win.remoteFmErr !== "") return "#ff8888";
+        return "#8fa3b5";
+    }
+    function remoteFmAddr() {
+        if (win.remoteFmRunning && win.remoteFmUrl !== "") {
+            splitUrl(win.remoteFmUrl)
+            return win.urlHost.replace(/^https?:\/\//, "")
+        }
+        return ":" + win.remoteFmPort;
+    }
+    function remoteFmApply(j) {
+        if (!ApiGen.stateSchema(j)) return;
+        if (j.activity !== undefined) win.noteNet(j.activity);
+        if (j.running !== undefined) win.remoteFmRunning = !!j.running;
+        if (j.url !== undefined) win.remoteFmUrl = j.url || "";
+        if (j.ok === false && j.error) win.remoteFmErr = j.error;
+        else if (j.ok !== undefined) win.remoteFmErr = "";
+    }
+    function remoteFmGet() {
+        if (remoteFmGetting) return;
+        remoteFmGetting = true;
+        var gen = ApiGen.getToken("remotefm");
+        var x = new XMLHttpRequest();
+        x.timeout = 8000;
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            remoteFmGetting = false;
+            if (!ApiGen.getFresh("remotefm", gen)) return;
+            if (x.status !== 200) { win.remoteFmErr = "无法连接本机服务"; return; }
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { win.remoteFmErr = "响应格式错误"; return; }
+            remoteFmApply(j);
+        };
+        x.open("GET", "http://127.0.0.1:18080/api/remotefm?token=" + T.TOK +
+               "&t=" + Date.now(), true);
+        x.send();
+    }
+    function remoteFmToggle() {
+        win.resetIdle();
+        if (win.remoteFmBusy || win.busy) return;
+        win.remoteFmBusy = true;
+        var guard = ApiGen.startPost("remotefm");
+        win.remoteFmErr = "";
+        var act = win.remoteFmRunning ? "stop" : "start";
+        var x = new XMLHttpRequest();
+        x.timeout = 25000;
+        x.ontimeout = function () {
+            win.remoteFmBusy = false;
+            if (!guard.finish()) return;
+            win.remoteFmErr = "控制口 25 秒未响应，再点一次即可确认";
+            setStatus("状态：" + win.remoteFmErr, "busy");
+        };
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            if (!win) return;
+            win.remoteFmBusy = false;
+            if (!guard.finish()) return;
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { win.remoteFmErr = "响应格式错误"; return; }
+            if (!ApiGen.stateSchema(j)) { win.remoteFmErr = "响应格式错误"; return; }
+            remoteFmApply(j);
+            if (!j.ok) {
+                setStatus("状态：RemoteFM1 操作失败：" + (j.error || "unknown"), "err");
+                return;
+            }
+            setStatus(win.remoteFmRunning ? "状态：RemoteFM1 运行中" : "状态：RemoteFM1 已停止",
+                      win.remoteFmRunning ? "ok" : "idle");
+        };
+        x.open("POST", "http://127.0.0.1:18080/api/remotefm?csrf=" + T.TOK, true);
+        x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        x.setRequestHeader("X-E1-Request", "1");
+        x.send("action=" + act);
+    }
+
     // ---- drum / synth launch state (home + tools rows) ----
     // launchAction/launchMode describe the request in flight so each row can
     // show its own 启动中/停止中 instead of a shared status line.  drumErr and
@@ -1345,6 +1438,7 @@ Window {
         if (page === 0 && !shuffleBusy && !shuffleWaiting) shuffleGet();
         if (page === 0 && !vmpcBusy) vmpcGet();
         if (page === 0 && !padwolfBusy) padwolfGet();
+        if (page === 0 && !remoteFmBusy) remoteFmGet();
     }
 
     // Poll FTP / Reader / ShuffleDrummer / VMPC / Padwolf status: besides the
@@ -1363,6 +1457,7 @@ Window {
             if (!win.shuffleBusy) win.shuffleGet()
             if (!win.vmpcBusy) win.vmpcGet()
             if (!win.padwolfBusy) win.padwolfGet()
+            if (!win.remoteFmBusy) win.remoteFmGet()
         }
     }
 
@@ -1582,6 +1677,11 @@ Window {
             onShuffleClicked: { win.resetIdle(); win.shuffleToggle() }
             onVmpcClicked: { win.resetIdle(); win.vmpcToggle() }
             onPadwolfClicked: { win.resetIdle(); win.padwolfToggle() }
+            onRemoteFmClicked: win.remoteFmToggle()
+            remoteFmStatus: win.remoteFmLabel()
+            remoteFmColor: win.remoteFmColor()
+            remoteFmAddr: win.remoteFmAddr()
+            remoteFmAddrColor: win.addrColorFromStatus(win.remoteFmColor())
             onActivity: win.resetIdle()
         }
 

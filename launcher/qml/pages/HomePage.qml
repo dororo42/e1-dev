@@ -5,8 +5,8 @@ import "../components"
 // only draws one row per project: name on the left, state on the right, same
 // geometry and highlight rules as the right-swipe tools page.  Tapping a row
 // starts the program, tapping it again stops it (main.qml owns the toggle).
-// Four rows share the 320x320 panel: header at 8/36, rows 52..278 (52 px
-// tall, 6 px apart), idle caption above the bottom edge.
+// Five rows share the 320x320 panel: header at 8/36, rows 48..284 (44 px
+// tall, 4 px apart), idle caption above the bottom edge.
 Item {
     id: homeRoot
     property bool actionsEnabled: true
@@ -30,6 +30,10 @@ Item {
     property color padwolfColor: "#8fa3b5"
     property string padwolfAddr: ":18091"
     property color padwolfAddrColor: "#6b8296"
+    property string remoteFmStatus: "未启动"
+    property color remoteFmColor: "#8fa3b5"
+    property string remoteFmAddr: ":18098"
+    property color remoteFmAddrColor: "#6b8296"
     property bool idleOn: false
     property string idleText: ""
 
@@ -37,6 +41,7 @@ Item {
     signal shuffleClicked()
     signal vmpcClicked()
     signal padwolfClicked()
+    signal remoteFmClicked()
     signal activity()
 
     TapArea {
@@ -67,8 +72,8 @@ Item {
     }
 
     Rectangle {
-        x: 12; y: 52
-        width: 296; height: 52; radius: 8
+        x: 12; y: 48
+        width: 296; height: 44; radius: 8
         color: maD.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (drumStatus === "运行中"
@@ -82,7 +87,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             text: "Drummer"
             color: "#e6f0f6"
-            font.pixelSize: 22
+            font.pixelSize: 19
             font.bold: true
         }
         Column {
@@ -107,7 +112,7 @@ Item {
                 horizontalAlignment: Text.AlignRight
                 text: drumAddr
                 color: drumAddrColor
-                font.pixelSize: 17
+                font.pixelSize: 15
                 font.bold: true
                 elide: Text.ElideRight
             }
@@ -123,8 +128,8 @@ Item {
     }
 
     Rectangle {
-        x: 12; y: 110
-        width: 296; height: 52; radius: 8
+        x: 12; y: 96
+        width: 296; height: 44; radius: 8
         color: maV.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (vmpcStatus === "运行中"
@@ -138,7 +143,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             text: "VMPC"
             color: "#e6f0f6"
-            font.pixelSize: 22
+            font.pixelSize: 19
             font.bold: true
         }
         Column {
@@ -163,7 +168,7 @@ Item {
                 horizontalAlignment: Text.AlignRight
                 text: vmpcAddr
                 color: vmpcAddrColor
-                font.pixelSize: 17
+                font.pixelSize: 15
                 font.bold: true
                 elide: Text.ElideRight
             }
@@ -179,8 +184,8 @@ Item {
     }
 
     Rectangle {
-        x: 12; y: 168
-        width: 296; height: 52; radius: 8
+        x: 12; y: 144
+        width: 296; height: 44; radius: 8
         color: maSh.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (shuffleStatus === "运行中"
@@ -194,7 +199,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             text: "ShuffleDrummer"
             color: "#e6f0f6"
-            font.pixelSize: 22
+            font.pixelSize: 19
             font.bold: true
         }
         Column {
@@ -219,7 +224,7 @@ Item {
                 horizontalAlignment: Text.AlignRight
                 text: shuffleAddr
                 color: shuffleAddrColor
-                font.pixelSize: 17
+                font.pixelSize: 15
                 font.bold: true
                 elide: Text.ElideRight
             }
@@ -235,8 +240,8 @@ Item {
     }
 
     Rectangle {
-        x: 12; y: 226
-        width: 296; height: 52; radius: 8
+        x: 12; y: 192
+        width: 296; height: 44; radius: 8
         color: maP.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (padwolfStatus === "运行中"
@@ -250,7 +255,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             text: "Padwolf"
             color: "#e6f0f6"
-            font.pixelSize: 22
+            font.pixelSize: 19
             font.bold: true
         }
         Column {
@@ -275,7 +280,7 @@ Item {
                 horizontalAlignment: Text.AlignRight
                 text: padwolfAddr
                 color: padwolfAddrColor
-                font.pixelSize: 17
+                font.pixelSize: 15
                 font.bold: true
                 elide: Text.ElideRight
             }
@@ -287,6 +292,62 @@ Item {
             onActivity: homeRoot.activity()
             onContact: homeRoot.contact(down)
             onTapped: homeRoot.padwolfClicked()
+        }
+    }
+
+    Rectangle {
+        x: 12; y: 240
+        width: 296; height: 44; radius: 8
+        color: maR.pressed ? "#1d2a36" : "#12181f"
+        border.width: 1
+        border.color: (remoteFmStatus === "运行中"
+                       || remoteFmStatus === "启动中…" || remoteFmStatus === "停止中…")
+                      ? "#2e5d43" : "#22303d"
+
+        Text {
+            objectName: "remoteFmName"
+            anchors.left: parent.left
+            anchors.leftMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            text: "RemoteFM1"
+            color: "#e6f0f6"
+            font.pixelSize: 19
+            font.bold: true
+        }
+        Column {
+            objectName: "remoteFmRight"
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+            width: Math.min(Math.max(remoteFmState.implicitWidth, remoteFmPort.implicitWidth), 92)
+            Text {
+                id: remoteFmState
+                width: parent.width
+                horizontalAlignment: Text.AlignRight
+                text: remoteFmStatus
+                color: remoteFmColor
+                font.pixelSize: 11
+                elide: Text.ElideRight
+            }
+            Text {
+                id: remoteFmPort
+                width: parent.width
+                horizontalAlignment: Text.AlignRight
+                text: remoteFmAddr
+                color: remoteFmAddrColor
+                font.pixelSize: 15
+                font.bold: true
+                elide: Text.ElideRight
+            }
+        }
+        TapArea {
+            id: maR
+            anchors.fill: parent
+            tapAllowed: homeRoot.actionsEnabled
+            onActivity: homeRoot.activity()
+            onContact: homeRoot.contact(down)
+            onTapped: homeRoot.remoteFmClicked()
         }
     }
 

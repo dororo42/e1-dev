@@ -424,9 +424,9 @@ Item {
             verify(pn.parent.y + pn.parent.height <= 320 - 24,
                    "padwolf row eats the idle caption band: bottom=" +
                    (pn.parent.y + pn.parent.height))
-            // Same geometry as the other rows.
+            // Same geometry as the other rows (5 rows share 320px now).
             compare(pn.parent.width, 296)
-            compare(pn.parent.height, 52)
+            compare(pn.parent.height, 44)
             verify(pr.x + pr.width <= 280.5, "padwolf right block overflows row")
             verify(pn.x + pn.width <= pr.x + 0.5, "padwolf name overlaps address")
             verify(pr.height > 20, "padwolf right block must stack two lines")
@@ -514,6 +514,34 @@ Item {
             app.volRepeating = true
             app.vmpcRunning = false
             compare(app.volRepeating, false, "VMPC stop must stop volume repeat")
+        }
+        function test_remote_fm_state_and_addr() {
+            createApp()
+            app.remoteFmApply(null)
+            compare(app.remoteFmRunning, false)
+            compare(app.remoteFmAddr(), ":18098")
+            app.remoteFmApply({ok:true, running:true,
+                               url:"http://192.168.2.194:18098/?token=secret"})
+            compare(app.remoteFmRunning, true)
+            compare(app.remoteFmAddr(), "192.168.2.194:18098", "host only, never token")
+            compare(app.remoteFmLabel(), "运行中")
+            app.remoteFmApply({ok:true, running:false})
+            compare(app.remoteFmAddr(), ":18098")
+        }
+        function test_home_page_five_rows() {
+            var c = Qt.createComponent("qml/pages/HomePage.qml")
+            compare(c.status, Component.Ready, c.errorString())
+            var hp = c.createObject(null, {width:320, height:320,
+                drumStatus:"运行中", drumAddr:":18080",
+                remoteFmStatus:"运行中", remoteFmAddr:"192.168.2.194:18098"})
+            verify(hp !== null)
+            wait(150)
+            var rn = findChild(hp, "remoteFmName"), rr = findChild(hp, "remoteFmRight")
+            verify(rn && rr, "remoteFm row name/right must exist")
+            verify(rr.x + rr.width <= 280.5, "remoteFm right block overflows row")
+            verify(rn.x + rn.width <= rr.x + 0.5, "remoteFm name overlaps address")
+            verify(rr.height > 20, "remoteFm right block must stack two lines")
+            hp.destroy(); wait(30)
         }
         function test_idle_clamps_future_activity_and_recovers_clock_jumps() {
             createApp()
