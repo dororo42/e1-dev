@@ -2525,3 +2525,10 @@ sh: write error: Device or resource busy
 - `.github/workflows/build-picoloop-e1.yml`：drumd 容器固定 `arm64v8/ubuntu@sha256:f4c51ba054967fd4b06715f1b67078efbe9ca152e8be98d8f3c1f4d08c6042f8`；生成并上传 `E1_BUILD_MANIFEST.txt` 与 `E1_DRUMD_BUILD_MANIFEST.txt`。
 - 可复现性声明由“完全 pin”改为准确表述：base digest + oldcrt hash + Rust 版本固定，apt 版本记入清单而非逐包 pin，不承诺跨 apt 更新字节一致。
 - CI `51902565734` 全绿（期间修正 Dockerfile RUN 续行与 `bash -lc '...'` 内单引号/变量展开两处问题）；产物 `sha256sum -c SHA256SUMS` 全通过，且与设备已部署二进制逐字节一致：`e1webd=db1eb295`、`e1rs=f8b6e767`、`drumd=30ba7f30`（`e1ftpd=bb8e7d55`）。
+
+## 2026-12-26 · P1-16 安装器持久事务与启动链恢复（tree 5c784e5）
+
+- `launcher/install/install.sh`：备份 `plan.tsv` 增加 `old_sha` 列并在恢复前校验；替换前写并 sync `userdata/e1-install-txn/pending`（含 backup 路径）与逐文件 `progress.tsv`；新增 `recover_pending()` 与 `install.sh --recover` 入口；安装开始自动处理未决事务；EXIT 失败回滚与成功后清理 pending；SIGKILL 后锁持有者 PID 已死时允许恢复/重装立即接管（活进程仍拒绝）。
+- `launcher/install/selftest.sh`：3 个 SIGKILL 边界（1、中、末）+ `--recover` 全旧 + 重装全新 + 自动恢复用例；`SELFTEST_OK`；Python 164 项；CI `51906102158` 全绿。
+- 设备 boot hook v6 `3e278d59` 备份至 `/userdata/system/SogouE1.bak-20261226-1400-v6`，新 v7 `5e9fce16` 加入 `recover_install()`：启动器/原生之前检查 `pending`，按 `plan.tsv` 校验 `old_sha` 并整包恢复，清除 pending 后启动；当前无未决事务。
+- 真机断电持久性另做风险测试，主机 SIGKILL 模拟不替代掉电验证。
