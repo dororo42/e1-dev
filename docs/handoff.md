@@ -2605,3 +2605,13 @@ sh: write error: Device or resource busy
   3. **第二优先：E1 设备端独立固件选择页面**（音量加减键或触摸翻页选固件），它与网页端切换是两条独立路径，而不是「网页选好之后的后续操作」；
   4. **第三优先：网页端操控**（重要性往后排）。
 - 因此当前 `e1-remotefm1` 的演示面板与 TILES/SSE 仅作传输层占位；后续应先做网页端固件列表/切换（复用上游 `web/site` 固件浏览器 UI 与目录），再做 E1 设备端固件选择页面，最后才是网页操控。
+
+## 2026-12-26 · E1 本地固件库 + 网页端固件列表/切换/库更新（tree a27876c）
+
+- 按优先级第一项落地：E1 本地固件库 `/mnt/sdcard/e1-linux/e1web/remotefm1/`（`catalog.json` 63 项，`tiles.png` 66 张上游 240×240 缩略图压成 96px 可变高度瀑布流雪碧图，`fw/` 本地固件目录，`site.css`/`fw-browser.css` 上游 GPL-3.0-only 样式与 `LICENSES.txt` 署名）。
+- UI：上游 warm-dark 主题 + 瀑布流（`columns:5 136px`），缩略图下方名称居中，当前固件名称高亮；提供「固件库」「面板预览」「固件库更新」三页。
+- 网页端库更新（E1 无外网，浏览器拉取/选文件后 POST 落盘）：`POST /library/catalog`（浏览器从上游 GitHub 同步目录或导入 JSON）、`POST /library/tiles`（导入 PNG 雪碧图）、`POST /library/fw`（`X-E1-Fw-Id`/`X-E1-Fw-Format` 导入 `.rfm1`/`.fwsc` 到 `fw/`），`GET /library` 统计；`POST /firmware id=<id>` 切换当前固件并刷新 E1 面板主题，`GET /firmware` 返回目录与 `X-E1-Active-Firmware`。
+- C 侧修正：动态请求缓冲至 16MB、非阻塞写 `EAGAIN` 重试、静态路径去掉前导 `/`、逐体 TILES SSE 与 `note_activity` 保活保持。
+- 真机 E2E：静态资源全 200（含 52KB CSS、677KB 雪碧图）、切换 `fizz` 后 `/status.firmware=fizz`、SSE 10548 hex、`/library/catalog` 与 `/library/fw` 更新成功、`/fw/e2etest.rfm1` 回读一致、`/stop` 干净退出；CI `51949077217`、`51950013515`、`51951466883`、`51952393338`、`51953235764` 全绿，Python 169 项、安装版 QtTest `29+5 passed`。
+- 设备最终：`e1-remotefm1=2eac09df`、`index.html=a6064180`、`catalog.json=8ad12211`、`tiles.png=62130778`；测试后已停止。
+- 注意：当前切换更新 E1 面板状态/主题与本地库，**真实固件核心 runner（在 E1 上加载并执行 `.rfm1`/`.fwsc`）尚未接入**；E1 设备端独立固件选择页（音量键/触摸翻页）与网页操控仍排在其后。
