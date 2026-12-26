@@ -515,21 +515,69 @@ Item {
             app.vmpcRunning = false
             compare(app.volRepeating, false, "VMPC stop must stop volume repeat")
         }
-        function test_idle_rejects_future_net_and_rolls_back() {
+        function test_idle_clamps_future_activity_and_recovers_clock_jumps() {
             createApp()
             app.idleLimit = 300
             var now = Math.floor(Date.now() / 1000)
+            app.lastNet = 0
             app.noteNet(now + 3600)
-            compare(app.lastNet, 0, "future activity stamp must be ignored")
+            verify(app.lastNet >= now - 2 && app.lastNet <= now + 2,
+                   "future activity stamp must be clamped, not dropped")
             app.noteNet(now - 10)
-            compare(app.lastNet, now - 10)
+            verify(app.lastNet >= now - 2, "newer stamp must not be overwritten by older")
+            app.idleOn = true
             app.lastClock = now + 600
             app.lastTouch = now + 600
+            app.lastNet = 0
             app.idleLeft = 1
-            app.idleOn = true
             wait(1200)
             compare(app.exitRequested, false, "clock rollback must not force idle")
-            verify(app.idleLeft >= 298, "rollback must rebuild a full idle window")
+            verify(app.idleLeft >= 297, "rollback must rebuild a full idle window")
+            app.lastClock = now - 600
+            app.lastTouch = now - 600
+            app.lastNet = 0
+            app.idleLeft = 1
+            wait(1200)
+            compare(app.exitRequested, false, "clock forward jump must not force idle")
+            verify(app.idleLeft >= 297, "forward jump must rebuild a full idle window")
+            app.idleOn = false
+        }
+        function test_idle_uptime_step_rebuilds_baseline() {
+            createApp()
+            app.idleLimit = 300
+            app.noteUptime(1000)
+            app.idleOn = true
+            app.lastClock = Math.floor(Date.now() / 1000)
+            app.lastTouch = app.lastClock - 295
+            app.lastNet = 0
+            app.idleLeft = 5
+            app.noteUptime(1030)
+            compare(app.idleLeft, 300, "uptime/wall divergence must rebuild baseline")
+            app.idleOn = false
+        }
+        function test_idle_exit_confirmation_grace() {
+            createApp()
+            app.idleLimit = 300
+            app.idleOn = true
+            var now = Math.floor(Date.now() / 1000)
+            app.lastTouch = now - 305
+            app.lastNet = 0
+            app.lastClock = now
+            app.idleLeft = 0
+            wait(1200)
+            compare(app.exitRequested, false, "first expiry tick must only confirm")
+            app.noteNet(now)
+            compare(app.idleConfirm, 0, "activity during grace cancels pending exit")
+            app.lastTouch = now - 305
+            app.lastNet = 0
+            app.lastClock = Math.floor(Date.now() / 1000)
+            wait(1200)
+            compare(app.exitRequested, false, "activity reset restarts confirmation")
+            app.lastTouch = Math.floor(Date.now() / 1000) - 305
+            app.lastNet = 0
+            app.lastClock = Math.floor(Date.now() / 1000)
+            wait(2500)
+            compare(app.exitRequested, true, "confirmed expiry must return to native")
             app.idleOn = false
         }
     }

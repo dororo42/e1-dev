@@ -49,7 +49,10 @@ Window {
     property bool idleOn: true
     property double lastTouch: 0      // epoch seconds, local touch/key
     property double lastNet: 0        // epoch seconds, last LAN-side request
-    property double lastClock: 0      // last wall-clock sample for rollback detection
+    property double lastClock: 0      // last wall-clock sample for jump detection
+    property double lastUptime: 0     // last /proc/uptime sample (monotonic-ish)
+    property double wallAtUptime: 0   // wall clock at the last uptime sample
+    property int idleConfirm: 0       // consecutive seconds past the idle limit
     property alias volRepeating: volRepeat.running
     property alias confirmOpen: toolsPage.confirmOpen
 
@@ -647,6 +650,7 @@ Window {
         win.lastTouch = now;
         win.lastClock = now;
         win.idleLeft = win.idleLimit;
+        win.idleConfirm = 0;
     }
 
     function noteContact(down) {
@@ -690,8 +694,42 @@ Window {
     function noteNet(t) {
         var v = Number(t);
         if (!(v > 0)) return;
-        if (v > Math.floor(Date.now() / 1000) + 2) return;
-        if (v > win.lastNet) win.lastNet = v;
+        var now = Math.floor(Date.now() / 1000);
+        // A skewed writer can stamp the activity file slightly in the future.
+        // Dropping it made an active user time out; clamping to now keeps the
+        // activity honest without letting a bogus stamp freeze the timer.
+        if (v > now + 2) v = now;
+        if (v < now - 86400) return;   // stale file, not current use
+        if (v > win.lastNet) {
+            win.lastNet = v;
+            win.idleConfirm = 0;
+        }
+    }
+
+    // /api/radio carries /proc/uptime every 3 s.  If wall time and uptime
+    // diverge, the RTC/NTP stepped: rebuild the idle baseline instead of
+    // counting the step as user inactivity.
+    function noteUptime(u) {
+        var up = Number(u);
+        if (!(up > 0)) return;
+        var now = Math.floor(Date.now() / 1000);
+        if (win.lastUptime > 0 && win.wallAtUptime > 0) {
+            var dMono = up - win.lastUptime;
+            var dWall = now - win.wallAtUptime;
+            if (dMono < 0 || (dWall - dMono > 5) || (dMono - dWall > 5)) {
+                console.log("idle clock step wall=" + dWall + " uptime=" + dMono + ": rebuilding baseline");
+                win.lastTouch = now;
+                win.lastNet = 0;
+                win.lastClock = now;
+                win.idleLeft = win.idleLimit;
+                win.idleConfirm = 0;
+                win.lastUptime = up;
+                win.wallAtUptime = now;
+                return;
+            }
+        }
+        win.lastUptime = up;
+        win.wallAtUptime = now;
     }
 
     function idleText() {
@@ -1128,6 +1166,7 @@ Window {
 
     function radioApply(j) {
         if (!ApiGen.stateSchema(j) || !ApiGen.isPlainObject(j.wifi) || !ApiGen.isPlainObject(j.bt)) return;
+        if (j.uptime !== undefined) win.noteUptime(j.uptime);
         if (j.wifi.state !== undefined) win.wifiState = j.wifi.state;
         if (j.wifi.ssid !== undefined) win.wifiSsid = j.wifi.ssid;
         if (j.wifi.ip !== undefined) win.wifiIp = j.wifi.ip;
@@ -1401,12 +1440,13 @@ Window {
         onTriggered: {
             if (win.touchHeld || !win.pageSettled) { win.resetIdle(); return; }
             var now = Math.floor(Date.now() / 1000);
-            if (win.lastClock > 0 && now + 2 < win.lastClock) {
-                console.log("idle clock rollback " + win.lastClock + "->" + now + ": rebuilding baseline");
+            if (win.lastClock > 0 && (now + 5 < win.lastClock || now - 5 > win.lastClock)) {
+                console.log("idle clock jump " + win.lastClock + "->" + now + ": rebuilding baseline");
                 win.lastTouch = now;
                 win.lastNet = 0;
                 win.lastClock = now;
                 win.idleLeft = win.idleLimit;
+                win.idleConfirm = 0;
                 return;
             }
             win.lastClock = now;
@@ -1415,9 +1455,15 @@ Window {
             var used = now - last;
             win.idleLeft = win.idleLimit - used;
             if (win.idleLeft <= 0) {
+                // Give the 3 s radio / 8 s status poll a 2 s confirmation
+                // window so a tap or LAN action in flight is not lost.
+                win.idleConfirm++;
+                if (win.idleConfirm < 2) return;
                 console.log("idle " + win.idleLimit + "s reached: returning to native" +
                             " (touch=" + win.lastTouch + " net=" + win.lastNet + " now=" + now + ")")
                 win.requestNative("idle")
+            } else {
+                win.idleConfirm = 0;
             }
         }
     }

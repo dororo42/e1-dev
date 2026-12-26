@@ -289,11 +289,15 @@ radio_json() {
     rb_mock=$(radio_mock bt)
     if [ -n "$rb_mock" ]; then rb=$rb_mock; fi
 
+    # uptime is a monotonic-ish clock the launcher can cross-check against
+    # Date.now() so an RTC/NTP step cannot trigger a false idle timeout.
+    ru=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || :)
+    case "$ru" in ''|*[!0-9]*) ru=0 ;; esac
     reply '200' 'application/json; charset=utf-8' \
-        "$(printf '{"ok":true,"wifi":{"state":"%s","iface":"wlan0","ip":"%s","ssid":"%s"},"bt":{"state":"%s","hci":%s,"daemon":%s,"mac":"%s","connected":"%s","name":"%s"},"activity":%s}' \
+        "$(printf '{"ok":true,"wifi":{"state":"%s","iface":"wlan0","ip":"%s","ssid":"%s"},"bt":{"state":"%s","hci":%s,"daemon":%s,"mac":"%s","connected":"%s","name":"%s"},"activity":%s,"uptime":%s}' \
             "$rw" "$(json_escape "$rw_ip")" "$(json_escape "$rw_ssid")" \
             "$rb" "$rb_hci" "$rb_daemon" "$rb_mac" "$(json_escape "$rb_conn")" \
-            "$(json_escape "$rb_name")" "$(activity_now)")"
+            "$(json_escape "$rb_name")" "$(activity_now)" "$ru")"
 }
 
 is_mac() {

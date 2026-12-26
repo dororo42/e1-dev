@@ -44,6 +44,7 @@ function stateSchema(j) {
         j.readwrite !== 0 && j.readwrite !== 1) return false;
     if (j.gain !== undefined && (typeof j.gain !== "number" || !isFinite(j.gain))) return false;
     if (j.activity !== undefined && (typeof j.activity !== "number" || !isFinite(j.activity))) return false;
+    if (j.uptime !== undefined && (typeof j.uptime !== "number" || !isFinite(j.uptime))) return false;
     if (j.error !== undefined && typeof j.error !== "string") return false;
     if (j.detail !== undefined && typeof j.detail !== "string") return false;
     return true;

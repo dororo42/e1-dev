@@ -32,6 +32,8 @@ Item {
             verify(ApiGen.isPlainObject({}))
             verify(ApiGen.stateSchema({ok: true, running: false, gain: 80, activity: 123}))
             verify(ApiGen.stateSchema({ok: true, running: true, readwrite: 0}))
+            verify(ApiGen.stateSchema({ok: true, activity: 123, uptime: 456}))
+            verify(!ApiGen.stateSchema({uptime: "456"}))
             verify(!ApiGen.stateSchema(null))
             verify(!ApiGen.stateSchema([]))
             verify(!ApiGen.stateSchema({running: "false"}))
