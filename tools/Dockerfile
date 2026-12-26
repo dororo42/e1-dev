@@ -94,14 +94,14 @@ ENV E1_RUST_TOOLCHAIN=$RUST_TC
 # Record every toolchain input that is not pinned to an exact version.  The CI
 # copies this file into the artifact so a deployed binary can be traced back to
 # the exact apt package versions used to build it.
-RUN set -eu; {
-    echo "base_image=ubuntu@${UBUNTU_DIGEST}"
-    echo "oldcrt_url=${OLDCRT_URL}"
-    echo "oldcrt_sha256=${OLDCRT_SHA256}"
-    echo "rust_toolchain=${RUST_TC}"
-    rustc --version
-    aarch64-linux-gnu-gcc --version | head -1
-    dpkg-query -W -f='deb ${Package} ${Version} ${Architecture}\n' | LC_ALL=C sort
+RUN set -eu; { \
+    echo "base_image=ubuntu@${UBUNTU_DIGEST}"; \
+    echo "oldcrt_url=${OLDCRT_URL}"; \
+    echo "oldcrt_sha256=${OLDCRT_SHA256}"; \
+    echo "rust_toolchain=${RUST_TC}"; \
+    rustc --version; \
+    aarch64-linux-gnu-gcc --version | head -1; \
+    dpkg-query -W -f='deb ${Package} ${Version} ${Architecture}\n' | LC_ALL=C sort; \
 } > /opt/e1-build-manifest.txt
 
 WORKDIR /src
