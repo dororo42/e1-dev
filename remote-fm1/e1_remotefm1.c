@@ -758,12 +758,15 @@ static void handle_client(client_t *c)
             snprintf(name, sizeof name, "fw/%s.%s", id, fmt);
             if (write_atomic(name, (const uint8_t *)(c->buf + body_off), n)) {
                 char ver[64] = "", sha[80] = "", mp[320], meta[256];
-                if (get_header(c->buf, "X-E1-Fw-Version:", ver, sizeof ver) ||
-                    get_header(c->buf, "X-E1-Fw-SHA256:", sha, sizeof sha)) {
+                {
+                    int hv = get_header(c->buf, "X-E1-Fw-Version:", ver, sizeof ver);
+                    int hs = get_header(c->buf, "X-E1-Fw-SHA256:", sha, sizeof sha);
+                    if (hv || hs) {
                     snprintf(mp, sizeof mp, "fw/%s.meta", id);
                     snprintf(meta, sizeof meta, "{\"id\":\"%s\",\"version\":\"%s\",\"sha256\":\"%s\",\"bytes\":%zu}\n",
                              id, ver, sha, n);
                     write_atomic(mp, (const uint8_t *)meta, strlen(meta));
+                    }
                 }
                 char out[160];
                 snprintf(out, sizeof out,

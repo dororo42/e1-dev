@@ -70,7 +70,7 @@ case "${1:-status}" in
         if [ -x /tmp/e1-ble-midi-bridge.sh ]; then
             : > "$SELF_DIR/remotefm-bridge.log" 2>/dev/null || :
             ( E1_MIDI_FIFO=/tmp/e1-drum-midi.fifo E1_BRIDGE_BASE=/tmp/e1-drum-bridge                 exec setsid nohup /tmp/e1-ble-midi-bridge.sh ) >>"$SELF_DIR/remotefm-bridge.log" 2>&1 &
-            printf '%s\n' "$!" > "$SELF_DIR/remotefm-bridge.pid"
+            printf '%s\n' "$!" > "$SELF_DIR/drum-bridge.pid"
         fi
         # No setsid: on busybox/util-linux setsid can fork when the caller is
         # a process-group leader, so $! would be the short-lived parent and
@@ -104,10 +104,10 @@ case "${1:-status}" in
             done
             kill -0 "$p" 2>/dev/null && kill -KILL "$p" 2>/dev/null || :
         fi
-        if [ -f "$SELF_DIR/remotefm-bridge.pid" ]; then
-            bp=$(cat "$SELF_DIR/remotefm-bridge.pid" 2>/dev/null || :)
+        if [ -f "$SELF_DIR/drum-bridge.pid" ]; then
+            bp=$(cat "$SELF_DIR/drum-bridge.pid" 2>/dev/null || :)
             [ -n "$bp" ] && kill -TERM "$bp" 2>/dev/null || :
-            rm -f "$SELF_DIR/remotefm-bridge.pid"
+            rm -f "$SELF_DIR/drum-bridge.pid"
         fi
         for d in /proc/[0-9]*; do
             [ -d "$d" ] || continue
