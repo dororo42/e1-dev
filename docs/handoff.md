@@ -2453,3 +2453,21 @@ Handoff 指针需由下一份本地套件更新到 90934b7；本段只记录产�
 - P1-19：新增 `launcher/qml/api-gen.js` 请求代次模块，`launcher/qml/main.qml` 的 7 个服务 GET/POST 对（vmpc/padwolf/ftp/reader/webdav/shuffle/radio）及 `vmpcVolStep` 全部接入；POST 开始与完成各递增代次，旧 GET 与 POST 期间发起的 GET 均不得 Apply。新增 `launcher/tests/tst_api_generation.qml` 并接入 `run-qml-tests.sh`；`run.sh` 同步复制 `api-gen.js` 到运行时目录。
 - CI `51876329092` checks + build + e1-binaries 全绿；Python 159 项通过。
 - **未部署**：CI 结束后设备重启（`uptime_s=319`），USB adb 未再枚举（`2207:0011` 缺席，LAN 192.168.2.194 在线）。设备仍为旧 `run.sh=0ef4acd0`、`main.qml` 未改；待重新开启 adb 后备份部署并跑 QtTest 双套件。
+
+## 2026-12-26 · ADB 常开 boot hook 与 P1-18/P1-19 真机部署（tree a6e2113）
+
+USB 重新插拔后立即恢复 adb；读取设备证实 `/oem/.usb_config=usb_adb_en+usb_mtp_en`、`UDC=ff400000.usb`、`f1=mtp.gs0`、`f2=ffs.adb`、`adbd pid 751` 均已在位，说明此前“ADB 开关显示已开但仍需拔插”是 **dwc2 UDC/PHY 运行时未重绑**，而非持久配置缺失。`S50usbdevice start adb` 通过 `stop_adb_mtp`（`echo none > UDC` → 重链 f1/f2 → 重绑 UDC）实现软重插；原生设置若只确认 `usb_adb_en` 不清/重绑 UDC，主机就不会重新枚举 `2207:001x`。当前 `idProduct=0x0019`（原生路径直写），不影响 f2 上的 ADB 接口。
+
+### 备份与部署
+
+- `/userdata/system/SogouE1`：旧 `ba46403e` 备份至 `/userdata/system/SogouE1.bak-20261226-0944`（+ `.sha256`），新 `bc517e1c` 在 hook 顶部插入幂等 `ensure_adb()`（检查 `usb_adb_en`、`*/ffs.adb`、`UDC`，缺失时强制 `/etc/init.d/S50usbdevice start adb`；健康态不动 USB），下次 boot/respawn 生效，无需重启。
+- `/userdata/system/launcher/backup-20261226-0945-p118-p119/`：旧 `run.sh=0ef4acd0`、`qml/main.qml=262abf98` + `SHA256SUMS`。
+- 新部署：`run.sh=5c3ea2a4`、`qml/main.qml=5871676a`、`qml/api-gen.js=7f7bdc58`（新增）。
+- 设备当前 e1webd=db1eb295、e1rs=f8b6e767、drumd=30ba7f30 不变；未重启设备、未改 boot 分区/inittab/SogouLunch.sh。
+
+### 真机回归
+
+- `ensure_adb()` 健康态实测 `force_lines` 不变，adb 保持在线。
+- QtTest 双套件：`LauncherSwipe 22 passed / 0 failed` + `ApiGeneration 4 passed / 0 failed`，`QML_SUITE_OK`。
+- 当前为原生系统页面（`/usr/bin/SogouE1 pid 651`），e1rs 未运行，selfcheck `13 pass / 4 fail / 2 skip` 属原生模式预期；启动器启动后 `run.sh:207` 会复制 `api-gen.js` 到 `/tmp/e1launcher/api-gen.js`。
+- 可选未做：启动器 ToolsPage「恢复 ADB」按钮（只强制 `S50usbdevice start adb`、不提供关闭），如需要可与 P2-09/10/11 一起做。
