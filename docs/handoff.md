@@ -2575,3 +2575,10 @@ sh: write error: Device or resource busy
 - `HomePage.qml`：RemoteFM1 行移到第 2 位（Drummer 48 / RemoteFM1 96 / VMPC 144 / Shuffle 192 / Padwolf 240，均 44px 高）；`main.qml` `remoteFmAddr()` 固定返回 `:18098`（与其他行同款，仅端口不显 IP）；时钟步进重建基线时保留 10s 内最近 `lastNet` 并立即 `radioGet()`。
 - CI `51940299561` 全绿，Python 169 项、安装版 QtTest `29+5 passed`。设备 `e1-remotefm1=591429da`、`index.html=f27fa5c3`、`remotefmctl.sh=95be8ac0`、`main.qml=6b0d1547`、`HomePage.qml=196e96e2`。
 - 真机 E2E：bare `/` 返回 HTML（无 token 字样）、bare `/stream` 首帧 10386 hex、`/event` events=1 decode_errs=0、`/tmp/e1-activity` 与 `/api/radio` 同步为 `1798284441`、`POST /stop` 干净退出。测试后已停止。
+
+## 2026-12-26 · 修复网页仅显示方框（多 TILES 体解析）（tree 87d5b35）
+
+- 现象：用户打开 `http://192.168.2.194:18098/` 只看到一个边框方框。真机抓首帧确认 SSE 一个事件内含 **6 个连续 TILES 体**（5190 字节），仅最后一个 `flags END=1`；旧 `applyTiles()` 把整段当成一个体，读首体 `flags=0`，从未调用 `paint()`，canvas 全黑。
+- 修复：`remote-fm1/web/index.html` 的 `applyTiles()` 改为 `while (pos + 4 <= b.length)` 逐体解析 RAW/FILL/PAL/RLE/COPY，仅在 `flags & 1` 时 `frames++; paint()`。
+- 验证：CI `51942825245` 全绿、Python 169 项；用设备实际返回的 HTML + 真机首帧在 Node 中运行解码：`frames=1, errs=0, painted_px=57600, distinct_colors=8`。设备 `index.html=232b56f5`，测试后已停止引擎。
+- 后续方向核实：RemoteFM1 `WEB-PLAN.md` 明确固件切换与操控主要在网页端（`engine.load/panel/screen/leds/midiIn/flash` 在 AudioWorklet 内运行，21 native WASM 核 + `.rfm1` + `.fwsc` 目录）；当前 E1 18098 仅为 TILES 查看器 + 事件回传，尚无固件切换/核心引擎，下一步应让浏览器跑核心、E1 做 I/O 桥。
