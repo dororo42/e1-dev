@@ -2565,3 +2565,13 @@ sh: write error: Device or resource busy
 - CI `51930103064`、`51931623094`、`51932653972`、`51933368908`、`51934048689` 全绿；Python 169 项、安装版 QtTest `29+5 passed`。
 - 真机 E2E：`/api/remotefm start` 返回 running/pid/url；SSE 首帧 10386 hex；`/event key=3&down=1` 后 `events=1`、`decode_errs=0`；`/api/remotefm stop` 干净退出。测试后已停止，等用户从启动器按钮启动。
 - 后续：接入真实固件核心（目前为内置 FM-1 面板演示模型）与音频输出（当前仅点亮琴键，未占用 ALSA）。
+
+## 2026-12-26 · RemoteFM1 LAN 免 token、按钮第 2 位、仅端口显示与 idle 活动修复（tree 151cb14）
+
+- 用户报告 `192.168.2.194:18098` 显示 `bad token`，且启动器再次自动回原生：日志 `idle 300s reached (touch=... net=0 now=...)` 表明 18098 从未写 `/tmp/e1-activity`，启动器 8s/3s 轮询读不到活动。
+- `remote-fm1/e1_remotefm1.c`：`note_activity(fd)` 对非 loopback 客户端请求原子写 `/tmp/e1-activity`（支持 `E1_ACTIVITY_FILE`），与 `api.sh note_activity` 同源；bare URL 免 token（带 token 时仍校验），写操作沿用 `X-E1-Request: 1` + Origin==Host 同源门禁；新增 `POST /stop` 供网页停止按钮调用。
+- `remote-fm1/web/index.html`：移除全部 token 依赖，SSE `/stream`、事件 `/event`、停止 `/stop`。
+- `e1web/remotefmctl.sh`：`url()` 返回 `http://<ip>:18098/`（无 token），不再要求 token 文件存在。
+- `HomePage.qml`：RemoteFM1 行移到第 2 位（Drummer 48 / RemoteFM1 96 / VMPC 144 / Shuffle 192 / Padwolf 240，均 44px 高）；`main.qml` `remoteFmAddr()` 固定返回 `:18098`（与其他行同款，仅端口不显 IP）；时钟步进重建基线时保留 10s 内最近 `lastNet` 并立即 `radioGet()`。
+- CI `51940299561` 全绿，Python 169 项、安装版 QtTest `29+5 passed`。设备 `e1-remotefm1=591429da`、`index.html=f27fa5c3`、`remotefmctl.sh=95be8ac0`、`main.qml=6b0d1547`、`HomePage.qml=196e96e2`。
+- 真机 E2E：bare `/` 返回 HTML（无 token 字样）、bare `/stream` 首帧 10386 hex、`/event` events=1 decode_errs=0、`/tmp/e1-activity` 与 `/api/radio` 同步为 `1798284441`、`POST /stop` 干净退出。测试后已停止。
