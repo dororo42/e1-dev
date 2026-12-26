@@ -1567,6 +1567,25 @@ class BleMidiFilterTests(unittest.TestCase):
         )
 
 
+    def test_cleanup_cc123_packet_is_complete(self):
+        # P2-12: bridge cleanup must emit a full CC123 (B0 7B 00) frame.
+        bridge = (REPO / "picoloop-e1" / "tools" / "e1-ble-midi-bridge.sh").read_text()
+        self.assertIn(r"printf '\200\200\260\173\000'", bridge)
+        sample = (
+            "[CHG] Attribute /org/bluez/hci0/dev_57/service0070/char0071 Value:\n"
+            "  80 80 b0 7b 00\n"
+        )
+        proc = subprocess.run(
+            ["awk", "-v", "want=/service0070/char0071", "-f", str(BRIDGE_FILTER)],
+            input=sample,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), ["8080b07b00"])
+
     def test_batch_mode_is_byte_equivalent(self):
         raw = subprocess.run(
             ["awk", "-v", "want=/service0070/char0071", "-f", str(BRIDGE_FILTER)],
