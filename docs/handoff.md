@@ -2491,3 +2491,7 @@ sh: write error: Device or resource busy
 ```
 
 证明 hook v2 已触发，但开机早期 dwc2 UDC 忙，`S50usbdevice start adb` 写 UDC 返回 EBUSY 且脚本不报错退出，直到物理拔插才建立主机枚举。hook v2 `bc517e1c` 备份至 `/userdata/system/SogouE1.bak-20261226-1046`（+ `.sha256`）；新 v3 `3b2bd721` 改为**每 boot 一次、等 UDC 节点就绪后最多 4 次重试 `S50usbdevice start adb`**，检测输出含 `Device or resource busy`/`write error` 则 3 秒后重试，成功写 `/tmp/e1-adb-boot-bound` 标记（tmpfs 每 boot 一次），避免周期性断连；`sh -n` 通过。当前设备原生系统、adb 在线，**待用户重启一次验证冷启动无需拔插自动枚举 `2207:001x`**。
+
+### 2026-12-26 · hook v3 冷启动验证失败
+
+用户重启后核实：`uptime_s=249`（新 boot），`lsusb` 仍无 `2207:001x`、`adb devices` 空，LAN `192.168.2.194` 正常。说明 hook v3（`3b2bd721`，4 次 × 3s 重试 `S50usbdevice start adb`）仍未能在冷启动完成 UDC 重绑/主机枚举。待再次拔插恢复 adb 后读取 `/tmp/e1launcher.log` 的 `adb rebind attempt`/`write error` 与 `/sys/class/udc/ff400000.usb/state` 再决定延长等待、等待 UDC 空闲态或改用 extcon/VBUS 侧处理；本轮不再盲改 hook。
