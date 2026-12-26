@@ -2538,3 +2538,13 @@ sh: write error: Device or resource busy
 - `launcher/run.sh`：新增 `BT_BOOT_PID` / `ATTACH_PID` 与 `bt_bootstrap_cancel()`；`ensure_bt` 后台启动记录 `BT_BOOT_PID`，`bt_attach` 只记录并复用自有的 `ATTACH_PID`，重试仅杀自有子进程，移除全局 `pidof rtk_hciattach`；`cleanup_ui()` 先取消自有 bootstrap 再进入交接 guard；`UI_UP=1` 从启动 qmlscene 后移至 DRM master 确认后；`HCI_NODE=${E1_BT_HCI_NODE:-/sys/class/bluetooth/hci0}` 便于 stub 回归。
 - `launcher/tests/test_run_guard.py`：新增 `BootstrapOwnershipTests`（清理仅杀自有子进程、保留旁路进程、ensure_bt 重试仅杀自有 attach、UI_UP 顺序与无全局 pidof）；29 项通过；Python 165 项；CI `51909036771` 全绿。
 - 备份 `/userdata/system/launcher/backup-20261226-1430-p117/run.sh`（`5c3ea2a4`），部署 `run.sh=a1b2430f`；真实射频交接表现待设备验收。
+
+## 2026-12-26 · OPT-01 drumd ALSA avail 调度与短写处理（tree 1e4afc9）
+
+- `drum/drumd.c`：`poll(2)` 超时由 `snd_pcm_avail_update(pcm)` 决定——可用空间小于一个 256 帧块时立即补写，否则仍等最多 20 ms（保留空闲低 CPU）；`snd_pcm_writei` 循环处理短写、`-EAGAIN`、`snd_pcm_recover` 失败打印错误，不再静默丢块；混音与 P1-5 限幅逻辑未改。
+- 固定负载 A/B（注入 canonical MIDI 100 hits / 10 s，kit=dmx note 52）：
+  - 基线 `drumd=30ba7f30`：hits=100，CPU 41 ticks / 10 s（4%），xrun=0；
+  - OPT-01 `drumd=cc5404a7`：hits=100，CPU 43 ticks / 11 s（3%），xrun=0，无 recover failed。
+  - CPU 差异在测量噪声内；主要收益为缓冲边界与短写/recover 健壮性。命令到出声延迟未做 ALSA capture 量化。
+- 备份 `/mnt/sdcard/e1-linux/drum/backup-20261226-1450-opt01/drumd`（`30ba7f30`）；CI `51910732168` 全绿，Python 166 项通过；测试后已 `stop-drum.sh` 停引擎。
+- OPT-02（命令/MIDI 独立线程 + 事件队列）未做，属高侵入音频线程重构，需单独审批与固定负载 A/B。
