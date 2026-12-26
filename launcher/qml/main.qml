@@ -168,10 +168,7 @@ Window {
         return "#8fa3b5";
     }
     function remoteFmAddr() {
-        if (win.remoteFmRunning && win.remoteFmUrl !== "") {
-            splitUrl(win.remoteFmUrl)
-            return win.urlHost.replace(/^https?:\/\//, "")
-        }
+        // Same port-only style as the other home rows; no LAN IP on screen.
         return ":" + win.remoteFmPort;
     }
     function remoteFmApply(j) {
@@ -812,12 +809,13 @@ Window {
             if (dMono < 0 || (dWall - dMono > 5) || (dMono - dWall > 5)) {
                 console.log("idle clock step wall=" + dWall + " uptime=" + dMono + ": rebuilding baseline");
                 win.lastTouch = now;
-                win.lastNet = 0;
+                if (win.lastNet <= 0 || now - win.lastNet > 10) win.lastNet = 0;
                 win.lastClock = now;
                 win.idleLeft = win.idleLimit;
                 win.idleConfirm = 0;
                 win.lastUptime = up;
                 win.wallAtUptime = now;
+                radioGet();
                 return;
             }
         }
@@ -1538,10 +1536,11 @@ Window {
             if (win.lastClock > 0 && (now + 5 < win.lastClock || now - 5 > win.lastClock)) {
                 console.log("idle clock jump " + win.lastClock + "->" + now + ": rebuilding baseline");
                 win.lastTouch = now;
-                win.lastNet = 0;
+                if (win.lastNet <= 0 || now - win.lastNet > 10) win.lastNet = 0;
                 win.lastClock = now;
                 win.idleLeft = win.idleLimit;
                 win.idleConfirm = 0;
+                radioGet();
                 return;
             }
             win.lastClock = now;

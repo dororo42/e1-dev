@@ -1958,6 +1958,8 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertIn("signal remoteFmClicked()", home)
         self.assertIn("e1web/remotefmctl.sh|", targets)
         self.assertIn("remote-fm1/web/index.html|", targets)
+        self.assertIn('printf \'http://%s:%s/\'', ctl)
+        self.assertIn('return ":" + win.remoteFmPort', qml)
 
     def test_remote_fm1_headless_build(self):
         src = (REPO / "remote-fm1" / "e1_remotefm1.c").read_text()
@@ -1966,7 +1968,11 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertIn("rfm_screen_encode", src)
         self.assertIn("rfm_tiles_apply", src)
         self.assertIn("event: tiles", src)
+        self.assertIn("note_activity", src)
+        self.assertIn("/tmp/e1-activity", src)
+        self.assertIn('POST /stop', src)
         self.assertIn("applyTiles", html)
+        self.assertNotIn("TOK", html)
         self.assertIn("e1-remotefm1", wf)
         self.assertIn("ef126587df400e5ed7db40712cc16eda680745a9", wf)
 

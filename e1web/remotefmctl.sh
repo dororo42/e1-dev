@@ -37,10 +37,10 @@ lan_ip() {
     ip -4 addr show 2>/dev/null | awk '/inet / {split($2,a,"/"); if(a[1]!="127.0.0.1") {print a[1]; exit}}'
 }
 url() {
+    # LAN-open panel: no token in the URL, matching the other E1 web pages.
     ip=$(lan_ip)
-    tok=$(sed -n '1p' "$SELF_DIR/token" 2>/dev/null | tr -d ' \r\n')
-    [ -n "$ip" ] && [ -n "$tok" ] || return 0
-    printf 'http://%s:%s/?token=%s' "$ip" "$PORT" "$tok"
+    [ -n "$ip" ] || return 0
+    printf 'http://%s:%s/' "$ip" "$PORT"
 }
 
 case "${1:-status}" in
@@ -57,7 +57,6 @@ case "${1:-status}" in
             exit 0
         fi
         [ -x "$BIN" ] || die no_binary
-        [ -f "$SELF_DIR/token" ] || die token_missing
         # The MIDI FIFO has one reader: stop the drum/picoloop engines so the
         # SMC-PAD's notes light up the RemoteFM1 panel instead of being eaten
         # by drumd.

@@ -300,6 +300,11 @@ static int has_token(const char *req, const char *body)
             ck[n] = 0;
         }
     }
+    /* LAN-open read/view: a bare http://<ip>:18098/ URL needs no token.
+     * A token supplied in the query or cookie must still match, so old QR
+     * links keep working and an invalid token is rejected.  Writes are gated
+     * by the same-origin check in handle_client. */
+    if (qtok[0] == '\0' && ck[0] == '\0') return 1;
     return (g_token[0] && (strcmp(qtok, g_token) == 0 || strcmp(ck, g_token) == 0));
 }
 
@@ -340,17 +345,54 @@ static void handle_event(const char *body)
             body, n, v, g_events);
 }
 
+/* Mirror api.sh note_activity: a non-loopback LAN client using this panel
+ * counts as user activity for the launcher's idle timer.  The launcher polls
+ * /api/radio every 3 s, which aggregates /tmp/e1-activity. */
+static void note_activity(int fd)
+{
+    struct sockaddr_storage sa;
+    socklen_t sl = sizeof sa;
+    const char *path = getenv("E1_ACTIVITY_FILE");
+    char tmp[128], buf[32];
+    time_t now;
+    FILE *f;
+    int loopback = 0;
+
+    if (getpeername(fd, (struct sockaddr *)&sa, &sl) < 0) return;
+    if (sa.ss_family == AF_INET) {
+        uint32_t a = ntohl(((struct sockaddr_in *)&sa)->sin_addr.s_addr);
+        loopback = (a >> 24) == 127u;
+    } else if (sa.ss_family == AF_INET6) {
+        static const uint8_t lo6[16] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1};
+        loopback = memcmp(((struct sockaddr_in6 *)&sa)->sin6_addr.s6_addr, lo6, 16) == 0;
+    } else {
+        return;
+    }
+    if (loopback) return;
+    if (!path || !*path) path = "/tmp/e1-activity";
+    now = time(NULL);
+    snprintf(buf, sizeof buf, "%ld\n", (long)now);
+    snprintf(tmp, sizeof tmp, "%s.%d", path, (int)getpid());
+    f = fopen(tmp, "w");
+    if (!f) return;
+    fputs(buf, f);
+    fclose(f);
+    rename(tmp, path);
+}
+
 static void handle_client(client_t *c)
 {
     char *hdr_end, *line, *q = NULL;
     size_t body_off, cl = 0;
-    int is_post, is_stream, is_status;
+    int is_post, is_stream, is_status, is_stop;
     char body[4096];
 
     hdr_end = strstr(c->buf, "\r\n\r\n");
     if (!hdr_end) return;
+    note_activity(c->fd);
     line = c->buf;
     is_post = strncmp(line, "POST ", 5) == 0;
+    is_stop = strncmp(line, "POST /stop", 10) == 0;
     is_stream = strncmp(line, "GET /stream", 11) == 0;
     is_status = strncmp(line, "GET /status", 11) == 0;
     (void)q;
@@ -388,6 +430,11 @@ static void handle_client(client_t *c)
                     goto done;
                 }
             }
+        }
+        if (is_stop) {
+            g_running = 0;
+            write_resp(c->fd, 200, "application/json", "{\"ok\":true}\n");
+            goto done;
         }
         handle_event(body);
         write_resp(c->fd, 200, "application/json", "{\"ok\":true}\n");

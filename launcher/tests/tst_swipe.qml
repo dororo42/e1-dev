@@ -523,7 +523,7 @@ Item {
             app.remoteFmApply({ok:true, running:true,
                                url:"http://192.168.2.194:18098/?token=secret"})
             compare(app.remoteFmRunning, true)
-            compare(app.remoteFmAddr(), "192.168.2.194:18098", "host only, never token")
+            compare(app.remoteFmAddr(), ":18098", "port only, matching other home rows")
             compare(app.remoteFmLabel(), "运行中")
             app.remoteFmApply({ok:true, running:false})
             compare(app.remoteFmAddr(), ":18098")
@@ -537,7 +537,11 @@ Item {
             verify(hp !== null)
             wait(150)
             var rn = findChild(hp, "remoteFmName"), rr = findChild(hp, "remoteFmRight")
+            var dn = findChild(hp, "drumName"), vn = findChild(hp, "vmpcName")
             verify(rn && rr, "remoteFm row name/right must exist")
+            verify(dn && vn, "drum/vmpc rows must exist")
+            verify(dn.parent.y < rn.parent.y && rn.parent.y < vn.parent.y,
+                   "RemoteFM1 must be the second row, between Drummer and VMPC")
             verify(rr.x + rr.width <= 280.5, "remoteFm right block overflows row")
             verify(rn.x + rn.width <= rr.x + 0.5, "remoteFm name overlaps address")
             verify(rr.height > 20, "remoteFm right block must stack two lines")

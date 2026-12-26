@@ -130,61 +130,61 @@ Item {
     Rectangle {
         x: 12; y: 96
         width: 296; height: 44; radius: 8
-        color: maV.pressed ? "#1d2a36" : "#12181f"
+        color: maR.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
-        border.color: (vmpcStatus === "运行中"
-                       || vmpcStatus === "启动中…" || vmpcStatus === "停止中…")
+        border.color: (remoteFmStatus === "运行中"
+                       || remoteFmStatus === "启动中…" || remoteFmStatus === "停止中…")
                       ? "#2e5d43" : "#22303d"
 
         Text {
-            objectName: "vmpcName"
+            objectName: "remoteFmName"
             anchors.left: parent.left
             anchors.leftMargin: 16
             anchors.verticalCenter: parent.verticalCenter
-            text: "VMPC"
+            text: "RemoteFM1"
             color: "#e6f0f6"
             font.pixelSize: 19
             font.bold: true
         }
         Column {
-            objectName: "vmpcRight"
+            objectName: "remoteFmRight"
             anchors.right: parent.right
             anchors.rightMargin: 16
             anchors.verticalCenter: parent.verticalCenter
             spacing: 2
-            width: Math.min(Math.max(vmpcState.implicitWidth, vmpcPort.implicitWidth), 92)
+            width: Math.min(Math.max(remoteFmState.implicitWidth, remoteFmPort.implicitWidth), 92)
             Text {
-                id: vmpcState
+                id: remoteFmState
                 width: parent.width
                 horizontalAlignment: Text.AlignRight
-                text: vmpcStatus
-                color: vmpcColor
-                font.pixelSize: 12
+                text: remoteFmStatus
+                color: remoteFmColor
+                font.pixelSize: 11
                 elide: Text.ElideRight
             }
             Text {
-                id: vmpcPort
+                id: remoteFmPort
                 width: parent.width
                 horizontalAlignment: Text.AlignRight
-                text: vmpcAddr
-                color: vmpcAddrColor
+                text: remoteFmAddr
+                color: remoteFmAddrColor
                 font.pixelSize: 15
                 font.bold: true
                 elide: Text.ElideRight
             }
         }
         TapArea {
-            id: maV
+            id: maR
             anchors.fill: parent
             tapAllowed: homeRoot.actionsEnabled
             onActivity: homeRoot.activity()
             onContact: homeRoot.contact(down)
-            onTapped: homeRoot.vmpcClicked()
+            onTapped: homeRoot.remoteFmClicked()
         }
     }
 
     Rectangle {
-        x: 12; y: 144
+        x: 12; y: 192
         width: 296; height: 44; radius: 8
         color: maSh.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
@@ -240,7 +240,63 @@ Item {
     }
 
     Rectangle {
-        x: 12; y: 192
+        x: 12; y: 144
+        width: 296; height: 44; radius: 8
+        color: maV.pressed ? "#1d2a36" : "#12181f"
+        border.width: 1
+        border.color: (vmpcStatus === "运行中"
+                       || vmpcStatus === "启动中…" || vmpcStatus === "停止中…")
+                      ? "#2e5d43" : "#22303d"
+
+        Text {
+            objectName: "vmpcName"
+            anchors.left: parent.left
+            anchors.leftMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            text: "VMPC"
+            color: "#e6f0f6"
+            font.pixelSize: 19
+            font.bold: true
+        }
+        Column {
+            objectName: "vmpcRight"
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+            width: Math.min(Math.max(vmpcState.implicitWidth, vmpcPort.implicitWidth), 92)
+            Text {
+                id: vmpcState
+                width: parent.width
+                horizontalAlignment: Text.AlignRight
+                text: vmpcStatus
+                color: vmpcColor
+                font.pixelSize: 12
+                elide: Text.ElideRight
+            }
+            Text {
+                id: vmpcPort
+                width: parent.width
+                horizontalAlignment: Text.AlignRight
+                text: vmpcAddr
+                color: vmpcAddrColor
+                font.pixelSize: 15
+                font.bold: true
+                elide: Text.ElideRight
+            }
+        }
+        TapArea {
+            id: maV
+            anchors.fill: parent
+            tapAllowed: homeRoot.actionsEnabled
+            onActivity: homeRoot.activity()
+            onContact: homeRoot.contact(down)
+            onTapped: homeRoot.vmpcClicked()
+        }
+    }
+
+    Rectangle {
+        x: 12; y: 240
         width: 296; height: 44; radius: 8
         color: maP.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
@@ -295,61 +351,6 @@ Item {
         }
     }
 
-    Rectangle {
-        x: 12; y: 240
-        width: 296; height: 44; radius: 8
-        color: maR.pressed ? "#1d2a36" : "#12181f"
-        border.width: 1
-        border.color: (remoteFmStatus === "运行中"
-                       || remoteFmStatus === "启动中…" || remoteFmStatus === "停止中…")
-                      ? "#2e5d43" : "#22303d"
-
-        Text {
-            objectName: "remoteFmName"
-            anchors.left: parent.left
-            anchors.leftMargin: 16
-            anchors.verticalCenter: parent.verticalCenter
-            text: "RemoteFM1"
-            color: "#e6f0f6"
-            font.pixelSize: 19
-            font.bold: true
-        }
-        Column {
-            objectName: "remoteFmRight"
-            anchors.right: parent.right
-            anchors.rightMargin: 16
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 2
-            width: Math.min(Math.max(remoteFmState.implicitWidth, remoteFmPort.implicitWidth), 92)
-            Text {
-                id: remoteFmState
-                width: parent.width
-                horizontalAlignment: Text.AlignRight
-                text: remoteFmStatus
-                color: remoteFmColor
-                font.pixelSize: 11
-                elide: Text.ElideRight
-            }
-            Text {
-                id: remoteFmPort
-                width: parent.width
-                horizontalAlignment: Text.AlignRight
-                text: remoteFmAddr
-                color: remoteFmAddrColor
-                font.pixelSize: 15
-                font.bold: true
-                elide: Text.ElideRight
-            }
-        }
-        TapArea {
-            id: maR
-            anchors.fill: parent
-            tapAllowed: homeRoot.actionsEnabled
-            onActivity: homeRoot.activity()
-            onContact: homeRoot.contact(down)
-            onTapped: homeRoot.remoteFmClicked()
-        }
-    }
 
     Text {
         anchors.bottom: parent.bottom

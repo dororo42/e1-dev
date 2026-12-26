@@ -20,8 +20,6 @@ button{margin-top:10px;background:#1c2e3c;color:#cfe4ef;border:1px solid #3a5a70
 <div id="msg"></div>
 <button id="stop">停止引擎</button>
 <script>
-const Q = new URLSearchParams(location.search);
-const TOK = Q.get('token') || '';
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
 const img = ctx.createImageData(240, 240);
@@ -102,7 +100,7 @@ function applyTiles(b) {
   if (flags & 1) { frames++; paint(); }
 }
 function send(body) {
-  fetch('/event?token=' + encodeURIComponent(TOK), {
+  fetch('/event', {
     method: 'POST',
     headers: {'Content-Type': 'application/x-www-form-urlencoded', 'X-E1-Request': '1'},
     body: body
@@ -150,16 +148,13 @@ canvas.addEventListener('pointercancel', () => {
   if (downKey >= 0) { send('key=' + downKey + '&down=0'); downKey = -1; }
 });
 document.getElementById('stop').addEventListener('click', () => {
-  fetch('/api/remotefm?csrf=' + encodeURIComponent(TOK), {
+  fetch('/stop', {
     method: 'POST',
-    headers: {'Content-Type':'application/x-www-form-urlencoded', 'X-E1-Request':'1'},
-    body: 'action=stop'
+    headers: {'X-E1-Request': '1'}
   }).then(() => { document.getElementById('msg').textContent = '已请求停止'; });
 });
-if (!TOK) {
-  document.getElementById('msg').textContent = '缺少 token，请从启动器 QR 链接进入';
-} else {
-  const es = new EventSource('/stream?token=' + encodeURIComponent(TOK));
+{
+  const es = new EventSource('/stream');
   es.addEventListener('open', () => { document.getElementById('conn').textContent = '已连接'; });
   es.addEventListener('tiles', e => {
     const hex = e.data || '';
@@ -169,7 +164,7 @@ if (!TOK) {
   });
   es.addEventListener('error', () => { document.getElementById('conn').textContent = '重连中…'; });
   setInterval(() => {
-    fetch('/status?token=' + encodeURIComponent(TOK)).then(r => r.json()).then(d => {
+    fetch('/status').then(r => r.json()).then(d => {
       document.getElementById('bar').textContent =
         '帧 ' + frames + ' · 事件 ' + d.events + ' · 解码错 ' + errs + ' / ' + d.decode_errs;
     }).catch(() => {});
