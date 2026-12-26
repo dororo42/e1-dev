@@ -347,8 +347,6 @@ static void handle_client(client_t *c)
     int is_post, is_stream, is_status;
     char body[4096];
 
-    fprintf(stderr, "e1-remotefm1: req len=%zu [%.*s]\n", c->len,
-            (int)(c->len < 400 ? c->len : 400), c->buf);
     hdr_end = strstr(c->buf, "\r\n\r\n");
     if (!hdr_end) return;
     line = c->buf;
@@ -357,7 +355,8 @@ static void handle_client(client_t *c)
     is_status = strncmp(line, "GET /status", 11) == 0;
     (void)q;
     {
-        char *hp = strcasestr(hdr_end, "Content-Length:");
+        /* Content-Length is before the blank line, so search from the start. */
+        char *hp = strcasestr(c->buf, "Content-Length:");
         if (hp) cl = (size_t)atoi(hp + 15);
         if (cl > sizeof body - 1) cl = sizeof body - 1;
     }
