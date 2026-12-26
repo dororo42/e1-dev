@@ -28,3 +28,23 @@ function getToken(name) {
 function getFresh(name, token) {
     return !posting[name] && (seq[name] || 0) === token.seq;
 }
+
+// Reject null, arrays and primitives before any Apply touches response fields.
+function isPlainObject(v) {
+    return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+// Strict-enough schema for the launcher's status/control replies: api.sh always
+// emits booleans for ok/running, numeric gain/activity/port, and string errors.
+function stateSchema(j) {
+    if (!isPlainObject(j)) return false;
+    if (j.ok !== undefined && typeof j.ok !== "boolean") return false;
+    if (j.running !== undefined && typeof j.running !== "boolean") return false;
+    if (j.readwrite !== undefined && typeof j.readwrite !== "boolean" &&
+        j.readwrite !== 0 && j.readwrite !== 1) return false;
+    if (j.gain !== undefined && (typeof j.gain !== "number" || !isFinite(j.gain))) return false;
+    if (j.activity !== undefined && (typeof j.activity !== "number" || !isFinite(j.activity))) return false;
+    if (j.error !== undefined && typeof j.error !== "string") return false;
+    if (j.detail !== undefined && typeof j.detail !== "string") return false;
+    return true;
+}

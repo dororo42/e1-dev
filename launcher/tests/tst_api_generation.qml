@@ -24,6 +24,22 @@ Item {
             verify(ApiGen.getFresh("ftp", t3));
         }
 
+        function test_state_schema_rejects_null_array_and_wrong_types() {
+            verify(!ApiGen.isPlainObject(null))
+            verify(!ApiGen.isPlainObject([]))
+            verify(!ApiGen.isPlainObject("ok"))
+            verify(!ApiGen.isPlainObject(42))
+            verify(ApiGen.isPlainObject({}))
+            verify(ApiGen.stateSchema({ok: true, running: false, gain: 80, activity: 123}))
+            verify(ApiGen.stateSchema({ok: true, running: true, readwrite: 0}))
+            verify(!ApiGen.stateSchema(null))
+            verify(!ApiGen.stateSchema([]))
+            verify(!ApiGen.stateSchema({running: "false"}))
+            verify(!ApiGen.stateSchema({ok: 1}))
+            verify(!ApiGen.stateSchema({gain: "80"}))
+            verify(!ApiGen.stateSchema({error: 12}))
+        }
+
         function test_services_are_independent() {
             var a = ApiGen.getToken("vmpc");
             var b = ApiGen.getToken("webdav");

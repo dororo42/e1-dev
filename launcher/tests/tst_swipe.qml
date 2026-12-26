@@ -484,5 +484,53 @@ Item {
                 compare(app.page, 0, "left swipe over native row returns home")
             }
         }
+        function test_schema_rejects_bad_replies() {
+            createApp()
+            app.vmpcRunning = true
+            app.vmpcGain = 80
+            app.vmpcErr = ""
+            app.vmpcApply(null)
+            app.vmpcApply([])
+            app.vmpcApply({running: "false", gain: "10"})
+            compare(app.vmpcRunning, true)
+            compare(app.vmpcGain, 80)
+            compare(app.vmpcErr, "")
+            app.ftpRunning = true
+            app.ftpApply({})
+            compare(app.ftpRunning, true, "empty object must not stop a service")
+            var wifi = app.wifiState
+            app.radioApply({wifi: [], bt: {}})
+            compare(app.wifiState, wifi)
+            compare(app.acceptLaunch(null, "start", app.navigationEpoch), false)
+            compare(app.acceptLaunch([], "start", app.navigationEpoch), false)
+        }
+        function test_volume_repeat_stops_on_confirm_and_vmpc_stop() {
+            createApp()
+            app.vmpcRunning = true
+            app.volRepeating = true
+            app.confirmOpen = true
+            compare(app.volRepeating, false, "confirm dialog must stop volume repeat")
+            app.confirmOpen = false
+            app.volRepeating = true
+            app.vmpcRunning = false
+            compare(app.volRepeating, false, "VMPC stop must stop volume repeat")
+        }
+        function test_idle_rejects_future_net_and_rolls_back() {
+            createApp()
+            app.idleLimit = 300
+            var now = Math.floor(Date.now() / 1000)
+            app.noteNet(now + 3600)
+            compare(app.lastNet, 0, "future activity stamp must be ignored")
+            app.noteNet(now - 10)
+            compare(app.lastNet, now - 10)
+            app.lastClock = now + 600
+            app.lastTouch = now + 600
+            app.idleLeft = 1
+            app.idleOn = true
+            wait(1200)
+            compare(app.exitRequested, false, "clock rollback must not force idle")
+            compare(app.idleLeft, 300)
+            app.idleOn = false
+        }
     }
 }

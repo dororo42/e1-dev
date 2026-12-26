@@ -49,6 +49,9 @@ Window {
     property bool idleOn: true
     property double lastTouch: 0      // epoch seconds, local touch/key
     property double lastNet: 0        // epoch seconds, last LAN-side request
+    property double lastClock: 0      // last wall-clock sample for rollback detection
+    property alias volRepeating: volRepeat.running
+    property alias confirmOpen: toolsPage.confirmOpen
 
     // ---- FTP state (page 2) ----
     property bool ftpRunning: false
@@ -322,6 +325,7 @@ Window {
     function vmpcAddr() { return ":18097"; }
     function vmpcAddrColor() { return addrColorFromStatus(vmpcColor()); }
     function vmpcApply(j) {
+        if (!ApiGen.stateSchema(j)) return;
         if (j.activity !== undefined) win.noteNet(j.activity);
         win.vmpcRunning = !!j.running;
         if (j.alsa) win.vmpcAlsa = j.alsa;
@@ -414,6 +418,7 @@ Window {
     function padwolfAddr() { return ":" + win.padwolfPort; }
     function padwolfAddrColor() { return addrColorFromStatus(padwolfColor()); }
     function padwolfApply(j) {
+        if (!ApiGen.stateSchema(j)) return;
         if (j.activity !== undefined) win.noteNet(j.activity);
         win.padwolfRunning = !!j.running;
         if (j.port > 0) win.padwolfPort = j.port;
@@ -491,6 +496,7 @@ Window {
             if (x.status !== 200) return;
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { return; }
+            if (!ApiGen.stateSchema(j)) return;
             if (j.gain !== undefined) win.vmpcGain = j.gain;
             win.vmpcRunning = !!j.running;
         };
@@ -637,7 +643,9 @@ Window {
     }
 
     function resetIdle() {
-        win.lastTouch = Math.floor(Date.now() / 1000);
+        var now = Math.floor(Date.now() / 1000);
+        win.lastTouch = now;
+        win.lastClock = now;
         win.idleLeft = win.idleLimit;
     }
 
@@ -656,6 +664,7 @@ Window {
     }
 
     function acceptLaunch(j, action, requestEpoch, requestMode) {
+        if (!ApiGen.stateSchema(j)) return false;
         var newMode = (j.mode === "drum" || j.mode === "synth") ? j.mode : "";
         if (action === "stop") {
             win.mode = newMode;
@@ -679,6 +688,7 @@ Window {
     function noteNet(t) {
         var v = Number(t);
         if (!(v > 0)) return;
+        if (v > Math.floor(Date.now() / 1000) + 2) return;
         if (v > win.lastNet) win.lastNet = v;
     }
 
@@ -807,6 +817,7 @@ Window {
             }
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { launchError(action, m, "响应格式错误"); return; }
+            if (!ApiGen.stateSchema(j)) { launchError(action, m, "响应格式错误"); return; }
             if (!j.ok) { launchError(action, m, errText(j.error)); return; }
             win.netWaiting = false;
             win.netTries = 0;
@@ -820,6 +831,7 @@ Window {
     }
 
     function ftpApply(j) {
+        if (!ApiGen.stateSchema(j)) return;
         if (j.activity !== undefined) win.noteNet(j.activity);
         win.ftpRunning = !!j.running;
         win.ftpReadwrite = !(j.readwrite === 0 || j.readwrite === false);
@@ -877,6 +889,7 @@ Window {
             if (x.status !== 200) { win.ftpErr = "操作失败 HTTP " + x.status; return; }
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { win.ftpErr = "响应格式错误"; return; }
+            if (!ApiGen.stateSchema(j)) { win.ftpErr = "响应格式错误"; return; }
             if (!j.ok && act === "start" &&
                 (j.error === "no_lan_ip" || j.error === "bad_host")) {
                 win.ftpTries = win.ftpTries + 1;
@@ -917,6 +930,7 @@ Window {
     }
 
     function readerApply(j) {
+        if (!ApiGen.stateSchema(j)) return;
         if (j.activity !== undefined) win.noteNet(j.activity);
         win.readerRunning = !!j.running;
         win.readerHost = j.host || "";
@@ -971,6 +985,7 @@ Window {
             if (x.status !== 200) { win.readerErr = "操作失败 HTTP " + x.status; return; }
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { win.readerErr = "响应格式错误"; return; }
+            if (!ApiGen.stateSchema(j)) { win.readerErr = "响应格式错误"; return; }
             if (!j.ok && act === "start" &&
                 (j.error === "no_lan_ip" || j.error === "bad_host")) {
                 win.readerTries = win.readerTries + 1;
@@ -994,6 +1009,7 @@ Window {
     }
 
     function webdavApply(j) {
+        if (!ApiGen.stateSchema(j)) return;
         if (j.activity !== undefined) win.noteNet(j.activity);
         win.webdavRunning = !!j.running;
         win.webdavReadwrite = !(j.readwrite === 0 || j.readwrite === false);
@@ -1049,6 +1065,7 @@ Window {
             if (x.status !== 200) { win.webdavErr = "操作失败 HTTP " + x.status; return; }
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { win.webdavErr = "响应格式错误"; return; }
+            if (!ApiGen.stateSchema(j)) { win.webdavErr = "响应格式错误"; return; }
             if (!j.ok && act === "start" &&
                 (j.error === "no_lan_ip" || j.error === "bad_host")) {
                 win.webdavTries = win.webdavTries + 1;
@@ -1072,6 +1089,7 @@ Window {
     }
 
     function shuffleApply(j) {
+        if (!ApiGen.stateSchema(j)) return;
         if (j.activity !== undefined) win.noteNet(j.activity);
         win.shuffleRunning = !!j.running;
         win.shuffleHost = j.host || "";
@@ -1107,7 +1125,7 @@ Window {
     }
 
     function radioApply(j) {
-        if (!j || !j.wifi || !j.bt) return;
+        if (!ApiGen.stateSchema(j) || !ApiGen.isPlainObject(j.wifi) || !ApiGen.isPlainObject(j.bt)) return;
         win.wifiState = j.wifi.state || "off";
         win.wifiSsid = j.wifi.ssid || "";
         win.wifiIp = j.wifi.ip || "";
@@ -1241,6 +1259,7 @@ Window {
                 setStatus("状态：ShuffleDrummer 操作失败", "err");
                 return;
             }
+            if (!ApiGen.stateSchema(j)) { win.shuffleErr = "响应格式错误"; return; }
             if (!j.ok && act === "start" &&
                 (j.error === "no_lan_ip" || j.error === "bad_host")) {
                 win.shuffleTries = win.shuffleTries + 1;
@@ -1380,9 +1399,18 @@ Window {
         onTriggered: {
             if (win.touchHeld || !win.pageSettled) { win.resetIdle(); return; }
             var now = Math.floor(Date.now() / 1000);
+            if (win.lastClock > 0 && now + 2 < win.lastClock) {
+                console.log("idle clock rollback " + win.lastClock + "->" + now + ": rebuilding baseline");
+                win.lastTouch = now;
+                win.lastNet = 0;
+                win.lastClock = now;
+                win.idleLeft = win.idleLimit;
+                return;
+            }
+            win.lastClock = now;
             var last = (win.lastTouch > win.lastNet) ? win.lastTouch : win.lastNet;
+            if (last > now) last = now;
             var used = now - last;
-            if (used < 0) used = 0;
             win.idleLeft = win.idleLimit - used;
             if (win.idleLeft <= 0) {
                 console.log("idle " + win.idleLimit + "s reached: returning to native" +
@@ -1395,7 +1423,8 @@ Window {
     // Body volume keys are only delivered to an ACTIVE window with keyCatcher
     // focused.  linuxfb starts inactive, so activate at startup and re-assert
     // whenever VMPC starts (the only time the volume keys do anything).
-    onVmpcRunningChanged: if (vmpcRunning) { win.requestActivate(); keyCatcher.forceActiveFocus() }
+    onActiveChanged: if (!active) volRepeat.stop()
+    onVmpcRunningChanged: if (vmpcRunning) { win.requestActivate(); keyCatcher.forceActiveFocus() } else volRepeat.stop()
     Component.onCompleted: { resetIdle(); radioGet(); win.requestActivate() }
 
     Rectangle {
@@ -1434,6 +1463,7 @@ Window {
             repeat: true
             onTriggered: win.vmpcVolStep(win.vmpcVolDir)
         }
+        onActiveFocusChanged: if (!activeFocus) volRepeat.stop()
         Component.onCompleted: forceActiveFocus()
     }
 
@@ -1508,6 +1538,8 @@ Window {
         }
 
         ToolsPage {
+            id: toolsPage
+            onConfirmOpenChanged: if (confirmOpen) volRepeat.stop()
             x: 0; y: 0
             actionsEnabled: win.page === 1 && win.pageSettled && Math.abs(fl.contentX) < 1
             onContact: win.noteContact(down)

@@ -1885,6 +1885,17 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertIn("lseek(b->fd, 0, SEEK_SET)", src)
         self.assertIn("directory too large", src)
 
+    def test_qml_schema_timer_and_idle_hardening(self):
+        qml = (REPO / "launcher" / "qml" / "main.qml").read_text()
+        gen = (REPO / "launcher" / "qml" / "api-gen.js").read_text()
+        self.assertIn("function stateSchema(j)", gen)
+        self.assertIn("if (!ApiGen.stateSchema(j)) return;", qml)
+        self.assertIn("onActiveFocusChanged: if (!activeFocus) volRepeat.stop()", qml)
+        self.assertIn("onConfirmOpenChanged: if (confirmOpen) volRepeat.stop()", qml)
+        self.assertIn("else volRepeat.stop()", qml)
+        self.assertIn("idle clock rollback", qml)
+        self.assertIn("if (v > Math.floor(Date.now() / 1000) + 2) return;", qml)
+
     def test_launcher_api_generation_and_keeper_tail(self):
         qml = (REPO / "launcher" / "qml" / "main.qml").read_text()
         gen = (REPO / "launcher" / "qml" / "api-gen.js").read_text()
