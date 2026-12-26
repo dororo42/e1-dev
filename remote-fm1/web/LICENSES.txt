@@ -1,0 +1,19 @@
+RemoteFM1 E1 local firmware library — asset attribution
+
+Upstream: https://github.com/Quixotic7/RemoteFM1 (and Quixotic7/RemoteFM1FW)
+See /home/doro/RemoteFM1/LICENSING.md for the full licence breakdown.
+
+- upstream/css/site.css, upstream/css/fw-browser.css:
+  SPDX-License-Identifier: GPL-3.0-only (RemoteFM1 contributors)
+  Site design tokens adapted from RemoteFM1 for iOS; 4 @font-face rules removed
+  because the OFL .woff files are not bundled here (system font fallback used).
+- tiles.png: 66 240x240 firmware tile screenshots resized to 96x96 into one
+  sprite, from RemoteFM1 web/site/img/tiles/ (screenshots of third-party FM-1
+  firmwares; see RemoteFM1 web/site/data/tile-pictures.json for per-image
+  provenance and SHA-256).
+- catalog.json: compact subset of RemoteFM1 web/site/catalog.json
+  (generated 2026-12-05, GPL-3.0-only), with tile sprite coordinates.
+- index.html, e1_remotefm1.c: E1 port, SPDX-License-Identifier: MPL-2.0.
+
+If you distribute a binary built from this tree, provide the corresponding
+source for the GPL-3.0-only CSS/derived catalog under the same licence.

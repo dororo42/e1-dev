@@ -1,18 +1,21 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 RemoteFM1 contributors, E1 port */
-/* e1-remotefm1: headless RemoteFM1 panel host for the RK3308 E1.
+/* e1-remotefm1: headless RemoteFM1 panel host and local firmware library for E1.
  *
- * Keeps the 240x240 RGB565 panel model RemoteFM1's firmware expects, encodes
- * changes with RemoteFM1's own TILES encoder (rfm_screen_encode), and streams
- * TILES bodies to a LAN browser over SSE.  Browser key/knob events come back
- * through POST /event and update the same panel; canonical BLE-MIDI bytes on
- * /tmp/e1-drum-midi.fifo also light up the keys when the SMC-PAD is played.
+ * E1 runs the firmware core; the LAN browser is a firmware library / switcher
+ * (web-side control is secondary).  The local library lives under WEB_DIR:
+ *   catalog.json  compact catalog derived from RemoteFM1's upstream catalog
+ *   tiles.png     sprite of upstream 240x240 firmware tile screenshots
+ *   fw/<id>.rfm1  firmware binaries imported from the browser (E1 has no WAN)
+ *   index.html    upstream-styled firmware browser + TILES canvas preview
  *
- * Build on GitHub with RemoteFM1's host/src/{screen,codec,tiles_ref}.c and
- * proto/rfm1.h + firmware/src/remote_proto.h (pinned RemoteFM1 ef126587).
+ * The 240x240 RGB565 panel model uses RemoteFM1's rfm_screen_encode and
+ * rfm_tiles_apply, streamed as TILES bodies over SSE.  Every non-loopback LAN
+ * request writes /tmp/e1-activity for the launcher's idle timer.
  * C99, no external libraries, glibc <= 2.26. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -33,12 +36,14 @@
 #include "rfm/screen.h"
 #include "rfm/tiles_ref.h"
 
-#define WEB_DEFAULT "/mnt/sdcard/e1-linux/e1web/remotefm1/index.html"
-#define TOKEN_FILE  "/mnt/sdcard/e1-linux/e1web/token"
-#define MIDI_FIFO   "/tmp/e1-drum-midi.fifo"
-#define MAX_CLIENTS 8
-#define BUF_MAX     8192
+#define WEB_DEFAULT   "/mnt/sdcard/e1-linux/e1web/remotefm1/index.html"
+#define TOKEN_FILE    "/mnt/sdcard/e1-linux/e1web/token"
+#define MIDI_FIFO     "/tmp/e1-drum-midi.fifo"
+#define MAX_CLIENTS   8
+#define CLIENT_INIT   8192u
+#define CLIENT_MAX    (16u * 1024u * 1024u)   /* library upload cap */
 #define TILES_HEX_MAX 65536
+#define FW_ID_MAX     48
 
 static volatile sig_atomic_t g_running = 1;
 static uint16_t g_lcd[RFM_NPIX];        /* BE RGB565 slots, as emu_hal_t.lcd stores them */
@@ -47,11 +52,15 @@ static rfm_screen_t *g_enc;
 static uint16_t g_frame;
 static int g_dirty = 1;
 static uint32_t g_frames_sent, g_decode_errs, g_events;
-static char g_token[64];
+static char g_token[64], g_web_dir[512];
+static char g_fw_id[FW_ID_MAX] = "none";
+static char g_status[40] = "REMOTE FM1 / E1";
+
+static char *g_catalog;
+static size_t g_catalog_len;
 
 static int g_key_down[16];
 static int g_knob[7] = {64, 64, 64, 64, 64, 64, 64};
-static char g_status[40] = "REMOTE FM1 / E1 HEADLESS";
 
 static char g_tiles_hex[TILES_HEX_MAX];
 static size_t g_tiles_len;
@@ -59,8 +68,8 @@ static size_t g_tiles_len;
 typedef struct {
     int fd;
     int sse;
-    size_t len;
-    char buf[BUF_MAX];
+    char *buf;
+    size_t len, cap;
 } client_t;
 static client_t g_clients[MAX_CLIENTS];
 
@@ -142,37 +151,48 @@ static void text(int x, int y, const char *s, uint16_t c, int scale)
     }
 }
 
+/* A firmware's id picks its panel accent (like the upstream iOS hue rule). */
+static void theme_for_fw(const char *id)
+{
+    uint32_t h = 2166136261u;
+    const unsigned char *p = (const unsigned char *)id;
+    uint8_t r, g, b;
+    while (*p) { h ^= *p++; h *= 16777619u; }
+    r = (uint8_t)(110 + (h & 127));
+    g = (uint8_t)(110 + ((h >> 8) & 127));
+    b = (uint8_t)(110 + ((h >> 16) & 127));
+    C_ACCENT = px(r, g, b);
+    C_LED    = px((uint8_t)(r / 2 + 60), (uint8_t)(g / 2 + 90), (uint8_t)(b / 2 + 60));
+}
+
 static void draw_panel(void)
 {
     int i, active, x, y;
     rect(0, 0, RFM_W, RFM_H, C_BACK);
     rect(0, 0, RFM_W, 24, C_BAR);
     rect(0, 24, RFM_W, 1, C_BORDER);
-    text(8, 8, "REMOTE FM1 / E1", C_TEXT, 1);
-    /* 11 LED columns */
+    text(8, 8, g_fw_id, C_TEXT, 1);
     for (i = 0; i < 11; i++)
         rect(166 + i * 6, 9, 4, 6, (i < 8) ? C_LED : C_DIM);
 
-    /* 7 knobs */
     for (i = 0; i < 7; i++) {
         int cx = 24 + i * 32, cy = 48;
         disc(cx, cy, 11, C_BORDER);
         disc(cx, cy, 9, C_BAR);
         {
             double ang = 3.14159265 * (0.75 + 1.5 * (g_knob[i] / 127.0));
-            int kx = cx + (int)(7.0 * (double)cos(ang));
-            int ky = cy - (int)(7.0 * (double)sin(ang));
+            int kx = cx + (int)(7.0 * cos(ang));
+            int ky = cy - (int)(7.0 * sin(ang));
             rect(kx - 1, ky - 1, 3, 3, C_ACCENT);
         }
     }
 
-    /* display box */
     rect(12, 72, 216, 58, C_BAR);
     rect(12, 72, 216, 1, C_BORDER);
     rect(12, 129, 216, 1, C_BORDER);
     text(18, 82, g_status, C_TEXT, 2);
+    text(18, 108, "FW / E1 HEADLESS", C_DIM, 1);
 
-    /* 16 piano keys across two octaves; white keys with black overlays */
     for (i = 0; i < 16; i++) {
         int octave = i / 8, step = i % 8;
         const int white_x[8] = {0, 13, 26, 39, 52, 65, 78, 91};
@@ -263,86 +283,120 @@ static void encode_and_broadcast(void)
     broadcast_tiles();
 }
 
-static int client_open(int fd)
+static char *join_path(const char *name)
 {
-    int i;
-    for (i = 0; i < MAX_CLIENTS; i++) {
-        if (g_clients[i].fd < 0) {
-            memset(&g_clients[i], 0, sizeof g_clients[i]);
-            g_clients[i].fd = fd;
-            return 1;
-        }
-    }
-    return 0;
+    char *out = (char *)malloc(strlen(g_web_dir) + strlen(name) + 2);
+    if (!out) return NULL;
+    sprintf(out, "%s/%s", g_web_dir, name);
+    return out;
 }
 
-static int has_token(const char *req, const char *body)
+static int safe_id(const char *s)
 {
-    char qtok[80] = "", ck[80] = "";
-    const char *p;
-    (void)body;
-    p = strstr(req, "token=");
-    if (p) {
-        size_t n = 0;
-        p += 6;
-        while (*p && *p != '&' && *p != ' ' && *p != '\r' && n < sizeof qtok - 1)
-            qtok[n++] = *p++;
-        qtok[n] = 0;
+    size_t i, n;
+    if (!s || !*s) return 0;
+    n = strlen(s);
+    if (n > FW_ID_MAX) return 0;
+    for (i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'))
+            return 0;
     }
-    p = strcasestr(req, "Cookie:");
-    if (p) {
-        const char *c = strstr(p, "e1tok=");
-        if (c) {
-            size_t n = 0;
-            c += 6;
-            while (*c && *c != ';' && *c != '\r' && n < sizeof ck - 1)
-                ck[n++] = *c++;
-            ck[n] = 0;
-        }
-    }
-    /* LAN-open read/view: a bare http://<ip>:18098/ URL needs no token.
-     * A token supplied in the query or cookie must still match, so old QR
-     * links keep working and an invalid token is rejected.  Writes are gated
-     * by the same-origin check in handle_client. */
-    if (qtok[0] == '\0' && ck[0] == '\0') return 1;
-    return (g_token[0] && (strcmp(qtok, g_token) == 0 || strcmp(ck, g_token) == 0));
+    return 1;
 }
 
-static int write_resp(int fd, int code, const char *ct, const char *body)
+static int catalog_has_id(const char *id)
 {
-    char hdr[256];
-    int n = snprintf(hdr, sizeof hdr,
-        "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
-        "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
-        code, code == 200 ? "OK" : (code == 401 ? "Unauthorized" : "Bad Request"),
-        ct, strlen(body));
-    if (write_all(fd, hdr, (size_t)n)) return -1;
-    return write_all(fd, body, strlen(body));
+    char needle[FW_ID_MAX + 16];
+    if (!g_catalog || !safe_id(id)) return 0;
+    snprintf(needle, sizeof needle, "\"id\":\"%s\"", id);
+    if (strstr(g_catalog, needle)) return 1;
+    snprintf(needle, sizeof needle, "\"id\": \"%s\"", id);
+    return strstr(g_catalog, needle) != NULL;
 }
 
-static void handle_event(const char *body)
+static int load_catalog(void)
 {
-    char kind[16] = "", val[16] = "";
-    int n = 0, v = 0;
-    if (sscanf(body, "key=%15[^&]&down=%15s", kind, val) == 2) {
-        n = atoi(kind); v = atoi(val);
-        if (n >= 0 && n < 16) {
-            g_key_down[n] = !!v;
-            snprintf(g_status, sizeof g_status, "KEY %d %s", n, v ? "ON" : "OFF");
-            g_events++;
-            g_dirty = 1;
-        }
-    } else if (sscanf(body, "knob=%15[^&]&val=%15s", kind, val) == 2) {
-        n = atoi(kind); v = atoi(val);
-        if (n >= 0 && n < 7) {
-            g_knob[n] = (v < 0) ? 0 : (v > 127 ? 127 : v);
-            snprintf(g_status, sizeof g_status, "ENC %d %03d", n, g_knob[n]);
-            g_events++;
-            g_dirty = 1;
-        }
+    char *path = join_path("catalog.json");
+    FILE *f;
+    long n;
+    char *tmp;
+    if (!path) return 0;
+    f = fopen(path, "rb");
+    free(path);
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n < 16 || n > 2 * 1024 * 1024) { fclose(f); return 0; }
+    tmp = (char *)malloc((size_t)n + 1);
+    if (!tmp) { fclose(f); return 0; }
+    if (fread(tmp, 1, (size_t)n, f) != (size_t)n) { free(tmp); fclose(f); return 0; }
+    tmp[n] = 0;
+    fclose(f);
+    if (!strstr(tmp, "\"firmwares\"")) { free(tmp); return 0; }
+    free(g_catalog);
+    g_catalog = tmp;
+    g_catalog_len = (size_t)n;
+    return 1;
+}
+
+static int write_atomic(const char *name, const uint8_t *data, size_t n)
+{
+    char *path = join_path(name), *tmp;
+    FILE *f;
+    int ok = 0;
+    if (!path) return 0;
+    tmp = (char *)malloc(strlen(path) + 16);
+    if (!tmp) { free(path); return 0; }
+    sprintf(tmp, "%s.%d", path, (int)getpid());
+    f = fopen(tmp, "wb");
+    if (f) {
+        ok = fwrite(data, 1, n, f) == n;
+        ok = ok && fclose(f) == 0;
+        if (ok) ok = rename(tmp, path) == 0;
+        if (!ok) unlink(tmp);
     }
-    fprintf(stderr, "e1-remotefm1: event body=[%s] key=%d val=%d events=%u\n",
-            body, n, v, g_events);
+    free(tmp);
+    free(path);
+    return ok;
+}
+
+static int fw_select(const char *id)
+{
+    if (!catalog_has_id(id)) return 0;
+    snprintf(g_fw_id, sizeof g_fw_id, "%s", id);
+    snprintf(g_status, sizeof g_status, "FW %s", id);
+    theme_for_fw(g_fw_id);
+    draw_panel();
+    rfm_screen_invalidate(g_enc);
+    fprintf(stderr, "e1-remotefm1: firmware=%s\n", g_fw_id);
+    return 1;
+}
+
+static void library_stats(uint32_t *fw_count, uint64_t *fw_bytes)
+{
+    char *dir = join_path("fw");
+    DIR *d;
+    struct dirent *e;
+    *fw_count = 0; *fw_bytes = 0;
+    if (!dir) return;
+    d = opendir(dir);
+    if (d) {
+        while ((e = readdir(d))) {
+            char p[640];
+            struct stat st;
+            if (e->d_name[0] == '.') continue;
+            snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+            if (stat(p, &st) == 0 && S_ISREG(st.st_mode)) {
+                (*fw_count)++;
+                *fw_bytes += (uint64_t)st.st_size;
+            }
+        }
+        closedir(d);
+    }
+    free(dir);
 }
 
 /* Mirror api.sh note_activity: a non-loopback LAN client using this panel
@@ -380,72 +434,247 @@ static void note_activity(int fd)
     rename(tmp, path);
 }
 
+static int has_token(const char *req)
+{
+    char qtok[80] = "", ck[80] = "";
+    const char *p = strstr(req, "token=");
+    if (p) {
+        size_t n = 0;
+        p += 6;
+        while (*p && *p != '&' && *p != ' ' && *p != '\r' && n < sizeof qtok - 1)
+            qtok[n++] = *p++;
+        qtok[n] = 0;
+    }
+    p = strcasestr(req, "Cookie:");
+    if (p) {
+        const char *c = strstr(p, "e1tok=");
+        if (c) {
+            size_t n = 0;
+            c += 6;
+            while (*c && *c != ';' && *c != '\r' && n < sizeof ck - 1)
+                ck[n++] = *c++;
+            ck[n] = 0;
+        }
+    }
+    if (qtok[0] == '\0' && ck[0] == '\0') return 1;
+    return (g_token[0] && (strcmp(qtok, g_token) == 0 || strcmp(ck, g_token) == 0));
+}
+
+static const char *content_type(const char *name)
+{
+    if (strstr(name, ".json")) return "application/json; charset=utf-8";
+    if (strstr(name, ".png"))  return "image/png";
+    if (strstr(name, ".css"))  return "text/css; charset=utf-8";
+    if (strstr(name, ".woff")) return "font/woff";
+    if (strstr(name, ".rfm1") || strstr(name, ".fwsc")) return "application/octet-stream";
+    return "text/html; charset=utf-8";
+}
+
+static int serve_file(int fd, const char *name)
+{
+    char *path = join_path(name);
+    FILE *f;
+    struct stat st;
+    char hdr[256];
+    int n;
+    if (!path) return -1;
+    f = fopen(path, "rb");
+    free(path);
+    if (!f) return -1;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > 16 * 1024 * 1024) {
+        fclose(f); return -1;
+    }
+    n = snprintf(hdr, sizeof hdr,
+        "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %lld\r\n"
+        "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        content_type(name), (long long)st.st_size);
+    if (write_all(fd, hdr, (size_t)n)) { fclose(f); return -1; }
+    for (;;) {
+        uint8_t buf[8192];
+        size_t r = fread(buf, 1, sizeof buf, f);
+        if (r == 0) break;
+        if (write_all(fd, (const char *)buf, r)) { fclose(f); return -1; }
+    }
+    fclose(f);
+    return 0;
+}
+
+static int write_resp(int fd, int code, const char *ct, const char *body)
+{
+    char hdr[256];
+    int n = snprintf(hdr, sizeof hdr,
+        "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
+        "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        code, code == 200 ? "OK" : (code == 401 ? "Unauthorized" :
+              (code == 403 ? "Forbidden" : (code == 404 ? "Not Found" : "Bad Request"))),
+        ct, strlen(body));
+    if (write_all(fd, hdr, (size_t)n)) return -1;
+    return write_all(fd, body, strlen(body));
+}
+
+static void handle_event(const char *body)
+{
+    char kind[16] = "", val[16] = "";
+    int n = 0, v = 0;
+    if (sscanf(body, "key=%15[^&]&down=%15s", kind, val) == 2) {
+        n = atoi(kind); v = atoi(val);
+        if (n >= 0 && n < 16) {
+            g_key_down[n] = !!v;
+            snprintf(g_status, sizeof g_status, "KEY %d %s", n, v ? "ON" : "OFF");
+            g_events++;
+            g_dirty = 1;
+        }
+    } else if (sscanf(body, "knob=%15[^&]&val=%15s", kind, val) == 2) {
+        n = atoi(kind); v = atoi(val);
+        if (n >= 0 && n < 7) {
+            g_knob[n] = (v < 0) ? 0 : (v > 127 ? 127 : v);
+            snprintf(g_status, sizeof g_status, "ENC %d %03d", n, g_knob[n]);
+            g_events++;
+            g_dirty = 1;
+        }
+    }
+    fprintf(stderr, "e1-remotefm1: event body=[%s] key=%d val=%d events=%u\n",
+            body, n, v, g_events);
+}
+
+/* Extract a single header value into out (case-insensitive header name). */
+static int get_header(const char *req, const char *name, char *out, size_t outn)
+{
+    const char *p = strcasestr(req, name);
+    size_t i = 0;
+    if (!p) return 0;
+    p += strlen(name);
+    while (*p == ' ' || *p == '\t') p++;
+    while (*p && *p != '\r' && *p != '\n' && i + 1 < outn) out[i++] = *p++;
+    out[i] = 0;
+    return 1;
+}
+
 static void handle_client(client_t *c)
 {
-    char *hdr_end, *line, *q = NULL;
-    size_t body_off, cl = 0;
-    int is_post, is_stream, is_status, is_stop;
-    char body[4096];
+    char *hdr_end, *line;
+    size_t body_off, cl = 0, n;
+    int is_post, is_stream, is_status, is_stop, is_fw_post, is_fw_get, is_lib_get;
+    int is_lib_cat, is_lib_tiles, is_lib_fw;
+    char host[128] = "", oh[128] = "", org_hdr[256] = "";
 
+    if (c->len < 4) return;
     hdr_end = strstr(c->buf, "\r\n\r\n");
     if (!hdr_end) return;
     note_activity(c->fd);
+
     line = c->buf;
     is_post = strncmp(line, "POST ", 5) == 0;
-    is_stop = strncmp(line, "POST /stop", 10) == 0;
     is_stream = strncmp(line, "GET /stream", 11) == 0;
     is_status = strncmp(line, "GET /status", 11) == 0;
-    (void)q;
+    is_stop = strncmp(line, "POST /stop", 10) == 0;
+    is_fw_post = strncmp(line, "POST /firmware", 14) == 0;
+    is_fw_get = strncmp(line, "GET /firmware", 13) == 0;
+    is_lib_get = strncmp(line, "GET /library", 12) == 0;
+    is_lib_cat = strncmp(line, "POST /library/catalog", 21) == 0;
+    is_lib_tiles = strncmp(line, "POST /library/tiles", 19) == 0;
+    is_lib_fw = strncmp(line, "POST /library/fw", 16) == 0;
     {
         /* Content-Length is before the blank line, so search from the start. */
         char *hp = strcasestr(c->buf, "Content-Length:");
         if (hp) cl = (size_t)atoi(hp + 15);
-        if (cl > sizeof body - 1) cl = sizeof body - 1;
+        if (cl > CLIENT_MAX - 4096u) cl = CLIENT_MAX - 4096u;
     }
     body_off = (size_t)(hdr_end + 4 - c->buf);
     if (c->len < body_off + cl) return;   /* wait for full body */
-    if (cl) memcpy(body, c->buf + body_off, cl);
-    body[cl] = 0;
+    if (body_off + cl < c->cap) c->buf[body_off + cl] = 0;
+    n = cl;
 
-    if (!has_token(c->buf, body)) {
+    if (!has_token(c->buf)) {
         write_resp(c->fd, 401, "text/plain", "bad token\n");
         goto done;
     }
     if (is_post) {
         /* Same-origin / same-device write gate, mirroring api.sh lan_write_ok. */
         if (!strcasestr(c->buf, "X-E1-Request: 1") ||
-            !strcasestr(c->buf, "Host:")) {
+            !get_header(c->buf, "Host:", host, sizeof host)) {
             write_resp(c->fd, 403, "text/plain", "bad request origin\n");
             goto done;
         }
-        {
-            const char *org = strcasestr(c->buf, "Origin:");
-            if (org) {
-                char host[128] = "", oh[128] = "";
-                const char *hp = strcasestr(c->buf, "Host:");
-                if (hp) sscanf(hp + 5, " %127[^ \r]", host);
-                sscanf(org + 7, " http://%127[^/\r]", oh);
-                if (strcmp(host, oh) != 0) {
-                    write_resp(c->fd, 403, "text/plain", "bad origin\n");
-                    goto done;
-                }
-            }
+        if (get_header(c->buf, "Origin:", org_hdr, sizeof org_hdr) &&
+            sscanf(org_hdr, " http://%127[^/\r]", oh) == 1 &&
+            strcmp(host, oh) != 0) {
+            write_resp(c->fd, 403, "text/plain", "bad origin\n");
+            goto done;
         }
         if (is_stop) {
             g_running = 0;
             write_resp(c->fd, 200, "application/json", "{\"ok\":true}\n");
             goto done;
         }
-        handle_event(body);
+        if (is_fw_post) {
+            char id[FW_ID_MAX + 32] = "";
+            if (sscanf(c->buf + body_off, "id=%47[^&\r\n]", id) != 1 || !fw_select(id)) {
+                write_resp(c->fd, 400, "application/json", "{\"ok\":false,\"error\":\"bad_firmware\"}\n");
+                goto done;
+            }
+            {
+                char out[128];
+                snprintf(out, sizeof out, "{\"ok\":true,\"firmware\":\"%s\"}\n", g_fw_id);
+                write_resp(c->fd, 200, "application/json", out);
+            }
+            goto done;
+        }
+        if (is_lib_cat && n > 16 && memmem(c->buf + body_off, n, "\"firmwares\"", 11)) {
+            if (write_atomic("catalog.json", (const uint8_t *)(c->buf + body_off), n)
+                && load_catalog()) {
+                if (!catalog_has_id(g_fw_id)) fw_select("none");
+                write_resp(c->fd, 200, "application/json", "{\"ok\":true,\"updated\":\"catalog.json\"}\n");
+            } else {
+                write_resp(c->fd, 500, "application/json", "{\"ok\":false,\"error\":\"catalog_write\"}\n");
+            }
+            goto done;
+        }
+        if (is_lib_tiles && n > 8 && n <= 4u * 1024u * 1024u &&
+            memcmp(c->buf + body_off, "\x89PNG\r\n\x1a\n", 8) == 0) {
+            if (write_atomic("tiles.png", (const uint8_t *)(c->buf + body_off), n)) {
+                write_resp(c->fd, 200, "application/json", "{\"ok\":true,\"updated\":\"tiles.png\"}\n");
+            } else {
+                write_resp(c->fd, 500, "application/json", "{\"ok\":false,\"error\":\"tiles_write\"}\n");
+            }
+            goto done;
+        }
+        if (is_lib_fw && n > 8 && n <= 15u * 1024u * 1024u) {
+            char id[FW_ID_MAX + 1] = "", fmt[16] = "", name[320];
+            if (!get_header(c->buf, "X-E1-Fw-Id:", id, sizeof id) || !safe_id(id)) {
+                write_resp(c->fd, 400, "application/json", "{\"ok\":false,\"error\":\"bad_id\"}\n");
+                goto done;
+            }
+            if (!get_header(c->buf, "X-E1-Fw-Format:", fmt, sizeof fmt) || strcmp(fmt, "fwsc") != 0)
+                snprintf(fmt, sizeof fmt, "rfm1");
+            else
+                snprintf(fmt, sizeof fmt, "fwsc");
+            snprintf(name, sizeof name, "fw/%s.%s", id, fmt);
+            if (write_atomic(name, (const uint8_t *)(c->buf + body_off), n)) {
+                char out[160];
+                snprintf(out, sizeof out,
+                         "{\"ok\":true,\"firmware\":\"%s\",\"file\":\"%s\",\"bytes\":%zu}\n",
+                         id, name, n);
+                write_resp(c->fd, 200, "application/json", out);
+            } else {
+                write_resp(c->fd, 500, "application/json", "{\"ok\":false,\"error\":\"fw_write\"}\n");
+            }
+            goto done;
+        }
+        if (is_fw_post || is_lib_cat || is_lib_tiles || is_lib_fw) {
+            write_resp(c->fd, 400, "application/json", "{\"ok\":false,\"error\":\"bad_request\"}\n");
+            goto done;
+        }
+        handle_event(c->buf + body_off);
         write_resp(c->fd, 200, "application/json", "{\"ok\":true}\n");
         goto done;
     }
     if (is_stream) {
         char hdr[256];
-        int n = snprintf(hdr, sizeof hdr,
+        int m = snprintf(hdr, sizeof hdr,
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
             "Cache-Control: no-store\r\nConnection: keep-alive\r\n\r\n");
-        if (write_all(c->fd, hdr, (size_t)n)) { close(c->fd); c->fd = -1; return; }
+        if (write_all(c->fd, hdr, (size_t)m)) { close(c->fd); c->fd = -1; return; }
         c->sse = 1;
         c->len = 0;
         rfm_screen_invalidate(g_enc);
@@ -458,42 +687,74 @@ static void handle_client(client_t *c)
         for (i = 0; i < MAX_CLIENTS; i++) if (g_clients[i].sse && g_clients[i].fd >= 0) cc++;
         snprintf(out, sizeof out,
             "{\"ok\":true,\"running\":1,\"clients\":%d,\"frames\":%u,\"events\":%u,"
-            "\"decode_errs\":%u,\"pending\":%u}\n",
-            cc, g_frames_sent, g_events, g_decode_errs, rfm_screen_pending(g_enc));
+            "\"decode_errs\":%u,\"pending\":%u,\"firmware\":\"%s\"}\n",
+            cc, g_frames_sent, g_events, g_decode_errs, rfm_screen_pending(g_enc), g_fw_id);
         write_resp(c->fd, 200, "application/json", out);
         goto done;
     }
-    if (strncmp(line, "GET / ", 6) == 0 || strncmp(line, "GET /?", 6) == 0) {
-        const char *wpath = getenv("E1_RFM_WEB");
-        FILE *f;
-        char buf[8192];
-        size_t n;
-        if (!wpath || !*wpath) wpath = WEB_DEFAULT;
-        f = fopen(wpath, "rb");
-        if (f) {
-            n = fread(buf, 1, sizeof buf, f);
-            fclose(f);
-            static const char h[] = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n";
-            write_all(c->fd, h, sizeof h - 1);
-            write_all(c->fd, buf, n);
-        } else {
-            write_resp(c->fd, 200, "text/html; charset=utf-8",
-                "<!doctype html><meta charset=utf-8><h1>RemoteFM1 E1</h1><p>web assets missing</p>\n");
+    if (is_lib_get) {
+        uint32_t fc = 0; uint64_t fb = 0;
+        uint32_t cat_n = 0;
+        const char *p;
+        library_stats(&fc, &fb);
+        for (p = g_catalog; p && *p; p++) if (strncmp(p, "\"id\"", 4) == 0) cat_n++;
+        {
+            char out[256];
+            snprintf(out, sizeof out,
+                "{\"ok\":true,\"catalog_firmwares\":%u,\"local_fw\":%u,"
+                "\"local_bytes\":%llu,\"active\":\"%s\",\"catalog_size\":%zu}\n",
+                cat_n, fc, (unsigned long long)fb, g_fw_id, g_catalog_len);
+            write_resp(c->fd, 200, "application/json", out);
         }
+        goto done;
+    }
+    if (is_fw_get) {
+        char hdr[256];
+        int m = snprintf(hdr, sizeof hdr,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n"
+            "X-E1-Active-Firmware: %s\r\nContent-Length: %zu\r\n"
+            "Cache-Control: no-store\r\nConnection: close\r\n\r\n",
+            g_fw_id, g_catalog_len);
+        if (write_all(c->fd, hdr, (size_t)m) ||
+            write_all(c->fd, g_catalog ? g_catalog : "{}", g_catalog_len)) {
+            close(c->fd); c->fd = -1; return;
+        }
+        goto done;
+    }
+    if (strncmp(line, "GET / ", 6) == 0 || strncmp(line, "GET /?", 6) == 0) {
+        if (serve_file(c->fd, "index.html") == 0) goto done;
+        write_resp(c->fd, 404, "text/plain", "web assets missing\n");
+        goto done;
+    }
+    if (strncmp(line, "GET /fw/", 8) == 0 ||
+        strncmp(line, "GET /catalog.json", 17) == 0 ||
+        strncmp(line, "GET /tiles.png", 14) == 0 ||
+        strncmp(line, "GET /site.css", 13) == 0 ||
+        strncmp(line, "GET /fw-browser.css", 19) == 0) {
+        char name[256] = "", *q;
+        sscanf(line + 4, "%255[^ \r]", name);
+        q = strchr(name, '?'); if (q) *q = 0;
+        if (strstr(name, "..") || (strchr(name, '/') && strncmp(name, "fw/", 3) != 0)) {
+            write_resp(c->fd, 403, "text/plain", "bad path\n");
+            goto done;
+        }
+        if (serve_file(c->fd, name) == 0) goto done;
+        write_resp(c->fd, 404, "text/plain", "not found\n");
         goto done;
     }
     write_resp(c->fd, 404, "text/plain", "not found\n");
 done:
     close(c->fd);
+    free(c->buf);
+    c->buf = NULL;
     c->fd = -1;
-    c->len = 0;
+    c->len = c->cap = 0;
 }
 
 static void read_midi_fifo(int *fd, time_t *next_open)
 {
     uint8_t buf[512];
-    ssize_t n;
-    ssize_t i;
+    ssize_t n, i;
     time_t now;
     if (*fd < 0) {
         now = time(NULL);
@@ -503,7 +764,6 @@ static void read_midi_fifo(int *fd, time_t *next_open)
         if (*fd < 0) return;
     }
     while ((n = read(*fd, buf, sizeof buf)) > 0) {
-        /* Canonical frames from the BLE-MIDI filter: "80 80 <status> <d1> <d2>". */
         for (i = 0; i + 4 < n; i++) {
             uint8_t st;
             if (buf[i] != 0x80u || buf[i + 1] != 0x80u) continue;
@@ -528,6 +788,8 @@ static void read_midi_fifo(int *fd, time_t *next_open)
 int main(void)
 {
     const char *port_env = getenv("E1_RFM_PORT");
+    const char *web_env = getenv("E1_RFM_WEB");
+    const char *fw_env = getenv("E1_RFM_FW");
     int port = port_env ? atoi(port_env) : 18098;
     int srv, opt = 1, midi_fd = -1;
     time_t next_midi_open = 0;
@@ -551,6 +813,16 @@ int main(void)
     C_LED    = px(70, 220, 150);
     C_ACCENT = px(255, 180, 70);
 
+    snprintf(g_web_dir, sizeof g_web_dir, "%s",
+             (web_env && *web_env) ? web_env : WEB_DEFAULT);
+    {
+        char *slash = strrchr(g_web_dir, '/');
+        if (slash) *slash = 0;
+    }
+    {
+        char *fwd = join_path("fw");
+        if (fwd) { mkdir(fwd, 0755); free(fwd); }
+    }
     tf = fopen(TOKEN_FILE, "r");
     if (tf) {
         if (fgets(g_token, sizeof g_token, tf)) {
@@ -563,6 +835,19 @@ int main(void)
         fprintf(stderr, "e1-remotefm1: cannot read %s\n", TOKEN_FILE);
         return 1;
     }
+
+    if (!load_catalog()) {
+        fprintf(stderr, "e1-remotefm1: cannot load local catalog.json\n");
+        return 1;
+    }
+    if (fw_env && *fw_env && catalog_has_id(fw_env))
+        snprintf(g_fw_id, sizeof g_fw_id, "%s", fw_env);
+    else {
+        const char *p = strstr(g_catalog, "\"id\":");
+        if (p) sscanf(p + 5, " \"%47[^ \",]", g_fw_id);
+    }
+    theme_for_fw(g_fw_id);
+    snprintf(g_status, sizeof g_status, "FW %s", g_fw_id);
 
     g_enc = rfm_screen_new();
     if (!g_enc) {
@@ -590,7 +875,8 @@ int main(void)
         close(srv);
         return 1;
     }
-    fprintf(stderr, "e1-remotefm1: listening on 0.0.0.0:%d\n", port);
+    fprintf(stderr, "e1-remotefm1: listening on 0.0.0.0:%d dir=%s fw=%s\n",
+            port, g_web_dir, g_fw_id);
 
     while (g_running) {
         int nfds = 0, n;
@@ -609,8 +895,17 @@ int main(void)
         if (n > 0 && (pfd[0].revents & POLLIN)) {
             int fd = accept(srv, NULL, NULL);
             if (fd >= 0) {
-                if (!client_open(fd)) close(fd);
-                else fcntl(fd, F_SETFL, O_NONBLOCK);
+                client_t *c = NULL;
+                for (i = 0; i < MAX_CLIENTS; i++) if (g_clients[i].fd < 0) { c = &g_clients[i]; break; }
+                if (!c) close(fd);
+                else {
+                    c->buf = (char *)malloc(CLIENT_INIT);
+                    if (!c->buf) { close(fd); }
+                    else {
+                        c->cap = CLIENT_INIT; c->len = 0; c->sse = 0; c->fd = fd;
+                        fcntl(fd, F_SETFL, O_NONBLOCK);
+                    }
+                }
             }
         }
         for (i = 0; i < MAX_CLIENTS; i++) {
@@ -622,15 +917,27 @@ int main(void)
                     if (pfd[k].fd == c->fd) { found = 1; break; }
                 if (!found) continue;
                 if (pfd[k].revents & (POLLIN | POLLHUP | POLLERR)) {
-                    ssize_t r = read(c->fd, c->buf + c->len, BUF_MAX - 1 - c->len);
+                    ssize_t r;
+                    if (c->len + 4096 > c->cap && c->cap < CLIENT_MAX) {
+                        size_t nc = c->cap * 2;
+                        char *nb;
+                        if (nc > CLIENT_MAX) nc = CLIENT_MAX;
+                        nb = (char *)realloc(c->buf, nc);
+                        if (nb) { c->buf = nb; c->cap = nc; }
+                    }
+                    if (c->len >= c->cap - 1) {
+                        close(c->fd); free(c->buf);
+                        c->buf = NULL; c->fd = -1; c->len = c->cap = 0;
+                        continue;
+                    }
+                    r = read(c->fd, c->buf + c->len, c->cap - 1 - c->len);
                     if (r > 0) {
                         c->len += (size_t)r;
                         c->buf[c->len] = 0;
                         handle_client(c);
                     } else if (r == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
-                        close(c->fd);
-                        c->fd = -1;
-                        c->len = 0;
+                        close(c->fd); free(c->buf);
+                        c->buf = NULL; c->fd = -1; c->len = c->cap = 0;
                     }
                 }
             }
@@ -641,10 +948,14 @@ int main(void)
     }
 
     if (midi_fd >= 0) close(midi_fd);
-    for (i = 0; i < MAX_CLIENTS; i++) if (g_clients[i].fd >= 0) close(g_clients[i].fd);
+    for (i = 0; i < MAX_CLIENTS; i++) {
+        if (g_clients[i].fd >= 0) close(g_clients[i].fd);
+        free(g_clients[i].buf);
+    }
     close(srv);
+    free(g_catalog);
     rfm_screen_free(g_enc);
-    fprintf(stderr, "e1-remotefm1: exit frames=%u events=%u decode_errs=%u\n",
-            g_frames_sent, g_events, g_decode_errs);
+    fprintf(stderr, "e1-remotefm1: exit frames=%u events=%u decode_errs=%u fw=%s\n",
+            g_frames_sent, g_events, g_decode_errs, g_fw_id);
     return 0;
 }

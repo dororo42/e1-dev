@@ -3,33 +3,216 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>RemoteFM1 · E1 无头面板</title>
+<title>RemoteFM1 · E1 固件库</title>
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/fw-browser.css">
 <style>
-body{margin:0;background:#0a1016;color:#cfe4ef;font:14px system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;min-height:100vh}
-header{width:100%;padding:10px 14px;box-sizing:border-box;background:#121c26;border-bottom:1px solid #284050;display:flex;justify-content:space-between;align-items:center}
-canvas{width:min(96vw,480px);height:min(96vw,480px);image-rendering:pixelated;touch-action:none;border:1px solid #284050;margin-top:12px;background:#000}
-#bar{margin-top:10px;font-size:12px;color:#7fa0b4}
-#msg{margin-top:6px;font-size:12px;color:#e0a850;min-height:18px}
-button{margin-top:10px;background:#1c2e3c;color:#cfe4ef;border:1px solid #3a5a70;border-radius:6px;padding:6px 12px;font-size:12px}
+body{background:var(--window);color:var(--text);font-family:var(--ui);margin:0}
+.hdr{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 16px;background:var(--surface);border-bottom:1px solid var(--border)}
+.brand{font-family:var(--title);font-weight:700;font-size:16px;color:var(--text);letter-spacing:.02em}
+.tabs{display:flex;gap:6px;flex:1}
+.tab{background:var(--raised);color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:6px 14px;font:700 13px var(--ui);cursor:pointer}
+.tab.on{background:var(--accent);color:var(--on-accent);border-color:transparent}
+.badge{font:500 12px var(--ui);color:var(--muted)}
+main{max-width:980px;margin:0 auto;padding:16px}
+.view{display:none}.view.on{display:block}
+.fb-bar{margin-bottom:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:12px}
+.tile{position:relative;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:8px;cursor:pointer;display:flex;flex-direction:column;gap:4px;min-height:158px}
+.tile:hover{border-color:var(--accent)}
+.tile.active{border:2px solid var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+.thumb{width:96px;height:96px;border-radius:6px;background-size:96px 96px;background-repeat:no-repeat;image-rendering:pixelated;display:flex;align-items:flex-end;justify-content:center;padding:4px;box-sizing:border-box;font:700 16px var(--title);color:#fff;text-shadow:0 1px 3px #000}
+.tname{font:700 12px/1.2 var(--ui);color:var(--row-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tver{font:500 11px var(--ui);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tick{position:absolute;top:6px;right:6px;background:var(--accent);color:var(--on-accent);border-radius:999px;font:700 11px var(--ui);padding:2px 7px}
+.side{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start}
+canvas{width:min(96vw,360px);height:min(96vw,360px);image-rendering:pixelated;touch-action:none;border:1px solid var(--border);border-radius:8px;background:#000}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px;flex:1;min-width:260px}
+.card h3{margin:0 0 10px;font:700 14px var(--title)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.btn{background:var(--raised);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 12px;font:700 13px var(--ui);cursor:pointer}
+.btn:hover{border-color:var(--accent)}
+.btn.primary{background:var(--accent);color:var(--on-accent);border-color:transparent}
+input[type=file],input[type=text]{background:var(--well);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font:13px var(--ui)}
+#msg{color:var(--amber);font:500 12px var(--ui);min-height:18px;margin-top:10px}
+pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);border-radius:8px;padding:10px;font:12px var(--ui);color:var(--muted);max-height:240px;overflow:auto}
 </style>
 </head>
 <body>
-<header><strong>RemoteFM1 · E1 Headless</strong><span id="conn">连接中…</span></header>
-<canvas id="c" width="240" height="240"></canvas>
-<div id="bar">点按琴键或旋钮以控制</div>
-<div id="msg"></div>
-<button id="stop">停止引擎</button>
+<header class="hdr">
+  <span class="brand">RemoteFM1 · E1</span>
+  <div class="tabs">
+    <button class="tab on" data-view="browse">固件库</button>
+    <button class="tab" data-view="panel">面板预览</button>
+    <button class="tab" data-view="library">固件库更新</button>
+  </div>
+  <span class="badge" id="conn">连接中…</span>
+</header>
+<main>
+  <section class="view on" id="browse">
+    <div class="fb fb-bar">
+      <div class="fb-search"><input class="fb-q" id="q" placeholder="搜索固件名称 / 作者 / 标签…"></div>
+      <div class="fb-chips" id="cats"></div>
+    </div>
+    <div class="grid" id="grid"></div>
+    <div id="msg"></div>
+  </section>
+  <section class="view" id="panel">
+    <div class="side">
+      <canvas id="c" width="240" height="240"></canvas>
+      <div class="card">
+        <h3>E1 面板状态</h3>
+        <div id="pstat" class="badge">—</div>
+        <div class="row"><button class="btn" id="stop">停止引擎</button></div>
+        <p class="badge">选好固件后可关闭本页，E1 无头独立运行；面板操控为次要功能。</p>
+      </div>
+    </div>
+  </section>
+  <section class="view" id="library">
+    <div class="card">
+      <h3>E1 本地固件库</h3>
+      <div id="libstat" class="badge">读取中…</div>
+      <div class="row"><button class="btn primary" id="sync">从上游同步目录</button>
+        <span class="badge">浏览器拉取上游 GitHub 目录后写入 E1（E1 无外网）</span></div>
+      <div class="row"><span class="badge">目录 JSON</span><input type="file" id="fcat" accept=".json,application/json"></div>
+      <div class="row"><span class="badge">缩略图雪碧图</span><input type="file" id="ftiles" accept="image/png"></div>
+      <div class="row"><span class="badge">固件 ID</span><input type="text" id="fwid" placeholder="例如 fizz">
+        <span class="badge">格式</span><select id="fwfmt" class="btn"><option value="rfm1">.rfm1</option><option value="fwsc">.fwsc</option></select>
+        <input type="file" id="ffw" accept=".rfm1,.fwsc,application/octet-stream"></div>
+      <div id="libmsg"></div>
+      <pre id="log"></pre>
+    </div>
+  </section>
+</main>
 <script>
-const canvas = document.getElementById('c');
-const ctx = canvas.getContext('2d');
-const img = ctx.createImageData(240, 240);
-const shadow = new Uint8Array(240 * 240 * 2);       // BE RGB565, PROTOCOL section 3
-let frames = 0, errs = 0, lastKey = -1;
+const $ = id => document.getElementById(id);
+const post = (url, body, headers = {}) => fetch(url, {
+  method: 'POST',
+  headers: Object.assign({'X-E1-Request': '1'}, headers),
+  body: body
+}).then(r => r.json().catch(() => ({ok:false, error:'http ' + r.status})));
+const log = s => { $('log').textContent = (new Date().toLocaleTimeString() + ' ' + s + '\n') + $('log').textContent; };
+let CAT = {firmwares:[], tiles:{}, tile_cell:96, tile_cols:8};
+let ACTIVE = '';
+let CATEGORY = 'All';
+let QUERY = '';
 
-function put(px, hi, lo) {
-  shadow[px * 2] = hi;
-  shadow[px * 2 + 1] = lo;
+function hue(id) {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  return 'hsl(' + (h % 360) + ' 42% 34%)';
 }
+function thumbStyle(f) {
+  const t = CAT.tiles && CAT.tiles[f.id];
+  if (t) {
+    const cell = CAT.tile_cell || 96, cols = CAT.tile_cols || 8;
+    return 'background-image:url(/tiles.png);background-position:-' + (t[0] * 96 / cell) * 96 +
+           'px -' + (t[1] * 96 / cell) * 96 + 'px;background-color:#141210';
+  }
+  return 'background:' + hue(f.id);
+}
+function render() {
+  const cats = ['All'];
+  for (const f of CAT.firmwares) if (f.category && !cats.includes(f.category)) cats.push(f.category);
+  $('cats').innerHTML = '';
+  for (const c of cats) {
+    const b = document.createElement('button');
+    b.className = 'fb-chip' + (c === CATEGORY ? ' on' : '');
+    b.textContent = c;
+    b.onclick = () => { CATEGORY = c; render(); };
+    $('cats').appendChild(b);
+  }
+  const q = QUERY.toLowerCase();
+  $('grid').innerHTML = '';
+  for (const f of CAT.firmwares) {
+    if (CATEGORY !== 'All' && (f.category || 'Other') !== CATEGORY) continue;
+    if (q && !((f.name || '') + ' ' + f.id + ' ' + (f.author || '') + ' ' + (f.tag || '')).toLowerCase().includes(q)) continue;
+    const el = document.createElement('div');
+    el.className = 'tile' + (f.id === ACTIVE ? ' active' : '');
+    el.title = f.what || f.tag || f.name;
+    const th = document.createElement('div');
+    th.className = 'thumb';
+    th.setAttribute('style', thumbStyle(f));
+    if (!CAT.tiles || !CAT.tiles[f.id]) th.textContent = (f.name || f.id).slice(0, 2).toUpperCase();
+    const nm = document.createElement('div');
+    nm.className = 'tname'; nm.textContent = f.name || f.id;
+    const vr = document.createElement('div');
+    vr.className = 'tver'; vr.textContent = [f.version, f.author].filter(Boolean).join(' · ');
+    el.append(th, nm, vr);
+    if (f.id === ACTIVE) { const tk = document.createElement('span'); tk.className = 'tick'; tk.textContent = '当前'; el.appendChild(tk); }
+    el.onclick = () => selectFw(f.id);
+    $('grid').appendChild(el);
+  }
+}
+function selectFw(id) {
+  post('/firmware', 'id=' + encodeURIComponent(id),
+       {'Content-Type':'application/x-www-form-urlencoded'})
+    .then(j => {
+      if (j.ok) { ACTIVE = j.firmware; $('msg').textContent = '已切换固件：' + ACTIVE; render(); }
+      else $('msg').textContent = '切换失败：' + (j.error || 'unknown');
+    }).catch(e => $('msg').textContent = String(e));
+}
+function loadCatalog() {
+  fetch('/catalog.json').then(r => r.json()).then(j => {
+    CAT = j;
+    return fetch('/status').then(r => r.json());
+  }).then(s => {
+    ACTIVE = s.firmware || '';
+    $('conn').textContent = '已连接 · ' + ACTIVE;
+    render();
+  }).catch(e => $('conn').textContent = '连接失败：' + e);
+}
+function loadLib() {
+  fetch('/library').then(r => r.json()).then(j => {
+    $('libstat').textContent = '目录 ' + j.catalog_firmwares + ' 项 · 本地固件 ' + j.local_fw +
+      ' 个 (' + (j.local_bytes / 1024 / 1024).toFixed(1) + ' MB) · 当前 ' + j.active;
+  }).catch(() => {});
+}
+$('q').addEventListener('input', e => { QUERY = e.target.value; render(); });
+document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.tab').forEach(x => x.classList.remove('on'));
+  document.querySelectorAll('.view').forEach(x => x.classList.remove('on'));
+  b.classList.add('on'); $(b.dataset.view).classList.add('on');
+  if (b.dataset.view === 'library') loadLib();
+});
+$('stop').onclick = () => post('/stop', '').then(() => { $('pstat').textContent = '已请求停止'; });
+$('sync').onclick = async () => {
+  try {
+    const r = await fetch('https://raw.githubusercontent.com/Quixotic7/RemoteFM1/main/web/site/catalog.json');
+    const up = await r.json();
+    const compact = {
+      about: 'Synced by E1 web library from RemoteFM1 web/site/catalog.json',
+      generated: up.generated, tile_cell: CAT.tile_cell || 96, tile_cols: CAT.tile_cols || 8,
+      tiles: CAT.tiles || {},
+      firmwares: (up.firmwares || []).map(f => ({
+        id:f.id, name:f.name, version:f.version, author:f.author,
+        category:f.category, tag:f.tag, license:f.license
+      }))
+    };
+    const j = await post('/library/catalog', JSON.stringify(compact));
+    $('libmsg').textContent = j.ok ? '目录已同步到 E1' : ('同步失败：' + j.error);
+    log('catalog sync: ' + JSON.stringify(j));
+    if (j.ok) { loadCatalog(); loadLib(); }
+  } catch (e) { $('libmsg').textContent = '上游拉取失败（浏览器需可访问 GitHub）：' + e; log('sync error: ' + e); }
+};
+$('fcat').onchange = e => e.target.files[0].arrayBuffer().then(b =>
+  post('/library/catalog', b).then(j => { $('libmsg').textContent = j.ok ? '目录已导入' : '目录无效'; log('catalog import: ' + JSON.stringify(j)); if (j.ok) { loadCatalog(); loadLib(); } }));
+$('ftiles').onchange = e => e.target.files[0].arrayBuffer().then(b =>
+  post('/library/tiles', b).then(j => { $('libmsg').textContent = j.ok ? '缩略图已更新' : 'PNG 无效'; log('tiles import: ' + JSON.stringify(j)); if (j.ok) loadCatalog(); }));
+$('ffw').onchange = e => {
+  const f = e.target.files[0], id = $('fwid').value.trim();
+  if (!f || !id) { $('libmsg').textContent = '请先填写固件 ID 并选择文件'; return; }
+  f.arrayBuffer().then(b => post('/library/fw', b, {
+    'X-E1-Fw-Id': id, 'X-E1-Fw-Format': $('fwfmt').value
+  }).then(j => { $('libmsg').textContent = j.ok ? ('已导入 ' + j.file + ' (' + j.bytes + ' B)') : ('导入失败：' + j.error); log('fw import: ' + JSON.stringify(j)); if (j.ok) loadLib(); }));
+};
+
+/* ---- E1 240x240 panel preview (TILES over SSE), secondary to library ---- */
+const canvas = $('c'), ctx = canvas.getContext('2d');
+const img = ctx.createImageData(240, 240);
+const shadow = new Uint8Array(240 * 240 * 2);
+let frames = 0, errs = 0;
+function put(px, hi, lo) { shadow[px * 2] = hi; shadow[px * 2 + 1] = lo; }
 function paint() {
   for (let p = 0; p < 240 * 240; p++) {
     const hi = shadow[p * 2], lo = shadow[p * 2 + 1], o = p * 4;
@@ -52,17 +235,17 @@ function applyTiles(b) {
       const x = b[p], y = b[p + 1], w = b[p + 2], h = b[p + 3], enc = b[p + 4];
       p += 5;
       if (w < 1 || h < 1 || x + w > 240 || y + h > 240) { errs++; bad = true; break; }
-      if (enc === 0) {                                   // RAW
+      if (enc === 0) {
         if (p + 2 * w * h > b.length) { errs++; bad = true; break; }
         for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
           put((y + j) * 240 + x + i, b[p], b[p + 1]); p += 2;
         }
-      } else if (enc === 1) {                            // FILL
+      } else if (enc === 1) {
         if (p + 2 > b.length) { errs++; bad = true; break; }
         for (let k = 0; k < w * h; k++)
           put((y + Math.floor(k / w)) * 240 + x + (k % w), b[p], b[p + 1]);
         p += 2;
-      } else if (enc === 2) {                            // PAL
+      } else if (enc === 2) {
         if (p + 1 > b.length) { errs++; bad = true; break; }
         const np = b[p++];
         if (np < 2 || np > 16) { errs++; bad = true; break; }
@@ -81,7 +264,7 @@ function applyTiles(b) {
           if (bad) break;
         }
         p += 2 * np + rowbytes * h;
-      } else if (enc === 3) {                            // RLE
+      } else if (enc === 3) {
         let done = 0, total = w * h;
         while (done < total) {
           if (p + 3 > b.length) { errs++; bad = true; break; }
@@ -91,7 +274,7 @@ function applyTiles(b) {
             put((y + Math.floor(done / w)) * 240 + x + (done % w), b[p + 1], b[p + 2]);
           p += 3;
         }
-      } else if (enc === 4) {                            // COPY
+      } else if (enc === 4) {
         if (p + 2 > b.length) { errs++; bad = true; break; }
         const sx = b[p], sy = b[p + 1]; p += 2;
         if (sx + w > 240 || sy + h > 240) { errs++; bad = true; break; }
@@ -107,34 +290,17 @@ function applyTiles(b) {
     pos = p;
   }
 }
-function send(body) {
-  fetch('/event', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/x-www-form-urlencoded', 'X-E1-Request': '1'},
-    body: body
-  }).catch(e => { document.getElementById('msg').textContent = String(e); });
+function sendEvent(body) {
+  post('/event', body, {'Content-Type':'application/x-www-form-urlencoded'}).catch(e => { $('pstat').textContent = String(e); });
 }
 function keyAt(x, y) {
   if (y < 144 || y > 224) return -1;
-  const oct = x < 120 ? 0 : 1;
-  const white = [0, 13, 26, 39, 52, 65, 78, 91];
-  const black = [1, 1, 0, 1, 1, 1, 0, 0];
-  const lx = x - 18 - oct * 104;
+  const oct = x < 120 ? 0 : 1, lx = x - 18 - oct * 104;
   if (lx < 0 || lx >= 104) return -1;
+  const white = [0,13,26,39,52,65,78,91], black = [1,1,0,1,1,1,0,0];
   for (let s = 0; s < 7; s++)
-    if (black[s] && lx >= white[s] + 10 && lx < white[s] + 18 && y < 192)
-      return oct * 8 + s;
-  for (let s = 0; s < 8; s++)
-    if (lx >= white[s] && lx < white[s] + 12)
-      return oct * 8 + s;
-  return -1;
-}
-function knobAt(x, y) {
-  if (y < 32 || y > 64) return -1;
-  for (let i = 0; i < 7; i++) {
-    const cx = 24 + i * 32;
-    if (x >= cx - 12 && x <= cx + 12) return i;
-  }
+    if (black[s] && lx >= white[s] + 10 && lx < white[s] + 18 && y < 192) return oct * 8 + s;
+  for (let s = 0; s < 8; s++) if (lx >= white[s] && lx < white[s] + 12) return oct * 8 + s;
   return -1;
 }
 let downKey = -1;
@@ -142,42 +308,23 @@ canvas.addEventListener('pointerdown', e => {
   const r = canvas.getBoundingClientRect();
   const x = (e.clientX - r.left) * 240 / r.width, y = (e.clientY - r.top) * 240 / r.height;
   const k = keyAt(x, y);
-  if (k >= 0) { downKey = k; send('key=' + k + '&down=1'); return; }
-  const n = knobAt(x, y);
-  if (n >= 0) {
-    const val = Math.max(0, Math.min(127, Math.round((x - (24 + n * 32) + 11) * 127 / 22)));
-    send('knob=' + n + '&val=' + val);
-  }
+  if (k >= 0) { downKey = k; sendEvent('key=' + k + '&down=1'); }
 });
-canvas.addEventListener('pointerup', () => {
-  if (downKey >= 0) { send('key=' + downKey + '&down=0'); downKey = -1; }
-});
-canvas.addEventListener('pointercancel', () => {
-  if (downKey >= 0) { send('key=' + downKey + '&down=0'); downKey = -1; }
-});
-document.getElementById('stop').addEventListener('click', () => {
-  fetch('/stop', {
-    method: 'POST',
-    headers: {'X-E1-Request': '1'}
-  }).then(() => { document.getElementById('msg').textContent = '已请求停止'; });
-});
+canvas.addEventListener('pointerup', () => { if (downKey >= 0) { sendEvent('key=' + downKey + '&down=0'); downKey = -1; } });
+canvas.addEventListener('pointercancel', () => { if (downKey >= 0) { sendEvent('key=' + downKey + '&down=0'); downKey = -1; } });
 {
   const es = new EventSource('/stream');
-  es.addEventListener('open', () => { document.getElementById('conn').textContent = '已连接'; });
   es.addEventListener('tiles', e => {
-    const hex = e.data || '';
-    const b = new Uint8Array(hex.length / 2);
+    const hex = e.data || '', b = new Uint8Array(hex.length / 2);
     for (let i = 0; i < b.length; i++) b[i] = parseInt(hex.substr(i * 2, 2), 16);
     applyTiles(b);
   });
-  es.addEventListener('error', () => { document.getElementById('conn').textContent = '重连中…'; });
-  setInterval(() => {
-    fetch('/status').then(r => r.json()).then(d => {
-      document.getElementById('bar').textContent =
-        '帧 ' + frames + ' · 事件 ' + d.events + ' · 解码错 ' + errs + ' / ' + d.decode_errs;
-    }).catch(() => {});
-  }, 3000);
+  es.addEventListener('error', () => { $('conn').textContent = '重连中…'; });
+  setInterval(() => fetch('/status').then(r => r.json()).then(d => {
+    $('pstat').textContent = '固件 ' + d.firmware + ' · 帧 ' + frames + ' · 解码错 ' + errs + '/' + d.decode_errs;
+  }).catch(() => {}), 3000);
 }
+loadCatalog();
 </script>
 </body>
 </html>

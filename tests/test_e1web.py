@@ -1977,6 +1977,18 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertNotIn("TOK", html)
         self.assertIn("e1-remotefm1", wf)
         self.assertIn("ef126587df400e5ed7db40712cc16eda680745a9", wf)
+        self.assertIn('POST /library/catalog', src)
+        self.assertIn('POST /library/fw', src)
+        self.assertIn('GET /library', src)
+        self.assertIn('/library/catalog', html)
+        self.assertIn('/library/fw', html)
+        cat = json.loads((REPO / "remote-fm1" / "web" / "catalog.json").read_text())
+        self.assertGreaterEqual(len(cat["firmwares"]), 60)
+        self.assertGreaterEqual(len(cat["tiles"]), 20)
+        self.assertTrue((REPO / "remote-fm1" / "web" / "tiles.png").read_bytes().startswith(b"\x89PNG"))
+        targets = (REPO / "launcher" / "install" / "targets.conf").read_text()
+        self.assertIn("remote-fm1/web/catalog.json|", targets)
+        self.assertIn("remote-fm1/web/tiles.png|", targets)
 
     def test_drumd_alsa_avail_scheduling(self):
         src = (REPO / "drum" / "drumd.c").read_text()
