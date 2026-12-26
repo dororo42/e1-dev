@@ -347,6 +347,8 @@ static void handle_client(client_t *c)
     int is_post, is_stream, is_status;
     char body[4096];
 
+    fprintf(stderr, "e1-remotefm1: req len=%zu [%.*s]\n", c->len,
+            (int)(c->len < 400 ? c->len : 400), c->buf);
     hdr_end = strstr(c->buf, "\r\n\r\n");
     if (!hdr_end) return;
     line = c->buf;
