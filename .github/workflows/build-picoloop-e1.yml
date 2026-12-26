@@ -191,7 +191,7 @@ jobs:
                 echo "base_image=arm64v8/ubuntu@sha256:f4c51ba054967fd4b06715f1b67078efbe9ca152e8be98d8f3c1f4d08c6042f8"
                 echo "drumd_max_glibc=$maxv"
                 gcc --version | head -1
-                dpkg-query -W -f='deb ${Package} ${Version} ${Architecture}\n' | LC_ALL=C sort
+                dpkg-query -W | awk '{print "deb", $1, $2, $3}' | LC_ALL=C sort
               } > /out/E1_DRUMD_BUILD_MANIFEST.txt
             '
 
