@@ -2548,3 +2548,9 @@ sh: write error: Device or resource busy
   - CPU 差异在测量噪声内；主要收益为缓冲边界与短写/recover 健壮性。命令到出声延迟未做 ALSA capture 量化。
 - 备份 `/mnt/sdcard/e1-linux/drum/backup-20261226-1450-opt01/drumd`（`30ba7f30`）；CI `51910732168` 全绿，Python 166 项通过；测试后已 `stop-drum.sh` 停引擎。
 - OPT-02（命令/MIDI 独立线程 + 事件队列）未做，属高侵入音频线程重构，需单独审批与固定负载 A/B。
+
+## 2026-12-26 · 启动器“用户使用中仍自动回原生”修复（tree 08d062b）
+
+- 日志证据：开机发生 3 天级时钟回跳 `idle clock rollback 1798533916->1798268575`，随后 `idle 300s reached (touch=1798268575 net=1798268767 now=1798269067)` while `/tmp/e1-activity` 在退出后仍更新。P2-11 只处理回拨、且 `noteNet()` 把未来戳直接丢弃，时钟偏斜时会把用户活动抹掉导致误退。
+- 修复：`api.sh` `/api/radio` 增加 `uptime`（`/proc/uptime`）；`api-gen.js` `stateSchema` 允许数值 `uptime`；`main.qml` 新增 `noteUptime()` 对比 wall/uptime 步长（>5s 判为时钟步进重建基线），`idleTimer` 同时检测前跳与回拨（>5s），`noteNet()` 对未来戳钳到 `now` 而非丢弃，首次到 0 增加 2 秒确认窗口并重查 activity（`idleConfirm`）。
+- 备份 `/mnt/sdcard/e1-linux/e1web/backup-20261226-1700-idle/`；设备 `api.sh=40564c80`、`main.qml=6787d880`、`api-gen.js=5c921a49`；CI `51924201351` 全绿，Python 167 项、安装版 QtTest `27+5 passed`，`/api/radio` 实测返回 `uptime=6818`。
