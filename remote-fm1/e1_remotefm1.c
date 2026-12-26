@@ -734,6 +734,7 @@ static void handle_client(client_t *c)
         char name[256] = "", *q;
         sscanf(line + 4, "%255[^ \r]", name);
         q = strchr(name, '?'); if (q) *q = 0;
+        while (name[0] == '/') memmove(name, name + 1, strlen(name));
         if (strstr(name, "..") || (strchr(name, '/') && strncmp(name, "fw/", 3) != 0)) {
             write_resp(c->fd, 403, "text/plain", "bad path\n");
             goto done;
