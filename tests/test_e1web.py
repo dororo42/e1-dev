@@ -1931,6 +1931,16 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertNotIn('kill "$KEEP_PID"', run)
         self.assertNotIn('wait "$KEEP_PID"', run)
 
+    def test_installer_persistent_recovery(self):
+        src = (REPO / "launcher" / "install" / "install.sh").read_text()
+        tst = (REPO / "launcher" / "install" / "selftest.sh").read_text()
+        self.assertIn("TXN_PENDING=$TXN_DIR/pending", src)
+        self.assertIn("recover_pending()", src)
+        self.assertIn("E1_TEST_KILL_AFTER", src)
+        self.assertIn("old_sha", src)
+        self.assertIn("E1_TEST_KILL_AFTER=", tst)
+        self.assertIn("install.sh\" --recover", tst)
+
     def test_build_environment_digest_and_manifest(self):
         docker = (REPO / "tools" / "Dockerfile").read_text()
         wf = (REPO / ".github" / "workflows" / "build-picoloop-e1.yml").read_text()

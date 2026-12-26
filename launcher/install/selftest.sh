@@ -93,6 +93,38 @@ dests | while IFS= read -r d; do
     grep -qx OLD "$R$d" || bad "rollback_left_new:$d"
 done
 
+# ---- 3b. SIGKILL at replacement boundaries + persistent recovery ----------
+# SIGKILL skips the EXIT trap, so a pending transaction must restore all-old
+# on the next recovery entry point; a subsequent install must restore all-new.
+nrows=$(wc -l <"$STAGE/files.tsv")
+for n in 1 $((nrows / 2)) $((nrows - 1)); do
+    mkroot "$T/rootk$n"; R=$T/rootk$n
+    EXTRA_ENV=E1_TEST_KILL_AFTER=$n
+    run_install
+    [ "$RC" -ne 0 ] || bad "kill boundary $n survived"
+    [ -f "$R/userdata/e1-install-txn/pending" ] || bad "kill boundary $n no pending"
+    E1_ROOT=$R E1_LOCK=$T/lock sh "$STAGE/install.sh" --recover >"$T/rec$n" 2>&1
+    grep -q INSTALL_RECOVERED "$T/rec$n" || bad "kill boundary $n no recovery"
+    [ ! -f "$R/userdata/e1-install-txn/pending" ] || bad "kill boundary $n pending left"
+    dests | while IFS= read -r d; do
+        grep -qx OLD "$R$d" || bad "kill boundary $n mixed_after_recovery:$d"
+    done
+    EXTRA_ENV=
+    run_install
+    [ "$RC" -eq 0 ] || bad "kill boundary $n reinstall rc=$RC"
+    dests | while IFS= read -r d; do
+        grep -qx OLD "$R$d" && bad "kill boundary $n reinstall_left_old:$d"
+    done
+done
+# Auto recovery at install start (no --recover) must also resolve pending.
+mkroot "$T/rootkauto"; R=$T/rootkauto
+EXTRA_ENV=E1_TEST_KILL_AFTER=2
+run_install
+EXTRA_ENV=
+run_install
+[ "$RC" -eq 0 ] || bad "auto recovery rc=$RC"
+grep -q INSTALL_RECOVERED "$T/log" || bad "auto recovery log missing"
+
 # ---- 4. lock held ---------------------------------------------------------
 mkroot "$T/root4"; R=$T/root4
 mkdir -p "$T/lock4.d"; printf '%s\n' "$$" >"$T/lock4.d/pid"
@@ -131,4 +163,4 @@ if [ -s "$FAILS" ]; then
     echo "SELFTEST_FAILED count=$(wc -l <"$FAILS") dir=$T"
     exit 1
 fi
-echo "SELFTEST_OK (matrix, success, tamper, rollback, lock, stager refusals)"
+echo "SELFTEST_OK (matrix, success, tamper, rollback, SIGKILL recovery, lock, stager refusals)"

@@ -13,12 +13,21 @@
 set -u
 
 STAGE=${1:-}
-[ -n "$STAGE" ] && [ -d "$STAGE" ] || { echo "INSTALL_FAIL stage_missing"; exit 2; }
+RECOVER_ONLY=0
+if [ "$STAGE" = --recover ]; then
+    RECOVER_ONLY=1
+    STAGE=
+else
+    [ -n "$STAGE" ] && [ -d "$STAGE" ] || { echo "INSTALL_FAIL stage_missing"; exit 2; }
+fi
 ROOT=${E1_ROOT:-}
 TS=$(date +%Y%m%d-%H%M%S)
 LOCK=${E1_LOCK:-/tmp/e1-install.lock}
 FILES_TSV=$STAGE/files.tsv
 MANIFEST=$STAGE/manifest.sha256
+TXN_DIR=$ROOT/userdata/e1-install-txn
+TXN_PENDING=$TXN_DIR/pending
+TXN_PROGRESS=$TXN_DIR/progress.tsv
 OK=0
 BACKUP=
 LOCK_MODE=
@@ -54,11 +63,17 @@ PORT=${E1_PORT:-${PORT:-18080}}
 
 restore_backup() {
     [ -n "$BACKUP" ] && [ -d "$BACKUP" ] || return 0
-    while IFS='|' read -r f dest mode existed; do
+    while IFS='|' read -r f dest mode existed old_sha; do
         case "$dest" in ''|'#'*) continue ;; esac
         d=$ROOT$dest
         if [ "$existed" = 1 ]; then
-            if cp -p "$BACKUP/files$dest" "$d.tmp.$$" 2>/dev/null; then
+            src="$BACKUP/files$dest"
+            got=$(sha256sum "$src" 2>/dev/null | cut -d' ' -f1)
+            if [ "$got" != "$old_sha" ]; then
+                say "ROLLBACK_FAIL backup_corrupt:$dest"
+                continue
+            fi
+            if cp -p "$src" "$d.tmp.$$" 2>/dev/null; then
                 mv -f "$d.tmp.$$" "$d" || say "ROLLBACK_FAIL $dest"
             else
                 say "ROLLBACK_FAIL $dest"
@@ -69,12 +84,35 @@ restore_backup() {
     done <"$BACKUP/plan.tsv"
 }
 
+# A SIGKILL or power loss skips the EXIT trap, so the persistent pending marker
+# is the only record that a multi-file replacement was interrupted.  Recovering
+# always restores the whole backup (all-old), never a half-new mix.
+recover_pending() {
+    [ -f "$TXN_PENDING" ] || return 0
+    b=$(sed -n 's/^backup=//p' "$TXN_PENDING" | head -1)
+    case "$b" in
+        "$ROOT/userdata/e1-install-backup/"*)
+            [ -f "$b/plan.tsv" ] || fail "recovery_plan_missing:$b"
+            ;;
+        *) fail "recovery_bad_backup:$b" ;;
+    esac
+    say "== recovery from=$b"
+    BACKUP=$b
+    restore_backup
+    rm -f "$TXN_PENDING" "$TXN_PROGRESS"
+    sync 2>/dev/null || :
+    say "INSTALL_RECOVERED from=$b"
+}
+
 finish() {
     rc=$?
     if [ "$OK" -ne 1 ]; then
         say "== rollback"
         restore_backup
         [ -n "$BACKUP" ] && say "ROLLED_BACK $BACKUP"
+    fi
+    if [ "$OK" -ne 1 ]; then
+        rm -f "$TXN_PENDING" "$TXN_PROGRESS"
     fi
     if [ "$LOCK_MODE" = mkdir ] && [ -n "$LOCKDIR" ]; then
         if [ -z "$LOCK_NONCE" ] || \
@@ -107,7 +145,14 @@ else
         stamp=$(sed -n 's/^owner //p' "$LOCKDIR/owner" 2>/dev/null | head -1)
         case "$stamp" in ''|*[!0-9]*) fail lock_owner_unpublished ;; esac
         age=$(( $(date +%s) - stamp ))
-        [ "$age" -ge 10 ] || fail lock_owner_unpublished
+        # A SIGKILL or power loss cannot run the EXIT trap to remove the lock.
+        # When recovering a pending transaction (or --recover), a dead owner
+        # may be taken over immediately; a live owner always wins.
+        if [ "$RECOVER_ONLY" -eq 1 ] || [ -f "$TXN_PENDING" ]; then
+            kill -0 "$lp" 2>/dev/null && fail another_install_running
+        else
+            [ "$age" -ge 10 ] || fail lock_owner_unpublished
+        fi
         q="$LOCKDIR.quarantine.$$.$(date +%s)"
         mv "$LOCKDIR" "$q" 2>/dev/null || fail another_install_running
         rm -rf "$q" 2>/dev/null || :
@@ -117,6 +162,14 @@ else
     LOCK_MODE=mkdir
 fi
 say "== lock=$LOCK_MODE ts=$TS root=${ROOT:-/}"
+
+# Any pending transaction from a killed install is resolved before a new
+# install starts (and also when invoked explicitly as `install.sh --recover`).
+recover_pending
+if [ "$RECOVER_ONLY" -eq 1 ]; then
+    OK=1
+    exit 0
+fi
 
 # ---- firmware identity ----------------------------------------------------
 [ -n "$EXPECT_VERSION" ] || fail expected_version_unset
@@ -210,10 +263,12 @@ while IFS='|' read -r f dest mode; do
         mkdir -p "$BACKUP/files$(dirname "$dest")" || fail backup_mkdir
         cp -p "$d" "$BACKUP/files$dest" || fail "backup_copy:$dest"
         existed=1
+        old_sha=$(sha256sum "$BACKUP/files$dest" | cut -d' ' -f1)
     else
         existed=0
+        old_sha=
     fi
-    printf '%s|%s|%s|%s\n' "$f" "$dest" "$mode" "$existed" >>"$BACKUP/plan.tsv"
+    printf '%s|%s|%s|%s|%s\n' "$f" "$dest" "$mode" "$existed" "$old_sha" >>"$BACKUP/plan.tsv"
 done <"$FILES_TSV"
 say "backup=$BACKUP"
 
@@ -235,6 +290,14 @@ prune_backups() {
 prune_backups
 
 # ---- install --------------------------------------------------------------
+# The pending marker is written and synced before the first replacement; a
+# crash at any boundary leaves it behind so the next install/reboot recovers
+# the whole backup instead of a mixed version.
+mkdir -p "$TXN_DIR" || fail txn_dir
+printf 'backup=%s\n' "$BACKUP" >"$TXN_PENDING"
+: >"$TXN_PROGRESS"
+sync 2>/dev/null || :
+n=0
 while IFS='|' read -r f dest mode; do
     case "$dest" in ''|'#'*) continue ;; esac
     d=$ROOT$dest
@@ -244,6 +307,12 @@ while IFS='|' read -r f dest mode; do
     cp "$STAGE/$f" "$d.tmp.$$" || fail "install_copy:$dest"
     chmod "$mode" "$d.tmp.$$" || fail "install_chmod:$dest"
     mv -f "$d.tmp.$$" "$d" || fail "install_move:$dest"
+    n=$((n + 1))
+    printf '%s\n' "$dest" >>"$TXN_PROGRESS"
+    sync 2>/dev/null || :
+    if [ "${E1_TEST_KILL_AFTER:-0}" = "$n" ]; then
+        kill -KILL "$$"
+    fi
 done <"$FILES_TSV"
 if [ "${E1_TEST_FAIL_AFTER_INSTALL:-0}" = 1 ]; then
     fail test_injected_after_install
@@ -349,4 +418,6 @@ else
 fi
 
 OK=1
+rm -f "$TXN_PENDING" "$TXN_PROGRESS"
+sync 2>/dev/null || :
 say "INSTALL_OK files=$want backup=$BACKUP"
