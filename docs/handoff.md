@@ -2582,3 +2582,17 @@ sh: write error: Device or resource busy
 - 修复：`remote-fm1/web/index.html` 的 `applyTiles()` 改为 `while (pos + 4 <= b.length)` 逐体解析 RAW/FILL/PAL/RLE/COPY，仅在 `flags & 1` 时 `frames++; paint()`。
 - 验证：CI `51942825245` 全绿、Python 169 项；用设备实际返回的 HTML + 真机首帧在 Node 中运行解码：`frames=1, errs=0, painted_px=57600, distinct_colors=8`。设备 `index.html=232b56f5`，测试后已停止引擎。
 - 后续方向核实：RemoteFM1 `WEB-PLAN.md` 明确固件切换与操控主要在网页端（`engine.load/panel/screen/leds/midiIn/flash` 在 AudioWorklet 内运行，21 native WASM 核 + `.rfm1` + `.fwsc` 目录）；当前 E1 18098 仅为 TILES 查看器 + 事件回传，尚无固件切换/核心引擎，下一步应让浏览器跑核心、E1 做 I/O 桥。
+
+## 2026-12-26 · 方向纠正：E1 无头运行固件核心，网页仅固件列表/切换（用户确认）
+
+- 用户明确纠正：此前「浏览器跑固件核心、E1 做 I/O 桥」与初始要求不一致。正确方向为：
+  1. **E1 无头服务端运行 RemoteFM1 固件核心**；
+  2. 网页端核心需求是**固件列表与切换**，选好后网页可关闭；
+  3. 切换后 E1 **独立运行**，通过**音量加减键或触摸翻页**选中/切换固件，无需网页；
+  4. 网页端操控需求重要性往后排。
+- 现状核实：当前 `e1-remotefm1` 仅为内置演示面板 + TILES/SSE 传输层，**未实现 E1 侧固件核心加载与切换**，也未接音量键/触摸翻页；需要后续实现 E1 侧核心 runner（如 `.rfm1`/WASM 经 wasm3 或原生核心）与设备端固件列表 UI。
+- UI 参考核实（上游现成，非从零设计）：
+  - `/home/doro/RemoteFM1/web/site/`：`index.html`、`css/site.css`、`css/fw-browser.css`、`js/fw-browser.js`、`js/library.js`、`js/theme.js`、`data/fw-catalog.json`、`img/tiles/*.png`、OFL 字体（GPL-3.0-only，部分模块 MPL-2.0）；
+  - `/home/doro/RemoteFM1/design/standalone-mockup/`：作者批准的 480×480 = **240×240 面板 2×** 原型（Jersey10 OFL 像素字体、8 套主题色板、各视图 sprite，对应 E1 设备端列表/翻页 UI）；
+  - `Quixotic7/RemoteFM1Android`（GPL-3.0-only）：`ui/FirmwareSidebar.kt`、`firmware/FirmwareListing.kt`、`firmware/FirmwareThumbs.kt`、`ui/faceplate/*`、`ui/theme/Theme.kt`（固件列表/缩略图/主题参考）。
+- 授权：复用 GPL-3.0-only 的网页/目录代码需 E1 侧分发兼容 GPL-3.0 并提供源码与署名；MPL-2.0/OFL 素材按文件署名即可。
