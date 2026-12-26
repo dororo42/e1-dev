@@ -2532,3 +2532,9 @@ sh: write error: Device or resource busy
 - `launcher/install/selftest.sh`：3 个 SIGKILL 边界（1、中、末）+ `--recover` 全旧 + 重装全新 + 自动恢复用例；`SELFTEST_OK`；Python 164 项；CI `51906102158` 全绿。
 - 设备 boot hook v6 `3e278d59` 备份至 `/userdata/system/SogouE1.bak-20261226-1400-v6`，新 v7 `5e9fce16` 加入 `recover_install()`：启动器/原生之前检查 `pending`，按 `plan.tsv` 校验 `old_sha` 并整包恢复，清除 pending 后启动；当前无未决事务。
 - 真机断电持久性另做风险测试，主机 SIGKILL 模拟不替代掉电验证。
+
+## 2026-12-26 · P1-17 蓝牙 bootstrap 与 DRM/退出所有权（tree 691ef0a）
+
+- `launcher/run.sh`：新增 `BT_BOOT_PID` / `ATTACH_PID` 与 `bt_bootstrap_cancel()`；`ensure_bt` 后台启动记录 `BT_BOOT_PID`，`bt_attach` 只记录并复用自有的 `ATTACH_PID`，重试仅杀自有子进程，移除全局 `pidof rtk_hciattach`；`cleanup_ui()` 先取消自有 bootstrap 再进入交接 guard；`UI_UP=1` 从启动 qmlscene 后移至 DRM master 确认后；`HCI_NODE=${E1_BT_HCI_NODE:-/sys/class/bluetooth/hci0}` 便于 stub 回归。
+- `launcher/tests/test_run_guard.py`：新增 `BootstrapOwnershipTests`（清理仅杀自有子进程、保留旁路进程、ensure_bt 重试仅杀自有 attach、UI_UP 顺序与无全局 pidof）；29 项通过；Python 165 项；CI `51909036771` 全绿。
+- 备份 `/userdata/system/launcher/backup-20261226-1430-p117/run.sh`（`5c3ea2a4`），部署 `run.sh=a1b2430f`；真实射频交接表现待设备验收。
