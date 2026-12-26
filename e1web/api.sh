@@ -1023,7 +1023,7 @@ usb_adb_reply() {
         sed -n 's/^action=//p' | head -1 | tr -d '\r')
     case "$ud_action" in
         rebind)
-            ud_out=$(timeout 15 /etc/init.d/S50usbdevice start adb 2>&1 || :)
+            ud_out=$(/etc/init.d/S50usbdevice start adb 2>&1 || :)
             usb_gadget_snap
             ud_ok=true
             case "$ud_out" in
