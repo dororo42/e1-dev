@@ -2510,3 +2510,11 @@ sh: write error: Device or resource busy
 - 精简为 hook v6 `3e278d59`：开机写 `peripheral` + 幂等配置缺失兜底（不再 4 次重试/soft_connect）；v5 备份 `/userdata/system/SogouE1.bak-20261226-1158-v5`。
 - 第二次重启复验通过：`otg_mode=peripheral`、`udc_state=configured`、主机 `2207:0019` + adb、日志仅一次无害 busy。启动器运行时 `/tmp/e1launcher/api-gen.js=80886e4b`、`main.qml=9a38f9fd`；拉起 e1rs 后 selfcheck `18 pass / 0 fail / 1 skip`（S13 ftp stopped）。
 - 备份链：`backup-20261226-1125-api/`、`backup-20261226-1130-hookv4/`、`backup-20261226-1150-hookv5/`、`backup-20261226-1155-hookv5/`。主机临时 `/tmp/e1_recovery_token` 已删除。
+
+## 2026-12-26 · SMC-PAD 真机 BLE 链路核实与 OPT-03 量化（tree a3b460e）
+
+- 设备 `57:05:F9:DA:62:17` 已连接；经 `/api/launch action=start mode=drum` 拉起 drumd `30ba7f30`（dmx 16/16 pads）+ `/tmp/e1-ble-midi-bridge.sh`（`batch=1` AWK，`filter=28279868`），输出至 `/tmp/e1-drum-midi.fifo`。
+- 真机抓包 2574 条全部为显式 Note On/Off 对：`808099<note>7f` / `808089<note>40`，Note On=1287、Note Off=1287 完全对称，无半包/丢音；10 秒窗口 105 包（10 p/s），bridge+awk CPU 约 3%，`drumd.log` 无 xrun，LAN `/api/status` 192–271 ms。
+- **P1-20 结论**：报告 fixture `80 80 90 3c 40 81 3e 41` 存在编码歧义——`0x81` 与真实 Note Off `0x89` 同属 `0x80..0xBF`（BLE timestamp 末字节与 MIDI channel status 重叠区）；按报告把该区解释为 timestamp 会破坏现有 `80 80 99 3e 7f 89 3e 40` 的真实 Note Off。改动已回退，保持真实 filter；若后续抓到设备实际发出的 running-status + 新 timestamp 样本，再针对性修。
+- **P2-12 回归**：bridge cleanup 完整 `80 80 B0 7B 00`（CC123），新增 `test_cleanup_cc123_packet_is_complete`；CI `51895162700` 全绿，Python 162 项通过。
+- 当前 drumd+BLE bridge 保持运行以便继续试音；停止用 `sh /mnt/sdcard/e1-linux/e1web/stop-drum.sh`。
