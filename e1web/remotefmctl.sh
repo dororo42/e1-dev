@@ -106,7 +106,15 @@ case "${1:-status}" in
         fi
         if [ -f "$SELF_DIR/drum-bridge.pid" ]; then
             bp=$(cat "$SELF_DIR/drum-bridge.pid" 2>/dev/null || :)
-            [ -n "$bp" ] && kill -TERM "$bp" 2>/dev/null || :
+            if [ -n "$bp" ]; then
+                kill -TERM "$bp" 2>/dev/null || :
+                n=0
+                while kill -0 "$bp" 2>/dev/null && [ "$n" -lt 5 ]; do
+                    sleep 0.2
+                    n=$((n + 1))
+                done
+                kill -0 "$bp" 2>/dev/null && kill -KILL "$bp" 2>/dev/null || :
+            fi
             rm -f "$SELF_DIR/drum-bridge.pid"
         fi
         for d in /proc/[0-9]*; do
@@ -115,8 +123,10 @@ case "${1:-status}" in
             [ "$p" = "$$" ] && continue
             c=$(cat "$d/comm" 2>/dev/null || :)
             case "$c" in e1-ble-midi-br*) ;; *) continue ;; esac
-            tr '\0' ' ' < "$d/cmdline" 2>/dev/null | grep -q 'e1-ble-midi-bridge.sh' &&
+            if tr '\0' ' ' < "$d/cmdline" 2>/dev/null | grep -q 'e1-ble-midi-bridge.sh'; then
                 kill -TERM "$p" 2>/dev/null || :
+                kill -KILL "$p" 2>/dev/null || :
+            fi
         done
         rm -f "$PIDF"
         printf 'running=0\npid=\nport=%s\nurl=\n' "$PORT"

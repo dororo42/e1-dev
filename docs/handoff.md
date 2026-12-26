@@ -2615,3 +2615,11 @@ sh: write error: Device or resource busy
 - 真机 E2E：静态资源全 200（含 52KB CSS、677KB 雪碧图）、切换 `fizz` 后 `/status.firmware=fizz`、SSE 10548 hex、`/library/catalog` 与 `/library/fw` 更新成功、`/fw/e2etest.rfm1` 回读一致、`/stop` 干净退出；CI `51949077217`、`51950013515`、`51951466883`、`51952393338`、`51953235764` 全绿，Python 169 项、安装版 QtTest `29+5 passed`。
 - 设备最终：`e1-remotefm1=2eac09df`、`index.html=a6064180`、`catalog.json=8ad12211`、`tiles.png=62130778`；测试后已停止。
 - 注意：当前切换更新 E1 面板状态/主题与本地库，**真实固件核心 runner（在 E1 上加载并执行 `.rfm1`/`.fwsc`）尚未接入**；E1 设备端独立固件选择页（音量键/触摸翻页）与网页操控仍排在其后。
+
+## 2026-12-26 · 固件库更新对齐 Android 与网页蓝牙连接（tree b86c64a）
+
+- 固件库更新显示修复：参考 `Quixotic7/RemoteFM1Android` 的 `FirmwareFeeds.kt` / `GetFirmware.kt` / `FirmwareCenter.kt`，网页「固件库更新」改为多 feed 合并（`remotefm1.com/catalog.json`、RemoteFM1FW releases/latest、RemoteFM1FW catalog、RemoteFM1 site catalog），显示 `目录 N 项 · 已安装 I · 可更新 U · 本地固件 M 个` 与每行 `Install/Installed/Update` 徽章、安装/更新按钮与「更新全部」进度；`GET /library/state` 返回本地 `.meta`（id/version/sha256/bytes），`POST /library/fw` 支持 `X-E1-Fw-Version`/`X-E1-Fw-SHA256` 原子落盘并按版本比较。
+- 网页蓝牙连接（参考 drummed `api.sh /api/bt` 与 `e1-ble-midi-bridge.sh`）：18098 新增 `/bt`、`/bt/devices`、`POST /bt` 回环代理到 18080 `/api/bt`（避免跨域）；`remotefmctl.sh` 启动/停止 BLE MIDI bridge（写 `drum-bridge.pid` 以被 `api.sh` 识别为 `bridge:yes`），SMC-PAD MIDI 经 `/tmp/e1-drum-midi.fifo` 点亮 E1 面板；网页「面板预览」增加蓝牙状态/扫描/连接/断开卡片。
+- C 侧修正：非阻塞写 `EAGAIN` 重试、静态路径前导 `/`、meta sha256 短路、bridge 强制清理。
+- 真机 E2E：`/api/bt` 代理 `bridge:yes`，`/bt/devices` 返回 SMC-PAD `57:05:F9:DA:62:17`；导入 fizz 旧版→`updates:1`，导入当前版→`updates:0`，`.meta` 含 `sha256:deadbeef`；切换 fizz、SSE 10548 hex、`/stop` 与 bridge 清理全部通过。
+- CI `51955712805`、`51956683852` 全绿；Python 169 项、安装版 QtTest `29+5 passed`；设备 `e1-remotefm1=89db16a0`、`remotefmctl.sh=19c68386`、`index.html=bcdc4b48`，测试后已停止。
