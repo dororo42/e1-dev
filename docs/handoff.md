@@ -2446,3 +2446,10 @@ Handoff 指针需由下一份本地套件更新到 90934b7；本段只记录产�
 
 - WebDAV P0/P2-04：根 PUT 204、deny GET 403、超长 URI 414、根 COPY 409、symlink 触发复制失败 500 且旧目录保留、`KEEP` 在 / `a.txt` 不在、无 `.e1webd.dir.*` 残留。
 - selfcheck `17 pass / 0 fail / 2 skip`；e1rs 保持运行，FTP/WebDAV 停止；未重启设备、未改 boot/hook。
+
+## 2026-12-25 · P1-18/P1-19 代码与 CI 完成，待 USB 恢复部署（tree b1b6aa0）
+
+- P1-18：`launcher/run.sh` 的 `cleanup_ui()` 不再 `kill/wait KEEP_PID`，让后台 watchdog 自主完成有界 tail（`E1_KEEP_TAIL=2`、UI 死后不调用 `ensure_bt`）；`launcher/tests/test_run_guard.py` 新增 keeper 存活与结构断言，26 项通过。
+- P1-19：新增 `launcher/qml/api-gen.js` 请求代次模块，`launcher/qml/main.qml` 的 7 个服务 GET/POST 对（vmpc/padwolf/ftp/reader/webdav/shuffle/radio）及 `vmpcVolStep` 全部接入；POST 开始与完成各递增代次，旧 GET 与 POST 期间发起的 GET 均不得 Apply。新增 `launcher/tests/tst_api_generation.qml` 并接入 `run-qml-tests.sh`；`run.sh` 同步复制 `api-gen.js` 到运行时目录。
+- CI `51876329092` checks + build + e1-binaries 全绿；Python 159 项通过。
+- **未部署**：CI 结束后设备重启（`uptime_s=319`），USB adb 未再枚举（`2207:0011` 缺席，LAN 192.168.2.194 在线）。设备仍为旧 `run.sh=0ef4acd0`、`main.qml` 未改；待重新开启 adb 后备份部署并跑 QtTest 双套件。
