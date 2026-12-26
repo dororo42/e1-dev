@@ -1931,6 +1931,18 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertNotIn('kill "$KEEP_PID"', run)
         self.assertNotIn('wait "$KEEP_PID"', run)
 
+    def test_launcher_bt_bootstrap_ownership(self):
+        src = (REPO / "launcher" / "run.sh").read_text()
+        self.assertIn("bt_bootstrap_cancel()", src)
+        self.assertIn("BT_BOOT_PID=$!", src)
+        self.assertIn("ATTACH_PID=$!", src)
+        self.assertNotIn("pidof rtk_hciattach", src)
+        drm_at = src.index("DRM master confirmed")
+        self.assertNotIn("UI_UP=1", src[:drm_at])
+        self.assertIn("UI_UP=1", src[drm_at:drm_at + 200])
+        tst = (REPO / "launcher" / "tests" / "test_run_guard.py").read_text()
+        self.assertIn("class BootstrapOwnershipTests", tst)
+
     def test_installer_persistent_recovery(self):
         src = (REPO / "launcher" / "install" / "install.sh").read_text()
         tst = (REPO / "launcher" / "install" / "selftest.sh").read_text()

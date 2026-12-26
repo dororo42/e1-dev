@@ -58,6 +58,14 @@ CLEANUP_MATCH = re.search(r'^cleanup_ui\(\) \{\n.*?^\}', RUN, re.M | re.S)
 assert CLEANUP_MATCH, 'production cleanup_ui function missing'
 CLEANUP = CLEANUP_MATCH.group(0)
 
+CANCEL_MATCH = re.search(r'^bt_bootstrap_cancel\(\) \{\n.*?^\}', RUN, re.M | re.S)
+assert CANCEL_MATCH, 'production bt_bootstrap_cancel function missing'
+CANCEL = CANCEL_MATCH.group(0)
+
+ENSURE_BT_MATCH = re.search(r'^ensure_bt\(\) \{\n.*?^\}', RUN, re.M | re.S)
+assert ENSURE_BT_MATCH, 'production ensure_bt function missing'
+ENSURE_BT = ENSURE_BT_MATCH.group(0)
+
 
 class WatchdogTests(unittest.TestCase):
     def run_loop(self, alive_rounds, tail, net_ready, net_hold='0'):
@@ -264,6 +272,78 @@ class CleanupKeeperTests(unittest.TestCase):
             rows = trace.read_text().split() if trace.is_file() else []
             self.assertIn('alive', rows)
             self.assertNotIn('dead', rows)
+
+
+class BootstrapOwnershipTests(unittest.TestCase):
+    def test_cleanup_cancels_owned_children_without_global_kill(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = pathlib.Path(tmp, 'trace')
+            rt = pathlib.Path(tmp, 'rt')
+            script = '\n'.join([
+                'LOG=%s' % pathlib.Path(tmp, 'log'),
+                'TRACE=%s' % trace,
+                'RT=%s' % rt,
+                'QPID=', 'UI_UP=0',
+                'bt_handover_guard() { echo guard >>"$TRACE"; }',
+                CANCEL, CLEANUP,
+                'sleep 5 & BT_BOOT_PID=$!',
+                'sleep 5 & ATTACH_PID=$!',
+                'sleep 5 & BYSTANDER=$!',
+                'BOOT=$BT_BOOT_PID; ATT=$ATTACH_PID',
+                'cleanup_ui',
+                'kill -0 "$BOOT" 2>/dev/null && echo boot-alive >>"$TRACE" || echo boot-dead >>"$TRACE"',
+                'kill -0 "$ATT" 2>/dev/null && echo attach-alive >>"$TRACE" || echo attach-dead >>"$TRACE"',
+                'kill -0 "$BYSTANDER" 2>/dev/null && echo bystander-alive >>"$TRACE" || echo bystander-dead >>"$TRACE"',
+                'kill "$BYSTANDER" 2>/dev/null || :',
+            ])
+            subprocess.run(['sh', '-c', script], check=False, timeout=15)
+            rows = trace.read_text().split() if trace.is_file() else []
+            self.assertIn('boot-dead', rows)
+            self.assertIn('attach-dead', rows)
+            self.assertIn('bystander-alive', rows)
+            self.assertNotIn('guard', rows)
+
+    def test_ensure_bt_retry_kills_only_own_attach(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = pathlib.Path(tmp, 'trace')
+            bindir = pathlib.Path(tmp, 'bin')
+            bindir.mkdir()
+            ssd = bindir / 'start-stop-daemon'
+            ssd.write_text('#!/bin/sh\nexit 0\n')
+            ssd.chmod(0o755)
+            script = '\n'.join([
+                'LOG=%s' % pathlib.Path(tmp, 'log'),
+                'TRACE=%s' % trace,
+                'HCI_NODE=%s' % pathlib.Path(tmp, 'no-hci0'),
+                'PATH=%s:$PATH' % bindir,
+                'ATTACH_PID=', 'n=0',
+                'bt_up() { :; }',
+                'bt_ldisc() { :; }',
+                'bt_power_cycle() { :; }',
+                'hciconfig() { :; }',
+                'pidof() { return 1; }',
+                'bluetoothctl() { :; }',
+                'bt_attach() { n=$((n + 1)); [ "$n" -ge 2 ]; }',
+                ENSURE_BT,
+                'sleep 30 & ATTACH_PID=$!',
+                'ATT=$ATTACH_PID',
+                'sleep 30 & BYSTANDER=$!',
+                'ensure_bt',
+                'kill -0 "$ATT" 2>/dev/null && echo attach-alive >>"$TRACE" || echo attach-dead >>"$TRACE"',
+                'kill -0 "$BYSTANDER" 2>/dev/null && echo bystander-alive >>"$TRACE" || echo bystander-dead >>"$TRACE"',
+                'kill "$BYSTANDER" 2>/dev/null || :',
+            ])
+            subprocess.run(['sh', '-c', script], check=False, timeout=15)
+            rows = trace.read_text().split() if trace.is_file() else []
+            self.assertIn('attach-dead', rows)
+            self.assertIn('bystander-alive', rows)
+
+    def test_ui_up_only_after_drm_master(self):
+        drm_at = RUN.index('DRM master confirmed')
+        self.assertNotIn('UI_UP=1', RUN[:drm_at])
+        self.assertIn('UI_UP=1', RUN[drm_at:drm_at + 200])
+        self.assertNotIn('pidof rtk_hciattach', RUN)
+        self.assertIn('BT_BOOT_PID=$!', RUN)
 
 
 class HardeningStructureTests(unittest.TestCase):

@@ -107,6 +107,8 @@ mkdir -p "$RT"
 chmod 700 "$RT"
 QPID=
 KEEP_PID=
+BT_BOOT_PID=
+ATTACH_PID=
 UI_UP=0
 
 # --- keep Bluetooth alive across the handover to the native app ------------
@@ -169,7 +171,32 @@ bt_handover_guard() {
     return 0
 }
 
+# Cancel only the bootstrap children this launcher spawned, before the hook
+# hands the UART/rfkill to the native UI.  Never kill by global process name:
+# that can take down an attach process the native UI just started.
+bt_bootstrap_cancel() {
+    if [ -n "$BT_BOOT_PID" ]; then
+        if kill -0 "$BT_BOOT_PID" 2>/dev/null; then
+            kill -TERM "$BT_BOOT_PID" 2>/dev/null || :
+            sleep 0.3
+            kill -0 "$BT_BOOT_PID" 2>/dev/null && kill -KILL "$BT_BOOT_PID" 2>/dev/null || :
+        fi
+        wait "$BT_BOOT_PID" 2>/dev/null || :
+        BT_BOOT_PID=
+    fi
+    if [ -n "$ATTACH_PID" ]; then
+        if kill -0 "$ATTACH_PID" 2>/dev/null; then
+            kill -TERM "$ATTACH_PID" 2>/dev/null || :
+            sleep 0.3
+            kill -0 "$ATTACH_PID" 2>/dev/null && kill -KILL "$ATTACH_PID" 2>/dev/null || :
+        fi
+        wait "$ATTACH_PID" 2>/dev/null || :
+        ATTACH_PID=
+    fi
+}
+
 cleanup_ui() {
+    bt_bootstrap_cancel
     if [ -n "$QPID" ] && kill -0 "$QPID" 2>/dev/null; then
         kill -TERM "$QPID" 2>/dev/null || :
         sleep 1
@@ -333,6 +360,7 @@ fi
 # only when the node exists, because a linuxfb that is told to use a missing tty
 # fails to open the console instead of just having no console.
 TTY_DEV=${E1_LAUNCHER_TTY:-/dev/ttyS4}
+HCI_NODE=${E1_BT_HCI_NODE:-/sys/class/bluetooth/hci0}
 QT_PLAT=linuxfb:fb=/dev/fb0:size=320x320:mmSize=320x320:offset=0x0
 if [ -c "$TTY_DEV" ]; then
     QT_PLAT="$QT_PLAT:tty=$TTY_DEV"
@@ -461,7 +489,7 @@ ensure_net() {
 # here: read-only, idempotent, existing daemons are reused, nothing is killed
 # on exit so the native UI can keep using them.
 bt_up() {
-    [ -e /sys/class/bluetooth/hci0 ] && return 0
+    [ -e "$HCI_NODE" ] && return 0
     command -v rfkill >/dev/null 2>&1 && rfkill unblock bluetooth >/dev/null 2>&1 || :
     # Vendor power gate on this board (rfkill0 = bt_default).
     if [ -e /sys/class/rfkill/rfkill0/state ]; then
@@ -489,7 +517,8 @@ bt_attach() {
     # Without the UART node there is nothing to attach and the wait below would
     # burn 10 s on every watchdog round; say so once and let ensure_bt report it.
     [ -c "$TTY_DEV" ] || { echo "[bt] $TTY_DEV absent, cannot attach the BT UART" >>"$LOG"; return 1; }
-    if ! pidof rtk_hciattach >/dev/null 2>&1 && [ -x /usr/bin/rtk_hciattach ]; then
+    if { [ -z "$ATTACH_PID" ] || ! kill -0 "$ATTACH_PID" 2>/dev/null; } && \
+       [ -x /usr/bin/rtk_hciattach ]; then
         echo "[bt] starting rtk_hciattach ($TTY_DEV rtk_h5)" >>"$LOG"
         if command -v setsid >/dev/null 2>&1; then
             # Passed as a positional, not spliced into the script text, so a
@@ -500,14 +529,16 @@ bt_attach() {
             /usr/bin/rtk_hciattach -n -s 115200 "$TTY_DEV" rtk_h5 \
                 >>"$LOG" 2>&1 </dev/null &
         fi
+        # Own the child we spawned; never infer ownership from global pidof.
+        ATTACH_PID=$!
     fi
     # hci0 registers a couple of seconds after the firmware handshake.
     n=0
-    while [ ! -e /sys/class/bluetooth/hci0 ] && [ "$n" -lt 10 ]; do
+    while [ ! -e "$HCI_NODE" ] && [ "$n" -lt 10 ]; do
         sleep 1
         n=$((n + 1))
     done
-    [ -e /sys/class/bluetooth/hci0 ]
+    [ -e "$HCI_NODE" ]
 }
 
 # A chip left half-initialised by an earlier aborted attach answers no H5
@@ -522,7 +553,7 @@ bt_power_cycle() {
 }
 
 ensure_bt() {
-    if [ -e /sys/class/bluetooth/hci0 ]; then
+    if [ -e "$HCI_NODE" ]; then
         # Already attached (native leftovers or an earlier round): only make
         # sure the adapter is up and BlueZ is running.
         hciconfig hci0 up >/dev/null 2>&1 || :
@@ -546,8 +577,13 @@ ensure_bt() {
     bt_ldisc || :
     if ! bt_attach; then
         # The earlier EINVAL attaches can leave the controller without H5
-        # sync; one power-cycle plus retry is enough to recover it.
-        for p in $(pidof rtk_hciattach 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
+        # sync; one power-cycle plus retry is enough to recover it.  Only stop
+        # the attach process this launcher owns, never a native UI attach.
+        if [ -n "$ATTACH_PID" ] && kill -0 "$ATTACH_PID" 2>/dev/null; then
+            kill -KILL "$ATTACH_PID" 2>/dev/null || :
+            wait "$ATTACH_PID" 2>/dev/null || :
+            ATTACH_PID=
+        fi
         bt_power_cycle
         if ! bt_attach; then
             echo "[bt] no hci0 after retry; check rfkill/ttyS4" >>"$LOG"
@@ -578,7 +614,8 @@ ensure_adb
 
 qmlscene "$RT/main.qml" >>"$LOG" 2>&1 &
 QPID=$!
-UI_UP=1
+# UI_UP is set only after DRM master is confirmed below; a refused/never-
+# started instance must not arm the handover guard or touch the live radio.
 
 # Network comes up in the background so the UI never waits for it.  The QML
 # side retries the start action with a reason ("wlan0 未就绪" / "等待分配
@@ -587,6 +624,7 @@ UI_UP=1
 ensure_net >>"$LOG" 2>&1 &
 # BT comes up in parallel; drum/PicoLoop retry their scan while it attaches.
 ensure_bt >>"$LOG" 2>&1 &
+BT_BOOT_PID=$!
 
 # Keep adb, WiFi and the BT stack alive for the whole launcher session (e.g. if
 # a USB reconfig or a stray kill takes adbd/bluetoothd/wlan0 down).  Cheap: one
@@ -659,6 +697,7 @@ done
 if kill -0 "$QPID" 2>/dev/null; then
     if drm_master "$QPID" /sys/kernel/debug/dri/0/clients; then
         echo "[run] DRM master confirmed pid=$QPID" >>"$LOG"
+        UI_UP=1
     else
         echo "[run] no DRM master after ${i}s, stopping launcher" >>"$LOG"
         kill -TERM "$QPID" 2>/dev/null
