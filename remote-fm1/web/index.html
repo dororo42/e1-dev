@@ -508,7 +508,10 @@ canvas.addEventListener('pointercancel', () => { if (downKey >= 0) { sendEvent('
   });
   es.addEventListener('error', () => { $('conn').textContent = '重连中…'; });
   setInterval(() => fetch('/status').then(r => r.json()).then(d => {
-    $('pstat').textContent = '固件 ' + d.firmware + ' · 帧 ' + frames + ' · 解码错 ' + errs + '/' + d.decode_errs;
+    let perf = '';
+    if (d.step_us > 1000 || d.xruns > 3)
+      perf = ' · 性能不足(' + d.step_us + 'µs/ms, xrun ' + d.xruns + ')，建议换轻量固件';
+    $('pstat').textContent = '固件 ' + d.firmware + ' · 帧 ' + frames + ' · 解码错 ' + errs + '/' + d.decode_errs + perf;
   }).catch(() => {}), 3000);
 }
 loadCatalog();

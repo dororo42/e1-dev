@@ -129,6 +129,7 @@ static int g_thread_on = 0;
 static volatile int g_run = 0;
 static snd_pcm_t *g_pcm;
 static uint32_t g_xruns;
+static uint64_t g_last_xrun_ms;
 static uint64_t g_step_us_sum, g_audio_us_sum;
 static uint32_t g_step_count, g_step_us_max, g_slow_steps, g_max_ms;
 static int g_sched_fifo;
@@ -410,12 +411,13 @@ static void *core_thread(void *arg)
                     if (au > 0) g_audio_us_sum += (uint64_t)au;
                     if (rc == -EAGAIN) {
                         /* buffer full: no xrun, just skip this block */
-                    } else if (rc == -EPIPE || rc == -EINTR) {
-                        g_xruns++;
-                        (void)snd_pcm_prepare(g_pcm);
                     } else if (rc < 0) {
-                        g_xruns++;
-                        (void)snd_pcm_recover(g_pcm, rc, 1);
+                        if (ms >= g_last_xrun_ms + 100) {
+                            g_xruns++;
+                            g_last_xrun_ms = ms;
+                        }
+                        if (rc == -EPIPE) (void)snd_pcm_prepare(g_pcm);
+                        else (void)snd_pcm_recover(g_pcm, rc, 1);
                     }
                 }
                 frames_done += E1_BLOCK;
@@ -442,7 +444,6 @@ static void *core_thread(void *arg)
                     pthread_mutex_unlock(&g_lock);
                 }
             }
-            if (ms && ms % 5000 == 0 && C0(F_FLASH_DIRTY)) save_flash_async();
             ms++;
         }
         next.tv_sec = start.tv_sec + (time_t)(ms / 1000u);
@@ -556,7 +557,7 @@ int e1_core_load(const char *path, char *err, size_t errn)
     if (g_err[0]) { snprintf(err, errn, "%s", g_err); goto fail; }
     (void)memsz;
 
-    g_xruns = 0; g_slow_steps = 0; g_max_ms = 0;
+    g_xruns = 0; g_last_xrun_ms = 0; g_slow_steps = 0; g_max_ms = 0;
     g_res_prev_l = g_res_prev_r = 0;
     /* Open the loopback device directly to bypass default's plug+softvol+dmix
      * chain (which caps buffer at 4096 frames = 85 ms).  A ~0.5 s buffer
