@@ -348,7 +348,7 @@ $('sync').onclick = async () => {
           const id = m[1], ver = m[2];
           const e = byId[id] || (byId[id] = {id, name:id, version:ver});
           e.version = ver;
-          e.download = {url:'/fw-cache/' + a.name, upstream_url:a.browser_download_url,
+          e.download = {url:'/fw-cache/' + a.name, upstream_url:'https://gh-proxy.com/' + a.browser_download_url,
                         size:a.size, sha256:(a.digest || '').replace(/^sha256:/,'')};
           n++;
         }
