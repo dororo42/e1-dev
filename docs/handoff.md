@@ -2696,3 +2696,11 @@ sh: write error: Device or resource busy
 - 页头标题行最右侧新增 `#themeBtn`（`margin-left:auto`），按钮显示当前主题名，点击循环切换：**深色 → 8bit → 赛博朋克 → 黑客帝国 → 浅色**，选择持久化到 `localStorage['e1_rfm_theme']`。
 - 五个 `:root[data-theme=...]` 变量组覆盖 `--window/--surface/--raised/--well/--border/--text/--row-text/--muted/--accent/--on-accent/--accent-soft` 与 `color-scheme`；8bit/黑客帝国使用等宽字体与直角像素边框，赛博朋克加霓虹描边。
 - 真机校验：按钮位于页头最右、五主题与持久化全通过；CI `52058831975` 全绿。设备 `index.html=6c9b5255`。
+
+## 2026-12-27 · 安装双源回退与 Matrix TE 波形区名称定稿（tree 29ddf1a）
+
+- 安装失败双层根因：① 早期目录未安装项缺 `download.url`；② 改 `/fw-cache/` 同源缓存后缓存未就绪导致 404。现 `installFw` 双源回退：优先 `/fw-cache/<file>`，失败自动回退 `upstream_url`（RemoteFM1FW release 资产），并把具体失败来源写入 `#libmsg`。
+- CI 新增下载 313 个 `.rfm1` 资产并上传 `e1-fw-cache` artifact（225MB）；本机代理下载该 artifact 过慢，尚未推入 E1 `/fw-cache/`，当前实际安装走上游回退；缓存就绪后自动变为同源秒装。
+- AMB-1 性能：实测 `step_us=1684µs`、`xruns=17/8s`，帧率 15→33ms 无效（瓶颈在 tick/audio），RK3308 wasm3 解释器确实无法实时运行 AMB-1，网页「性能不足」提示准确。
+- Matrix TE 修正：MATRIX_OD 行保持原样；`#scopeName` 以 MATRIX_OD 同款字体居中覆盖在波形区中间，带 RGB 分离 glitch 动画。
+- 真机验证：fallback/404/336 目录/313 upstream_url/Matrix TE 全通过；CI `52063067809` 全绿。设备 `e1-remotefm1=6713ffed`、`index.html=f2c2d602`、`catalog.json=8e24b9c6`、`matrix-te.html=1819322c`。
