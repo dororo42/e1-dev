@@ -2623,3 +2623,11 @@ sh: write error: Device or resource busy
 - C 侧修正：非阻塞写 `EAGAIN` 重试、静态路径前导 `/`、meta sha256 短路、bridge 强制清理。
 - 真机 E2E：`/api/bt` 代理 `bridge:yes`，`/bt/devices` 返回 SMC-PAD `57:05:F9:DA:62:17`；导入 fizz 旧版→`updates:1`，导入当前版→`updates:0`，`.meta` 含 `sha256:deadbeef`；切换 fizz、SSE 10548 hex、`/stop` 与 bridge 清理全部通过。
 - CI `51955712805`、`51956683852` 全绿；Python 169 项、安装版 QtTest `29+5 passed`；设备 `e1-remotefm1=89db16a0`、`remotefmctl.sh=19c68386`、`index.html=bcdc4b48`，测试后已停止。
+
+## 2026-12-26 · 瀑布流滚动/重叠修复、8bit 帝国 Logo、面板预览首页（tree 4ed8109）
+
+- 滚动与图片裁切根因：上游 `site.css` 设 `body{overflow:hidden}` + `height:100dvh`；覆盖为 `html,body{height:auto;min-height:100dvh;overflow:auto;touch-action:pan-y}`、`main{padding-bottom:48px}`。
+- 面板预览/库更新元素重叠根因：上游 `site.css` 的 `.card{height:60px;display:flex;flex-direction:column}` 与 `.row{min-height:46px;justify-content:space-between}` 同本页类名冲突；本页所有自定义类加 `e1` 前缀隔离并显式 `height:auto;display:block;cursor:default`，`.e1side` 改响应式 `grid-template-columns:repeat(auto-fit,minmax(260px,1fr))`。
+- 无缩略图固件（37 项）生成 `logos.png`：96px 可变高度雪碧图，8bit 像素字 + 皇冠 + 金色双边框 + 暗黑帝国 dithering，名称居中；`catalog.json` 增加 `logos` 坐标映射，C 侧增加 `GET /logos.png` 与 targets.conf 条目，LICENSES.txt 补充本地生成署名。
+- 页面结构：「面板预览与库更新」移到首位且为默认主页，「固件库」标签右移；库更新卡片置于预览之下；启动时调用 `loadCatalog(); btPoll(); loadLib();`。
+- 真机 E2E：默认面板首页、滚动与前缀样式生效、63 目录 / 66 缩略图 / 37 Logo、`/logos.png` 200、`/bt` 与 `/library/state` 200；CI `52031607090` 全绿，Python 169 项、安装版 QtTest `29+5 passed`。设备 `e1-remotefm1=8c78e13e`、`index.html=7ce3db7b`、`catalog.json=21b9049a`、`logos.png=966619d0`。
