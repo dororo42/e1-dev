@@ -104,11 +104,6 @@ static const int32_t E1_LAYOUT[] = {
 };
 #define NLAYOUT ((int)(sizeof E1_LAYOUT / sizeof E1_LAYOUT[0]))
 
-enum {
-    F_INITIALIZE, F_VERSION, F_GET, F_LAYOUT, F_ALLOC, F_FREE, F_OPTIONS, F_BOOT_OPTIONS, F_INIT, F_TICK,
-    F_FRAME, F_IDLE, F_AUDIO, F_MIDI_IN, F_MIDI_OUT_TAKE, F_HALTED, F_SHUTDOWN, F_FLASH_STAGE, F_FLASH,
-    F_FLASH_DIRTY, F_FLASH_SYNC, F_N
-};
 static const struct { const char *name; int nargs, nret; } FN[F_N] = {
     {"_initialize",0,0}, {"rfm1_version",0,1}, {"rfm1_get",1,1}, {"rfm1_layout",1,1},
     {"rfm1_alloc",1,1}, {"rfm1_free",1,0}, {"rfm1_options",4,0}, {"rfm1_boot_options",3,1},
@@ -117,6 +112,19 @@ static const struct { const char *name; int nargs, nret; } FN[F_N] = {
     {"rfm1_shutdown",0,0}, {"rfm1_flash_stage",2,1}, {"rfm1_flash",0,1},
     {"rfm1_flash_dirty",0,1}, {"rfm1_flash_sync",0,1}
 };
+
+
+static IM3Environment g_env;
+static IM3Runtime g_rt;
+static IM3Module g_mod;
+static IM3Function g_fn[F_N];
+static uint32_t g_panel_off, g_desc_off, g_scratch, g_audio_off, g_flash_size;
+static char g_core_id[64] = "", g_err[256] = "";
+static char g_flash_path[640] = "";
+static pthread_t g_thread;
+static int g_thread_on = 0;
+static volatile int g_run = 0;
+
 #ifdef E1_AOT
 #include <dlfcn.h>
 #include "e1_aot_api.h"
@@ -223,18 +231,6 @@ static int aot_open(const char *path)
     return 1;
 }
 #endif
-
-
-static IM3Environment g_env;
-static IM3Runtime g_rt;
-static IM3Module g_mod;
-static IM3Function g_fn[F_N];
-static uint32_t g_panel_off, g_desc_off, g_scratch, g_audio_off, g_flash_size;
-static char g_core_id[64] = "", g_err[256] = "";
-static char g_flash_path[640] = "";
-static pthread_t g_thread;
-static int g_thread_on = 0;
-static volatile int g_run = 0;
 static snd_pcm_t *g_pcm;
 static uint32_t g_xruns;
 #define RB_FRAMES 16384
