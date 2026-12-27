@@ -130,7 +130,8 @@ static volatile int g_run = 0;
 static snd_pcm_t *g_pcm;
 static uint32_t g_xruns;
 static uint64_t g_step_us_sum, g_audio_us_sum;
-static uint32_t g_step_count, g_step_us_max;
+static uint32_t g_step_count, g_step_us_max, g_slow_steps, g_max_ms;
+static int g_sched_fifo;
 static int16_t g_res_prev_l, g_res_prev_r;
 
 /* Cheap 44100 -> 48000 stereo linear resampler: avoids ALSA's speexrate_medium
@@ -356,8 +357,8 @@ static void *core_thread(void *arg)
         struct sched_param sp;
         memset(&sp, 0, sizeof sp);
         sp.sched_priority = 20;
-        if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0)
-            (void)setpriority(PRIO_PROCESS, 0, -15);
+        g_sched_fifo = (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0);
+        if (!g_sched_fifo) (void)setpriority(PRIO_PROCESS, 0, -15);
     }
     clock_gettime(CLOCK_MONOTONIC, &start);
     next = start;
@@ -427,7 +428,8 @@ static void *core_thread(void *arg)
                 if (du < 0) du = 0;
                 g_step_us_sum += (uint64_t)du;
                 g_step_count++;
-                if (du > g_step_us_max) g_step_us_max = (uint32_t)du;
+                if (du > 5000) g_slow_steps++;
+                if (du > g_step_us_max) { g_step_us_max = (uint32_t)du; g_max_ms = ms; }
             }
             if (ms % 33 == 0) {
                 uint32_t cur = rd32(p + __builtin_offsetof(e1_panel_t, lcd_writes));
@@ -554,9 +556,28 @@ int e1_core_load(const char *path, char *err, size_t errn)
     if (g_err[0]) { snprintf(err, errn, "%s", g_err); goto fail; }
     (void)memsz;
 
-    g_xruns = 0;
+    g_xruns = 0; g_slow_steps = 0; g_max_ms = 0;
     g_res_prev_l = g_res_prev_r = 0;
-    if (snd_pcm_open(&g_pcm, "default", SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) == 0) {
+    /* Open the loopback device directly to bypass default's plug+softvol+dmix
+     * chain (which caps buffer at 4096 frames = 85 ms).  A ~0.5 s buffer
+     * absorbs wasm3/SD scheduling spikes without audible xruns. */
+    if (snd_pcm_open(&g_pcm, "hw:7,0,0", SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) == 0) {
+        snd_pcm_hw_params_t *hw;
+        unsigned int rate = 48000;
+        snd_pcm_uframes_t period = 2048, buffer = 24576;
+        snd_pcm_hw_params_alloca(&hw);
+        if (snd_pcm_hw_params_any(g_pcm, hw) < 0 ||
+            snd_pcm_hw_params_set_access(g_pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED) < 0 ||
+            snd_pcm_hw_params_set_format(g_pcm, hw, SND_PCM_FORMAT_S16_LE) < 0 ||
+            snd_pcm_hw_params_set_channels(g_pcm, hw, 2) < 0 ||
+            snd_pcm_hw_params_set_rate_near(g_pcm, hw, &rate, 0) < 0 ||
+            snd_pcm_hw_params_set_period_size_near(g_pcm, hw, &period, 0) < 0 ||
+            snd_pcm_hw_params_set_buffer_size_near(g_pcm, hw, &buffer) < 0 ||
+            snd_pcm_hw_params(g_pcm, hw) < 0) {
+            snd_pcm_close(g_pcm); g_pcm = NULL;
+        }
+    }
+    if (!g_pcm && snd_pcm_open(&g_pcm, "default", SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) == 0) {
         if (snd_pcm_set_params(g_pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
                                2, 48000, 0, 300000) != 0) {
             snd_pcm_close(g_pcm); g_pcm = NULL;
@@ -574,8 +595,8 @@ int e1_core_load(const char *path, char *err, size_t errn)
         g_run = 0; snprintf(err, errn, "pthread_create failed"); goto fail;
     }
     g_thread_on = 1;
-    fprintf(stderr, "e1-core: loaded %s (id=%s mem=%uB flash=%uB alsa=%s 48k)\n",
-            path, g_core_id, memsz, g_flash_size, g_pcm ? "on" : "off");
+    fprintf(stderr, "e1-core: loaded %s (id=%s mem=%uB flash=%uB alsa=%s 48k fifo=%d)\n",
+            path, g_core_id, memsz, g_flash_size, g_pcm ? "on" : "off", g_sched_fifo);
     return 1;
 fail:
     if (g_err[0] && err && errn) snprintf(err, errn, "%s", g_err);
@@ -585,12 +606,16 @@ fail:
 
 const char *e1_core_id(void) { return g_core_id; }
 uint32_t e1_core_xruns(void) { return g_xruns; }
-void e1_core_stats(uint32_t *avg_us, uint32_t *max_us, uint32_t *audio_avg_us)
+void e1_core_stats(uint32_t *avg_us, uint32_t *max_us, uint32_t *audio_avg_us,
+                   uint32_t *slow, uint32_t *max_at_ms, int *fifo)
 {
     uint32_t n = g_step_count ? g_step_count : 1;
     if (avg_us) *avg_us = (uint32_t)(g_step_us_sum / n);
     if (max_us) *max_us = g_step_us_max;
     if (audio_avg_us) *audio_avg_us = (uint32_t)(g_audio_us_sum / n);
+    if (slow) *slow = g_slow_steps;
+    if (max_at_ms) *max_at_ms = g_max_ms;
+    if (fifo) *fifo = g_sched_fifo;
 }
 
 void e1_core_get_panel(uint16_t lcd[E1_LCD_W * E1_LCD_H], uint8_t led[E1_NCOL][E1_NLINE],
