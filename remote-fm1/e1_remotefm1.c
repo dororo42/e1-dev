@@ -980,7 +980,8 @@ static void handle_client(client_t *c)
         write_resp(c->fd, 404, "text/plain", "web assets missing\n");
         goto done;
     }
-    if (strncmp(line, "GET /fw/", 8) == 0 ||
+    if (strncmp(line, "GET /fw-cache/", 14) == 0 ||
+        strncmp(line, "GET /fw/", 8) == 0 ||
         strncmp(line, "GET /catalog.json", 17) == 0 ||
         strncmp(line, "GET /tiles.png", 14) == 0 ||
         strncmp(line, "GET /logos.png", 14) == 0 ||
@@ -992,7 +993,8 @@ static void handle_client(client_t *c)
         sscanf(line + 4, "%255[^ \r]", name);
         q = strchr(name, '?'); if (q) *q = 0;
         while (name[0] == '/') memmove(name, name + 1, strlen(name));
-        if (strstr(name, "..") || (strchr(name, '/') && strncmp(name, "fw/", 3) != 0)) {
+        if (strstr(name, "..") || (strchr(name, '/') &&
+            strncmp(name, "fw/", 3) != 0 && strncmp(name, "fw-cache/", 9) != 0)) {
             write_resp(c->fd, 403, "text/plain", "bad path\n");
             goto done;
         }

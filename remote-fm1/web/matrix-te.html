@@ -236,6 +236,13 @@ body{padding:0;min-height:0;background:#050805}
 .screen-bezel{padding:6px}
 /* Hide GAIN/TONE fader row and the FX square row; show firmware name instead */
 #paramsContainer,#fxChainContainer,#fxLabel{display:none !important}
+#presetNameDisplay{animation:e1mxglitch 1.5s steps(2,end) infinite;
+  text-shadow:2px 0 #FF5722,-2px 0 #00FFFF,0 0 10px rgba(0,255,65,.45);
+  font-family:var(--ui),ui-monospace,monospace;font-weight:800;letter-spacing:.08em}
+@keyframes e1mxglitch{0%,90%,100%{transform:translate(0,0);text-shadow:2px 0 #FF5722,-2px 0 #00FFFF}
+  91%{transform:translate(-2px,1px);text-shadow:4px 0 #FF5722,-3px 0 #00FFFF}
+  93%{transform:translate(2px,-1px);text-shadow:-4px 0 #FF5722,3px 0 #00FFFF}
+  95%{transform:translate(-1px,0);text-shadow:3px 0 #00FFFF,-2px 0 #FF5722}}
 #fwname{flex:1;display:flex;align-items:center;justify-content:center;text-align:center;
   font-family:var(--ui),ui-monospace,monospace;font-size:15px;font-weight:800;letter-spacing:.08em;
   color:var(--matrix-bright);text-shadow:2px 0 #FF5722,-2px 0 #00FFFF,0 0 10px rgba(0,255,65,.5);
@@ -836,7 +843,10 @@ body{padding:0;min-height:0;background:#050805}
         })();
             try {
             var p = new URLSearchParams(location.search).get('name');
-            if (p) document.getElementById('fwname').textContent = p;
+            if (p) {
+                document.getElementById('fwname').textContent = p;
+                document.getElementById('presetNameDisplay').textContent = p;
+            }
         } catch (e) {}
 </script>
 </body>

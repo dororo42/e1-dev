@@ -392,8 +392,7 @@ static void *core_thread(void *arg)
             struct timespec ts0, ts1;
             clock_gettime(CLOCK_MONOTONIC, &ts0);
             C1(F_TICK, ms);
-            if (ms % 15 == 0) C0(F_FRAME);
-            else if ((int64_t)ms >= elapsed - 2 || ms % 2 == 0) C0(F_IDLE);
+            if (ms % 33 == 0) C0(F_FRAME);
             if (g_err[0]) break;
 
             while (frames_done + E1_BLOCK <= (uint64_t)(ms + 1u) * E1_FS / 1000u) {

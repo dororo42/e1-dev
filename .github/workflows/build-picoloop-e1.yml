@@ -242,6 +242,30 @@ jobs:
               [ "$maxv" = "$(printf "%s\n%s\n" "$maxv" "2.26" | sort -V | head -1)" ]
             '
 
+      - name: Download RemoteFM1FW .rfm1 assets for E1 local cache
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          mkdir -p "$GITHUB_WORKSPACE/artifact/fw-cache"
+          gh api repos/Quixotic7/RemoteFM1FW/releases/latest \
+            --jq '.assets[]|select(.name|endswith(".rfm1"))|.browser_download_url' > /tmp/rfm1_urls.txt
+          wc -l /tmp/rfm1_urls.txt
+          while read -r url; do
+            base=$(basename "$url")
+            curl -fsSL --retry 3 "$url" -o "$GITHUB_WORKSPACE/artifact/fw-cache/$base" &
+            while [ "$(jobs -rp | wc -l)" -ge 8 ]; do wait -n; done
+          done < /tmp/rfm1_urls.txt
+          wait
+          du -sh "$GITHUB_WORKSPACE/artifact/fw-cache"
+
+      - name: Upload E1 firmware cache
+        uses: actions/upload-artifact@v4
+        with:
+          name: e1-fw-cache
+          path: artifact/fw-cache/*.rfm1
+          if-no-files-found: error
+
       - name: Gate and package aarch64 binaries
         run: |
           set -eu
