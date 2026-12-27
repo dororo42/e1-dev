@@ -235,7 +235,8 @@ jobs:
           for id in amb 386dx cs1 dinghyfw sloop3; do
             [ -f "$GITHUB_WORKSPACE/aot/$id.h" ] || continue
             prefix=$(grep -m1 '^typedef struct w2c_' "$GITHUB_WORKSPACE/aot/$id.h" | sed -E 's/^typedef struct (w2c_[A-Za-z0-9_]+).*/\1/')
-            echo "$id $prefix" >> "$GITHUB_WORKSPACE/aot/prefixes.txt"
+            initprefix=$(echo "$prefix" | sed "s/^w2c_/wasm2c_/")
+            echo "$id $prefix $initprefix" >> "$GITHUB_WORKSPACE/aot/prefixes.txt"
           done
           cat "$GITHUB_WORKSPACE/aot/prefixes.txt"
           cp /tmp/wabt/wasm2c/wasm-rt.h /tmp/wabt/wasm2c/wasm-rt-impl.c /tmp/wabt/wasm2c/wasm-rt-impl.h /tmp/wabt/wasm2c/wasm-rt-impl-tableops.inc /tmp/wabt/wasm2c/wasm-rt-mem-impl.c /tmp/wabt/wasm2c/wasm-rt-mem-impl-helper.inc "$GITHUB_WORKSPACE/aot/"
@@ -262,11 +263,11 @@ jobs:
                 gcc -O3 -flto -fomit-frame-pointer -fno-stack-check -fno-stack-protector -std=gnu11 -I"$W" -c "$W/m3_$f.c" -o "/tmp/w3/m3_$f.o"
               done
               mkdir -p /out/aot
-              while read -r id prefix; do
+              while read -r id prefix initprefix; do
                 [ -f "/aot/$id.c" ] || continue
                 echo "AOT $id -> $prefix"
                 gcc -O2 -std=gnu11 -w -fPIC -shared -I/aot -Iremote-fm1 \
-                  -DE1_AOT_HDR=\""$id.h"\" -DE1_AOT_TYPE=$prefix -DE1_AOT_PREFIX=$prefix \
+                  -DE1_AOT_HDR=\""$id.h"\" -DE1_AOT_TYPE=$prefix -DE1_AOT_PREFIX=$prefix -DE1_AOT_INIT=$initprefix \
                   -o "/out/aot/$id.so" \
                   "/aot/$id.c" remote-fm1/e1_aot_mod.c /aot/wasm-rt-impl.c /aot/wasm-rt-mem-impl.c -lm
               done < /aot/prefixes.txt

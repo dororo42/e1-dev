@@ -8,6 +8,8 @@
 #define E1_JOIN2(a, b) a##b
 #define E1_JOIN(a, b) E1_JOIN2(a, b)
 #define MOD_FN(name) E1_JOIN(E1_AOT_PREFIX, E1_JOIN(_, name))
+#define MOD_INIT_FN E1_JOIN(E1_AOT_INIT, _instantiate)
+#define MOD_FREE_FN E1_JOIN(E1_AOT_INIT, _free)
 
 static int g_rt_init_done;
 static void *mod_instantiate(void *wasi)
@@ -15,14 +17,14 @@ static void *mod_instantiate(void *wasi)
     if (!g_rt_init_done) { wasm_rt_init(); g_rt_init_done = 1; }
     E1_AOT_TYPE *inst = (E1_AOT_TYPE *)calloc(1, sizeof(E1_AOT_TYPE));
     if (!inst) return NULL;
-    MOD_FN(instantiate)(inst, (struct w2c_wasi__snapshot__preview1 *)wasi);
+    MOD_INIT_FN(inst, (struct w2c_wasi__snapshot__preview1 *)wasi);
     return inst;
 }
 static void mod_free(void *p)
 {
     E1_AOT_TYPE *inst = (E1_AOT_TYPE *)p;
     if (!inst) return;
-    MOD_FN(free)(inst);
+    MOD_FREE_FN(inst);
     free(inst);
     if (g_rt_init_done) { wasm_rt_free(); g_rt_init_done = 0; }
 }
