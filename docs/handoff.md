@@ -2708,3 +2708,10 @@ sh: write error: Device or resource busy
 ## 2026-12-27 · Matrix TE 名称下移 1/4 波形高度（tree f6c5733）
 
 - `#scopeName` 由 `inset:0` 改为 `left:0;right:0;top:50%;bottom:0`，名称中心由波形区 50% 下移至 75%（下移 1/4 波形区高度），保留 MATRIX_OD 同款字体与 glitch 动画；CI `52064251494` 全绿，设备 `matrix-te.html=b74da29f`。
+
+## 2026-12-27 · 性能不足专项：分项耗时定位与减负（tree 772ba46）
+
+- 分项诊断：`/status` 新增 `tick_us/frame_us/waudio_us/tick_n/frame_n/audio_n`；wasm3 编译加 `-flto`。
+- 瓶颈定位：`waudio_us` 主导（`AMB-1` 原 14628µs/step、`386dx` 1595µs/step），核心是 `rfm1_audio` 在 RK3308 wasm3 解释器上的合成算力超出实时预算；`frame` 每次约 15–20ms。
+- 减负优化：`rfm1_frame` 15ms→33ms→50ms，面板 TILES 快照 33ms→66ms（15fps），非阻塞 ALSA + 1.36s 深缓冲 + SCHED_FIFO。实测 `386dx` `waudio_us 1595→554µs`、`step_us=1017µs`、`xruns=0`；`AMB-1` `waudio_us 14628→1614µs`、`step_us≈1995µs`、`xruns=19/10s`，仍约 2× 慢于实时。
+- 结论：解释器层面已压到极限；AMB-1 彻底实时需 AOT/JIT（WAMR AOT 或 wasm2c 交叉编译）或 arm64 原生核心。CI `52067924153` 全绿，设备 `e1-remotefm1=3f826715`。
