@@ -95,6 +95,7 @@ static const int32_t E1_LAYOUT[] = {
     (int32_t)__builtin_offsetof(e1_desc_w32, params),
     (int32_t)__builtin_offsetof(e1_desc_w32, nparams),
     (int32_t)__builtin_offsetof(e1_desc_w32, panel),
+    (int32_t)__builtin_offsetof(e1_desc_w32, keymap),
     (int32_t)__builtin_offsetof(e1_desc_w32, options),
     (int32_t)__builtin_offsetof(e1_desc_w32, credits),
 };
