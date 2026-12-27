@@ -2631,3 +2631,11 @@ sh: write error: Device or resource busy
 - 无缩略图固件（37 项）生成 `logos.png`：96px 可变高度雪碧图，8bit 像素字 + 皇冠 + 金色双边框 + 暗黑帝国 dithering，名称居中；`catalog.json` 增加 `logos` 坐标映射，C 侧增加 `GET /logos.png` 与 targets.conf 条目，LICENSES.txt 补充本地生成署名。
 - 页面结构：「面板预览与库更新」移到首位且为默认主页，「固件库」标签右移；库更新卡片置于预览之下；启动时调用 `loadCatalog(); btPoll(); loadLib();`。
 - 真机 E2E：默认面板首页、滚动与前缀样式生效、63 目录 / 66 缩略图 / 37 Logo、`/logos.png` 200、`/bt` 与 `/library/state` 200；CI `52031607090` 全绿，Python 169 项、安装版 QtTest `29+5 passed`。设备 `e1-remotefm1=8c78e13e`、`index.html=7ce3db7b`、`catalog.json=21b9049a`、`logos.png=966619d0`。
+
+## 2026-12-27 · 滚轮兜底、面板状态更新/安装按钮与页头/蓝牙排布（tree 98c69ef）
+
+- 滚轮：`html,body{height:auto !important;overflow-y:auto !important}` + 显式 `wheel` 兜底监听（`.e1liblist`/`pre` 内部滚动除外）。
+- E1 面板状态卡：显示当前固件名与版本号（含 `Installed/Update` 提示），新增【更新当前固件】（无上游下载源时先同步 feeds 再下载安装）与【安装新固件】（切到固件库标签供选择）。
+- 蓝牙模块：设备列表 `#btdev` 独占一行、宽度 100%；【扫描】下移与【连接】【断开】同排等宽。
+- 页头：连接状态 `#conn` 移到 `RemoteFM1 · E1` 下方；标签「面板预览与更新」与「固件库」上下排列，面板预览为默认首页。
+- CI `52033145590`、`52033788796` 全绿，Python 169 项、安装版 QtTest `29+5 passed`；设备 `index.html=0c87fddc`，其余资产不变。
