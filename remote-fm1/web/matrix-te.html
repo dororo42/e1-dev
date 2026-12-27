@@ -185,7 +185,18 @@
                 linear-gradient(to bottom, rgba(0, 59, 0, 0.28) 1px, transparent 1px);
             background-size: 16px 16px;
         }
-    </style>
+    
+/* Firmware name centered over the waveform area, same font as presetNameDisplay, glitch effect */
+#scopeName{position:absolute;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;
+  text-align:center;pointer-events:none;padding:4px;
+  font-family:var(--ui),ui-monospace,monospace;font-size:13px;font-weight:800;letter-spacing:.06em;
+  color:var(--te-white);text-shadow:2px 0 #FF5722,-2px 0 #00FFFF,0 0 10px rgba(0,255,65,.45);
+  animation:e1mxglitch 1.5s steps(2,end) infinite;word-break:break-word}
+@keyframes e1mxglitch{0%,90%,100%{transform:translate(0,0);text-shadow:2px 0 #FF5722,-2px 0 #00FFFF}
+  91%{transform:translate(-2px,1px);text-shadow:4px 0 #FF5722,-3px 0 #00FFFF}
+  93%{transform:translate(2px,-1px);text-shadow:-4px 0 #FF5722,3px 0 #00FFFF}
+  95%{transform:translate(-1px,0);text-shadow:3px 0 #00FFFF,-2px 0 #FF5722}}
+</style>
 
 <style>
 /* Offline utility layer (replaces Tailwind CDN) */
@@ -236,21 +247,6 @@ body{padding:0;min-height:0;background:#050805}
 .screen-bezel{padding:6px}
 /* Hide GAIN/TONE fader row and the FX square row; show firmware name instead */
 #paramsContainer,#fxChainContainer,#fxLabel{display:none !important}
-#presetNameDisplay{animation:e1mxglitch 1.5s steps(2,end) infinite;
-  text-shadow:2px 0 #FF5722,-2px 0 #00FFFF,0 0 10px rgba(0,255,65,.45);
-  font-family:var(--ui),ui-monospace,monospace;font-weight:800;letter-spacing:.08em}
-@keyframes e1mxglitch{0%,90%,100%{transform:translate(0,0);text-shadow:2px 0 #FF5722,-2px 0 #00FFFF}
-  91%{transform:translate(-2px,1px);text-shadow:4px 0 #FF5722,-3px 0 #00FFFF}
-  93%{transform:translate(2px,-1px);text-shadow:-4px 0 #FF5722,3px 0 #00FFFF}
-  95%{transform:translate(-1px,0);text-shadow:3px 0 #00FFFF,-2px 0 #FF5722}}
-#fwname{flex:1;display:flex;align-items:center;justify-content:center;text-align:center;
-  font-family:var(--ui),ui-monospace,monospace;font-size:15px;font-weight:800;letter-spacing:.08em;
-  color:var(--matrix-bright);text-shadow:2px 0 #FF5722,-2px 0 #00FFFF,0 0 10px rgba(0,255,65,.5);
-  animation:e1mxglitch 1.5s steps(2,end) infinite;word-break:break-word;padding:4px}
-@keyframes e1mxglitch{0%,90%,100%{transform:translate(0,0);text-shadow:2px 0 #FF5722,-2px 0 #00FFFF}
-  91%{transform:translate(-2px,1px);text-shadow:4px 0 #FF5722,-3px 0 #00FFFF}
-  93%{transform:translate(2px,-1px);text-shadow:-4px 0 #FF5722,3px 0 #00FFFF}
-  95%{transform:translate(-1px,0);text-shadow:3px 0 #00FFFF,-2px 0 #FF5722}}
 </style>
 </head>
 <body>
@@ -334,6 +330,7 @@ body{padding:0;min-height:0;background:#050805}
                         </div>
                         <!-- 主波形 Canvas -->
                         <canvas id="scopeCanvas" class="w-full h-full block"></canvas>
+                        <div id="scopeName" class="glow-text"></div>
                         <!-- 底部参考刻度 -->
                         <div class="absolute bottom-1 left-2 right-2 flex justify-between text-[10px] text-[#003B00] pointer-events-none">
                             <span>20Hz</span>
@@ -350,7 +347,6 @@ body{padding:0;min-height:0;background:#050805}
                     <!-- 由 JS 动态渲染 GAIN / TONE / LEVEL / MIX 阶梯推子 -->
                 </section>
 
-                <div id="fwname">—</div>
                 <!-- 4. 效果链模块 (6个 TE 风格方形开关) -->
                 <section class="flex flex-col gap-1.5">
                     <div id="fxLabel" class="flex items-center justify-between text-[11px] text-[#00CC33] px-0.5">
@@ -844,8 +840,7 @@ body{padding:0;min-height:0;background:#050805}
             try {
             var p = new URLSearchParams(location.search).get('name');
             if (p) {
-                document.getElementById('fwname').textContent = p;
-                document.getElementById('presetNameDisplay').textContent = p;
+                document.getElementById('scopeName').textContent = p;
             }
         } catch (e) {}
 </script>
