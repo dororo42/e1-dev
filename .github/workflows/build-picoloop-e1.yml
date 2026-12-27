@@ -255,8 +255,10 @@ jobs:
               mkdir -p /out/aot
               for id in amb 386dx cs1 dinghyfw sloop3; do
                 [ -f "/aot/$id.c" ] || continue
+                prefix=$(grep -m1 '^typedef struct w2c_' "/aot/$id.h" | sed -E 's/^typedef struct (w2c_[A-Za-z0-9_]+).*/\1/')
+                echo "AOT $id -> $prefix"
                 gcc -O2 -std=gnu11 -w -fPIC -shared -I/aot -Iremote-fm1 \
-                  -DE1_AOT_HDR=\""$id.h"\" -DE1_AOT_TYPE=w2c_$id -DE1_AOT_PREFIX=w2c_$id \
+                  -DE1_AOT_HDR=\""$id.h"\" -DE1_AOT_TYPE=$prefix -DE1_AOT_PREFIX=$prefix \
                   -o "/out/aot/$id.so" \
                   "/aot/$id.c" remote-fm1/e1_aot_mod.c /aot/wasm-rt-impl.c /aot/wasm-rt-mem-impl.c -lm
               done
