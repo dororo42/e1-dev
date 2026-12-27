@@ -74,6 +74,7 @@ static char g_token[64], g_web_dir[512];
 static char g_fw_id[FW_ID_MAX] = "none";
 static char g_status[40] = "REMOTE FM1 / E1";
 static int g_core_mode = 0;
+static int g_headless = 0;   /* 1: skip TILES encoding entirely (headless / static thumbnail) */
 static uint32_t g_core_writes = 0;
 
 static char *g_catalog;
@@ -711,7 +712,7 @@ static void handle_client(client_t *c)
 {
     char *hdr_end, *line;
     size_t body_off, cl = 0, n;
-    int is_post, is_stream, is_status, is_stop, is_fw_post, is_fw_get, is_lib_get;
+    int is_post, is_stream, is_status, is_stop, is_fw_post, is_fw_get, is_lib_get, is_preview;
     int is_lib_cat, is_lib_tiles, is_lib_fw, is_bt_get, is_bt_dev_get, is_bt_post;
     char host[128] = "", oh[128] = "", org_hdr[256] = "";
 
@@ -726,6 +727,7 @@ static void handle_client(client_t *c)
     is_status = strncmp(line, "GET /status", 11) == 0;
     is_stop = strncmp(line, "POST /stop", 10) == 0;
     is_fw_post = strncmp(line, "POST /firmware", 14) == 0;
+    is_preview = strncmp(line, "POST /preview", 13) == 0;
     is_fw_get = strncmp(line, "GET /firmware", 13) == 0;
     is_lib_get = strncmp(line, "GET /library", 12) == 0;
     is_lib_cat = strncmp(line, "POST /library/catalog", 21) == 0;
@@ -765,6 +767,15 @@ static void handle_client(client_t *c)
         if (is_stop) {
             g_running = 0;
             write_resp(c->fd, 200, "application/json", "{\"ok\":true}\n");
+            goto done;
+        }
+        if (is_preview) {
+            g_headless = (strstr(c->buf + body_off, "mode=headless") != NULL ||
+                          strstr(c->buf + body_off, "mode=off") != NULL);
+            if (!g_headless) rfm_screen_invalidate(g_enc);
+            write_resp(c->fd, 200, "application/json",
+                       g_headless ? "{\"ok\":true,\"headless\":true}\n"
+                                  : "{\"ok\":true,\"headless\":false}\n");
             goto done;
         }
         if (is_fw_post) {
@@ -910,10 +921,10 @@ static void handle_client(client_t *c)
             "\"decode_errs\":%u,\"pending\":%u,\"firmware\":\"%s\",\"core\":\"%s\",\"xruns\":%u,"
             "\"step_us\":%u,\"max_us\":%u,\"audio_us\":%u,\"slow\":%u,\"max_ms\":%u,\"fifo\":%d,"
             "\"tick_us\":%u,\"frame_us\":%u,\"waudio_us\":%u,\"tick_n\":%u,\"frame_n\":%u,\"audio_n\":%u,"
-            "\"silence\":%u,\"drops\":%u}\n",
+            "\"silence\":%u,\"drops\":%u,\"headless\":%d}\n",
             cc, g_frames_sent, g_events, g_decode_errs, rfm_screen_pending(g_enc), g_fw_id,
             g_core_mode ? e1_core_id() : "demo", g_core_mode ? e1_core_xruns() : 0u,
-            su, smu, sau, slow, mat, fifo, tu, fu, wu, tn, fn, an, sil, drp);
+            su, smu, sau, slow, mat, fifo, tu, fu, wu, tn, fn, an, sil, drp, g_headless);
         write_resp(c->fd, 200, "application/json", out);
         goto done;
     }
@@ -1035,12 +1046,12 @@ static void read_midi_fifo(int *fd, time_t *next_open)
             uint8_t st;
             if (buf[i] != 0x80u || buf[i + 1] != 0x80u) continue;
             st = buf[i + 2];
-            if ((st & 0xF0) == 0x90 && buf[i + 3] >= 52 && buf[i + 3] < 68 && buf[i + 4] > 0) {
+            if ((st & 0xF0) == 0x90 && buf[i + 3] >= 52 && buf[i + 3] < 80 && buf[i + 4] > 0) {
                 g_key_down[(buf[i + 3] - 52) % 16] = 1;
                 if (g_core_mode) e1_core_set_key(buf[i + 3] - 53, 1);
                 snprintf(g_status, sizeof g_status, "MIDI NOTE %d ON", buf[i + 3]);
                 g_dirty = 1;
-            } else if ((st & 0xF0) == 0x80 && buf[i + 3] >= 52 && buf[i + 3] < 68) {
+            } else if ((st & 0xF0) == 0x80 && buf[i + 3] >= 52 && buf[i + 3] < 80) {
                 g_key_down[(buf[i + 3] - 52) % 16] = 0;
                 if (g_core_mode) e1_core_set_key(buf[i + 3] - 53, 0);
                 g_dirty = 1;
@@ -1219,8 +1230,13 @@ int main(void)
             e1_core_get_panel(g_lcd, NULL, NULL, &w);
             if (w != g_core_writes) { g_core_writes = w; g_dirty = 1; }
         }
-        if (g_dirty || rfm_screen_pending(g_enc))
+        int sse_clients = 0;
+        for (i = 0; i < MAX_CLIENTS; i++)
+            if (g_clients[i].sse && g_clients[i].fd >= 0) sse_clients++;
+        if (!g_headless && sse_clients > 0 && (g_dirty || rfm_screen_pending(g_enc)))
             encode_and_broadcast();
+        else if (g_headless || sse_clients == 0)
+            g_dirty = 0;
     }
 
     if (midi_fd >= 0) close(midi_fd);

@@ -226,7 +226,7 @@ jobs:
             -e 's/^#define FUNC_TYPE_EXTERN_T(x) const char\* const x/#define FUNC_TYPE_EXTERN_T(x) const char x[]/' \
             -e 's/^#define FUNC_TYPE_T(x) static const char\* const x/#define FUNC_TYPE_T(x) static const char x[]/' \
             "$GITHUB_WORKSPACE/aot/amb.c"
-          cp /tmp/wabt/wasm2c/wasm-rt.h /tmp/wabt/wasm2c/wasm-rt-impl.c /tmp/wabt/wasm2c/wasm-rt-impl.h /tmp/wabt/wasm2c/wasm-rt-impl-tableops.inc "$GITHUB_WORKSPACE/aot/"
+          cp /tmp/wabt/wasm2c/wasm-rt.h /tmp/wabt/wasm2c/wasm-rt-impl.c /tmp/wabt/wasm2c/wasm-rt-impl.h /tmp/wabt/wasm2c/wasm-rt-impl-tableops.inc /tmp/wabt/wasm2c/wasm-rt-mem-impl.c /tmp/wabt/wasm2c/wasm-rt-mem-impl-helper.inc "$GITHUB_WORKSPACE/aot/"
           ls -lh "$GITHUB_WORKSPACE/aot"
 
       - name: Build e1-remotefm1 headless panel host
@@ -251,6 +251,7 @@ jobs:
               done
               gcc -O2 -std=gnu11 -w -I/aot -c /aot/amb.c -o /tmp/w3/amb.o
               gcc -O2 -std=gnu11 -w -I/aot -c /aot/wasm-rt-impl.c -o /tmp/w3/wasm-rt-impl.o
+              gcc -O2 -std=gnu11 -w -I/aot -c /aot/wasm-rt-mem-impl.c -o /tmp/w3/wasm-rt-mem-impl.o
               CFLAGS="-O3 -flto -fomit-frame-pointer -std=gnu11 -Wall -Wextra -D_GNU_SOURCE"
               gcc $CFLAGS -DE1_AOT -I/aot -I/rfm/host/include -I/rfm/proto -I/rfm/firmware/src -I"$W" \
                 -o /out/e1-remotefm1 \
