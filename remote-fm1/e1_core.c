@@ -398,7 +398,7 @@ static void *core_thread(void *arg)
             clock_gettime(CLOCK_MONOTONIC, &t1);
             g_tick_us_sum += (uint64_t)((t1.tv_sec - t0.tv_sec) * 1000000 +
                                         (t1.tv_nsec - t0.tv_nsec) / 1000);
-            if (ms % 33 == 0) C0(F_FRAME);
+            if (ms % 50 == 0) C0(F_FRAME);
             clock_gettime(CLOCK_MONOTONIC, &t2);
             g_frame_us_sum += (uint64_t)((t2.tv_sec - t1.tv_sec) * 1000000 +
                                          (t2.tv_nsec - t1.tv_nsec) / 1000);
@@ -446,7 +446,7 @@ static void *core_thread(void *arg)
                 if (du > 5000) g_slow_steps++;
                 if (du > g_step_us_max) { g_step_us_max = (uint32_t)du; g_max_ms = ms; }
             }
-            if (ms % 33 == 0) {
+            if (ms % 66 == 0) {
                 uint32_t cur = rd32(p + __builtin_offsetof(e1_panel_t, lcd_writes));
                 if (cur != snap_writes) {
                     pthread_mutex_lock(&g_lock);
