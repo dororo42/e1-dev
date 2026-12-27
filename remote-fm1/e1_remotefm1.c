@@ -895,14 +895,17 @@ static void handle_client(client_t *c)
         return;
     }
     if (is_status) {
-        char out[256];
+        char out[320];
         int i, cc = 0;
+        uint32_t su = 0, smu = 0, sau = 0;
         for (i = 0; i < MAX_CLIENTS; i++) if (g_clients[i].sse && g_clients[i].fd >= 0) cc++;
+        if (g_core_mode) e1_core_stats(&su, &smu, &sau);
         snprintf(out, sizeof out,
             "{\"ok\":true,\"running\":1,\"clients\":%d,\"frames\":%u,\"events\":%u,"
-            "\"decode_errs\":%u,\"pending\":%u,\"firmware\":\"%s\",\"core\":\"%s\",\"xruns\":%u}\n",
+            "\"decode_errs\":%u,\"pending\":%u,\"firmware\":\"%s\",\"core\":\"%s\",\"xruns\":%u,"
+            "\"step_us\":%u,\"max_us\":%u,\"audio_us\":%u}\n",
             cc, g_frames_sent, g_events, g_decode_errs, rfm_screen_pending(g_enc), g_fw_id,
-            g_core_mode ? e1_core_id() : "demo", g_core_mode ? e1_core_xruns() : 0u);
+            g_core_mode ? e1_core_id() : "demo", g_core_mode ? e1_core_xruns() : 0u, su, smu, sau);
         write_resp(c->fd, 200, "application/json", out);
         goto done;
     }

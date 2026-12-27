@@ -129,6 +129,8 @@ static int g_thread_on = 0;
 static volatile int g_run = 0;
 static snd_pcm_t *g_pcm;
 static uint32_t g_xruns;
+static uint64_t g_step_us_sum, g_audio_us_sum;
+static uint32_t g_step_count, g_step_us_max;
 static int16_t g_res_prev_l, g_res_prev_r;
 
 /* Cheap 44100 -> 48000 stereo linear resampler: avoids ALSA's speexrate_medium
@@ -354,6 +356,8 @@ static void *core_thread(void *arg)
                 wr32(p + __builtin_offsetof(e1_panel_t, enc) + 4u * i, (uint32_t)enc[i]);
             if (master >= 0) wr32(p + __builtin_offsetof(e1_panel_t, master), (uint32_t)master);
 
+            struct timespec ts0, ts1;
+            clock_gettime(CLOCK_MONOTONIC, &ts0);
             C1(F_TICK, ms);
             if (ms % 15 == 0) C0(F_FRAME);
             else C0(F_IDLE);
@@ -365,7 +369,12 @@ static void *core_thread(void *arg)
                     memcpy(in_blk, memp(NULL) + g_audio_off, sizeof in_blk);
                     int n = resample_44100_48000(in_blk, E1_BLOCK, out_blk,
                                                  (int)(sizeof out_blk / 4));
+                    struct timespec a0, a1;
+                    clock_gettime(CLOCK_MONOTONIC, &a0);
                     int rc = snd_pcm_writei(g_pcm, out_blk, (snd_pcm_uframes_t)n);
+                    clock_gettime(CLOCK_MONOTONIC, &a1);
+                    g_audio_us_sum += (uint64_t)(a1.tv_sec - a0.tv_sec) * 1000000u +
+                                      (uint64_t)(a1.tv_nsec - a0.tv_nsec) / 1000u;
                     if (rc == -EPIPE || rc == -EINTR) {
                         g_xruns++;
                         (void)snd_pcm_prepare(g_pcm);
@@ -376,6 +385,14 @@ static void *core_thread(void *arg)
                 }
                 frames_done += E1_BLOCK;
                 if (g_err[0]) break;
+            }
+            clock_gettime(CLOCK_MONOTONIC, &ts1);
+            {
+                uint64_t du = (uint64_t)(ts1.tv_sec - ts0.tv_sec) * 1000000u +
+                              (uint64_t)(ts1.tv_nsec - ts0.tv_nsec) / 1000u;
+                g_step_us_sum += du;
+                g_step_count++;
+                if (du > g_step_us_max) g_step_us_max = (uint32_t)du;
             }
             if (ms % 33 == 0) {
                 uint32_t cur = rd32(p + __builtin_offsetof(e1_panel_t, lcd_writes));
@@ -533,6 +550,13 @@ fail:
 
 const char *e1_core_id(void) { return g_core_id; }
 uint32_t e1_core_xruns(void) { return g_xruns; }
+void e1_core_stats(uint32_t *avg_us, uint32_t *max_us, uint32_t *audio_avg_us)
+{
+    uint32_t n = g_step_count ? g_step_count : 1;
+    if (avg_us) *avg_us = (uint32_t)(g_step_us_sum / n);
+    if (max_us) *max_us = g_step_us_max;
+    if (audio_avg_us) *audio_avg_us = (uint32_t)(g_audio_us_sum / n);
+}
 
 void e1_core_get_panel(uint16_t lcd[E1_LCD_W * E1_LCD_H], uint8_t led[E1_NCOL][E1_NLINE],
                        uint8_t *play_green, uint32_t *writes)
