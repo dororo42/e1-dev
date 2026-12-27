@@ -26,12 +26,21 @@ canvas{width:100%;max-width:360px;height:auto;aspect-ratio:1;image-rendering:pix
 .matrix{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;border:1px solid var(--border);
   border-radius:8px;background:#050805}
 .matrix[hidden]{display:none}
+.mxname{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;
+  pointer-events:none;font:800 18px/1.2 var(--ui);letter-spacing:.08em;color:#00FF41;
+  text-shadow:2px 0 #FF5722,-2px 0 #00FFFF,0 0 10px rgba(0,255,65,.5);
+  animation:e1mxglitch 1.5s steps(2,end) infinite;word-break:break-word;padding:12px;box-sizing:border-box}
+.mxname[hidden]{display:none}
+@keyframes e1mxglitch{0%,90%,100%{transform:translate(0,0);text-shadow:2px 0 #FF5722,-2px 0 #00FFFF}
+  91%{transform:translate(-2px,1px);text-shadow:4px 0 #FF5722,-3px 0 #00FFFF}
+  93%{transform:translate(2px,-1px);text-shadow:-4px 0 #FF5722,3px 0 #00FFFF}
+  95%{transform:translate(-1px,0);text-shadow:3px 0 #00FFFF,-2px 0 #FF5722}}
 .e1row{min-height:0;justify-content:flex-start;padding:0;box-sizing:border-box;display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
 .e1btn{background:var(--raised);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 12px;font:700 13px var(--ui);cursor:pointer}
 .e1btn:hover{border-color:var(--accent)}
 .e1btn.primary{background:var(--accent);color:var(--on-accent);border-color:transparent}
 #btdev{width:100%;min-width:0;box-sizing:border-box;height:36px}
-#btscan,#btconn,#btdisc,#stop,#updcur,#fwproj{flex:1;min-width:0;text-align:center;padding:8px 6px}
+#btscan,#btconn,#btdisc,#stop,#fwproj{flex:1;min-width:0;text-align:center;padding:8px 6px}
 input[type=file],input[type=text]{background:var(--well);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font:13px var(--ui)}
 pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);border-radius:8px;padding:10px;font:12px var(--ui);color:var(--muted);max-height:240px;overflow:auto}
 .e1liblist{margin:10px 0;max-height:320px;overflow:auto;border:1px solid var(--border);border-radius:8px}
@@ -63,6 +72,7 @@ pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);b
       <div class="e1preview">
         <canvas id="c" width="240" height="240"></canvas>
         <iframe id="matrix" class="matrix" title="Matrix TE 固件预览" hidden></iframe>
+        <div id="mxname" class="mxname" hidden>—</div>
       </div>
       <div class="e1card">
         <h3>E1 面板状态</h3>
@@ -70,13 +80,12 @@ pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);b
         <div id="curfw" class="e1badge">当前固件：— · 版本：—</div>
         <div class="e1row">
           <button class="e1btn" id="stop">停止</button>
-          <button class="e1btn primary" id="updcur">更新固件</button>
           <button class="e1btn" id="fwproj">固件项目</button>
         </div>
         <p class="e1badge">选好固件后可关闭本页，E1 无头独立运行；面板操控为次要功能。</p>
       </div>
       <div class="e1card">
-        <h3>蓝牙连接（SMC-PAD · 参考 drummed）</h3>
+        <h3>蓝牙连接</h3>
         <div id="btstat" class="e1badge">读取中…</div>
         <div class="e1row">
           <select id="btdev" class="e1btn"><option value="">选择设备…</option></select>
@@ -143,8 +152,10 @@ function renderMatrix() {
   const f = (CAT.firmwares || []).find(x => x.id === ACTIVE);
   const noThumb = !!(CAT.logos && CAT.logos[ACTIVE] && !(CAT.tiles && CAT.tiles[ACTIVE]));
   $('matrix').hidden = !noThumb;
+  $('mxname').hidden = !noThumb;
   if (!noThumb) return;
   const name = (f && f.name) || ACTIVE || '—';
+  $('mxname').textContent = name;
   const url = '/matrix-te.html?name=' + encodeURIComponent(name);
   if ($('matrix').src !== new URL(url, location.href).href) $('matrix').src = url;
 }
@@ -305,24 +316,8 @@ function updateAll() { return runUpdates(CAT.firmwares || [], '批量更新完�
 function updateTag() { return runUpdates(filteredFws(), 'tag 更新完成'); }
 $('q').addEventListener('input', e => { QUERY = e.target.value; renderList(); });
 $('stop').onclick = () => post('/stop', '').then(() => { $('pstat').textContent = '已请求停止'; });
-$('updcur').onclick = async () => {
-  const f = (CAT.firmwares || []).find(x => x.id === ACTIVE);
-  if (!f) { $('curfw').textContent = '当前固件不在目录中，请先同步上游目录'; return; }
-  if (!f.download || !f.download.url) {
-    $('curfw').textContent = '当前固件无下载地址，先同步上游目录…';
-    await $('sync').onclick();
-  }
-  const f2 = (CAT.firmwares || []).find(x => x.id === ACTIVE) || f;
-  if (f2.download && f2.download.url) await installFw(f2);
-  else $('curfw').textContent = '暂无上游下载源，可用「安装新固件」手动导入';
-};
-$('fwproj').onclick = () => {
-  const f = (CAT.firmwares || []).find(x => x.id === ACTIVE);
-  const url = (f && (f.site || f.source || (f.repo ? 'https://github.com/' + f.repo : ''))) ||
-              'https://github.com/Quixotic7/RemoteFM1FW';
-  window.open(url, '_blank', 'noopener');
-  $('libmsg').textContent = '已打开固件项目页：' + url;
-};
+$('updtag').onclick = () => updateTag();
+$('stopupd').onclick = () => { g_cancel_update = true; $('libmsg').textContent = '已停止更新'; };
 /* Explicit wheel fallback in case the host browser/iframe swallows native scroll. */
 window.addEventListener('wheel', e => {
   if (e.target.closest && e.target.closest('.e1liblist,pre')) return;
@@ -331,68 +326,6 @@ window.addEventListener('wheel', e => {
   e.preventDefault();
   window.scrollBy(0, e.deltaY);
 }, {passive:false});
-$('sync').onclick = async () => {
-  $('libmsg').textContent = '同步上游 feeds…'; setProg(10);
-  const byId = {};
-  for (const f of (CAT.firmwares || [])) byId[f.id] = Object.assign({}, f);
-  for (let i = 0; i < FEEDS.length; i++) {
-    const feed = FEEDS[i];
-    setProg(10 + Math.round(i * 60 / FEEDS.length));
-    try {
-      const r = await fetch(feed.url);
-      if (!r.ok) { log('feed ' + feed.name + ': HTTP ' + r.status); continue; }
-      const j = await r.json();
-      let n = 0;
-      if (j.releases || j.assets) {                     // GitHub releases/latest
-        for (const a of (j.assets || [])) {
-          const m = /^([a-z0-9_.-]+)-([0-9][^/]*)\.rfm1$/i.exec(a.name || '');
-          if (!m) continue;
-          const id = m[1], ver = m[2];
-          const e = byId[id] || (byId[id] = {id, name:id, version:ver});
-          e.version = ver;
-          e.download = {url:a.browser_download_url, size:a.size,
-                        sha256:(a.digest || '').replace(/^sha256:/,'')};
-          n++;
-        }
-      } else if (j.firmwares && Array.isArray(j.firmwares)) {
-        for (const f of j.firmwares) {
-          const e = byId[f.id] || (byId[f.id] = {id:f.id, name:f.name || f.id});
-          for (const k of ['name','version','author','category','tag','license','what','image','site','source','repo','release'])
-            if (f[k] !== undefined) e[k] = f[k];
-          if (f.rfm1 || f.download) {
-            const d = f.rfm1 || f.download;
-            e.download = {url:d.url || (new URL(d.file || '', feed.url).href),
-                          size:d.size, sha256:d.sha256};
-          }
-          n++;
-        }
-      } else if (j.firmwares && typeof j.firmwares === 'object') {
-        for (const id of Object.keys(j.firmwares)) {
-          const c = j.firmwares[id], e = byId[id] || (byId[id] = {id, name:c.name || id});
-          for (const k of ['name','author','category','tag','what','image'])
-            if (c[k] !== undefined) e[k] = c[k];
-          n++;
-        }
-      }
-      log('feed ' + feed.name + ': ' + n + ' 项');
-    } catch (e) { log('feed ' + feed.name + ' 失败：' + e); }
-  }
-  const compact = {
-    about: 'Synced by E1 web library from RemoteFM1 feeds',
-    feeds: FEEDS, synced: new Date().toISOString(),
-    tile_cell: CAT.tile_cell || 96, tile_cols: CAT.tile_cols || 8,
-    tiles: CAT.tiles || {},
-    firmwares: Object.keys(byId).sort().map(k => byId[k])
-  };
-  const j = await post('/library/catalog', JSON.stringify(compact));
-  setProg(100);
-  $('libmsg').textContent = j.ok ? ('目录已同步：' + compact.firmwares.length + ' 项') : ('同步失败：' + j.error);
-  log('catalog sync: ' + JSON.stringify(j));
-  if (j.ok) { await loadCatalog(); await loadLib(); }
-};
-$('updateall').onclick = () => updateAll();
-$('updtag').onclick = () => updateTag();
-$('stopupd').onclick = () => { g_cancel_update = true; $('libmsg').textContent = '已停止更新'; };
 $('fcat').onchange = e => e.target.files[0].arrayBuffer().then(b =>
   post('/library/catalog', b).then(j => { $('libmsg').textContent = j.ok ? '目录已导入' : '目录无效'; log('catalog import: ' + JSON.stringify(j)); if (j.ok) { loadCatalog(); loadLib(); } }));
 $('ffw').onchange = e => {
