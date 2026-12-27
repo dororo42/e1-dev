@@ -210,6 +210,19 @@ jobs:
               } > /out/E1_DRUMD_BUILD_MANIFEST.txt
             '
 
+      - name: Generate wasm2c C for AMB-1 AOT PoC
+        run: |
+          set -eu
+          git clone --depth 1 https://github.com/WebAssembly/wabt.git /tmp/wabt
+          cmake -S /tmp/wabt -B /tmp/wabt/build -DBUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/wabt/build --target wasm2c -j4
+          mkdir -p "$GITHUB_WORKSPACE/aot"
+          curl -fsSL --retry 3 'https://github.com/Quixotic7/RemoteFM1FW/releases/download/current/amb-1.3.3.rfm1' -o "$GITHUB_WORKSPACE/aot/amb.rfm1"
+          sha256sum "$GITHUB_WORKSPACE/aot/amb.rfm1"
+          /tmp/wabt/build/wasm2c --no-debug-names -o "$GITHUB_WORKSPACE/aot/amb.c" "$GITHUB_WORKSPACE/aot/amb.rfm1"
+          cp /tmp/wabt/wasm2c/wasm-rt.h /tmp/wabt/wasm2c/wasm-rt-impl.c /tmp/wabt/wasm2c/wasm-rt-impl.h "$GITHUB_WORKSPACE/aot/"
+          ls -lh "$GITHUB_WORKSPACE/aot"
+
       - name: Build e1-remotefm1 headless panel host
         run: |
           set -eu
@@ -217,6 +230,7 @@ jobs:
             -v "$GITHUB_WORKSPACE/e1-dev":/src \
             -v "$GITHUB_WORKSPACE/remotefm1":/rfm \
             -v "$GITHUB_WORKSPACE/fm1vst":/fm1vst \
+            -v "$GITHUB_WORKSPACE/aot":/aot \
             -v "$GITHUB_WORKSPACE/artifact":/out \
             -w /src arm64v8/ubuntu@sha256:f4c51ba054967fd4b06715f1b67078efbe9ca152e8be98d8f3c1f4d08c6042f8 bash -lc '
               set -eu
@@ -229,8 +243,10 @@ jobs:
               for f in bind code compile core emit env exec function info module optimize parse; do
                 gcc -O3 -flto -fomit-frame-pointer -fno-stack-check -fno-stack-protector -std=gnu11 -I"$W" -c "$W/m3_$f.c" -o "/tmp/w3/m3_$f.o"
               done
+              gcc -O2 -std=gnu11 -w -I/aot -c /aot/amb.c -o /tmp/w3/amb.o
+              gcc -O2 -std=gnu11 -w -I/aot -c /aot/wasm-rt-impl.c -o /tmp/w3/wasm-rt-impl.o
               CFLAGS="-O3 -flto -fomit-frame-pointer -std=gnu11 -Wall -Wextra -D_GNU_SOURCE"
-              gcc $CFLAGS -I/rfm/host/include -I/rfm/proto -I/rfm/firmware/src -I"$W" \
+              gcc $CFLAGS -DE1_AOT -I/aot -I/rfm/host/include -I/rfm/proto -I/rfm/firmware/src -I"$W" \
                 -o /out/e1-remotefm1 \
                 remote-fm1/e1_remotefm1.c remote-fm1/e1_core.c /tmp/w3/*.o \
                 /rfm/host/src/screen.c /rfm/host/src/codec.c /rfm/host/src/tiles_ref.c \

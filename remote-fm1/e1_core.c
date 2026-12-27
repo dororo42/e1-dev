@@ -27,6 +27,58 @@
 #include "m3_api_defs.h"
 #include "m3_env.h"
 
+#ifdef E1_AOT
+#include "amb.h"
+static w2c_amb g_aot;
+static struct w2c_wasi__snapshot__preview1 { int unused; } g_wasi;
+static int g_aot_on;
+u32 w2c_wasi__snapshot__preview1_clock_time_get(struct w2c_wasi__snapshot__preview1 *inst,
+                                               u32 id, u64 precision, u32 out)
+{
+    (void)inst; (void)id; (void)precision;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    uint64_t ns = (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+    if ((uint64_t)out + 8u <= g_aot.w2c_memory.size)
+        memcpy(g_aot.w2c_memory.data + out, &ns, 8);
+    return 0;
+}
+static uint8_t *aot_memp(uint32_t *size)
+{
+    if (size) *size = (uint32_t)g_aot.w2c_memory.size;
+    return g_aot.w2c_memory.data;
+}
+static uint32_t aot_memsize(void) { return (uint32_t)g_aot.w2c_memory.size; }
+static uint32_t aot_call(int f, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
+{
+    (void)a2; (void)a3;
+    switch (f) {
+    case F_INITIALIZE: w2c_amb_0x5Finitialize(&g_aot); return 0;
+    case F_VERSION: return w2c_amb_rfm1_version(&g_aot);
+    case F_GET: return w2c_amb_rfm1_get(&g_aot, a0);
+    case F_LAYOUT: return w2c_amb_rfm1_layout(&g_aot, a0);
+    case F_ALLOC: return w2c_amb_rfm1_alloc(&g_aot, a0);
+    case F_FREE: w2c_amb_rfm1_free(&g_aot, a0); return 0;
+    case F_OPTIONS: w2c_amb_rfm1_options(&g_aot, a0, a1, a2, a3); return 0;
+    case F_BOOT_OPTIONS: return w2c_amb_rfm1_boot_options(&g_aot, a0, a1, a2);
+    case F_INIT: w2c_amb_rfm1_init(&g_aot, a0); return 0;
+    case F_TICK: w2c_amb_rfm1_tick(&g_aot, a0); return 0;
+    case F_FRAME: w2c_amb_rfm1_frame(&g_aot); return 0;
+    case F_IDLE: w2c_amb_rfm1_idle(&g_aot); return 0;
+    case F_AUDIO: w2c_amb_rfm1_audio(&g_aot, a0, a1); return 0;
+    case F_MIDI_IN: return w2c_amb_rfm1_midi_in(&g_aot, a0);
+    case F_MIDI_OUT_TAKE: return w2c_amb_rfm1_midi_out_take(&g_aot, a0);
+    case F_HALTED: return w2c_amb_rfm1_halted(&g_aot);
+    case F_SHUTDOWN: w2c_amb_rfm1_shutdown(&g_aot); return 0;
+    case F_FLASH_STAGE: return w2c_amb_rfm1_flash_stage(&g_aot, a0, a1);
+    case F_FLASH: return w2c_amb_rfm1_flash(&g_aot);
+    case F_FLASH_DIRTY: return w2c_amb_rfm1_flash_dirty(&g_aot);
+    case F_FLASH_SYNC: return w2c_amb_rfm1_flash_sync(&g_aot);
+    default: return 0;
+    }
+}
+#endif
+
 #define E1_LCD_W 240
 #define E1_LCD_H 240
 #define E1_BLOCK 128
@@ -227,13 +279,24 @@ static uint8_t snap_led[E1_NCOL][E1_NLINE], snap_play;
 static uint32_t snap_writes;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static uint32_t memsize(void)
+{
+#ifdef E1_AOT
+    if (g_aot_on) return aot_memsize();
+#endif
+    uint32_t sz = 0;
+    return m3_GetMemory(g_rt, &sz, 0);
+}
 static uint8_t *memp(uint32_t *size)
 {
+#ifdef E1_AOT
+    if (g_aot_on) return aot_memp(size);
+#endif
     return m3_GetMemory(g_rt, size, 0);
 }
 static int in_mem(uint32_t off, uint32_t n)
 {
-    return (uint64_t)off + n <= m3_GetMemorySize(g_rt);
+    return (uint64_t)off + n <= memsize();
 }
 static uint32_t rd32(uint32_t off)
 {
@@ -251,6 +314,9 @@ static void wr8(uint32_t off, uint8_t v)
 }
 static uint32_t call(int f, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
 {
+#ifdef E1_AOT
+    if (g_aot_on) return aot_call(f, a0, a1, a2, a3);
+#endif
     const uint32_t a[4] = {a0, a1, a2, a3};
     const void *ap[4] = {&a[0], &a[1], &a[2], &a[3]};
     uint32_t r = 0;
@@ -526,6 +592,9 @@ void e1_core_unload(void)
     if (g_rt) { m3_FreeRuntime(g_rt); g_rt = NULL; }
     g_mod = NULL;
     if (g_env) { m3_FreeEnvironment(g_env); g_env = NULL; }
+#ifdef E1_AOT
+    if (g_aot_on) { wasm2c_amb_free(&g_aot); wasm_rt_free(); g_aot_on = 0; }
+#endif
     free(g_wasm_bytes); g_wasm_bytes = NULL;
     memset(g_fn, 0, sizeof g_fn);
     g_core_id[0] = 0;
@@ -555,6 +624,16 @@ int e1_core_load(const char *path, char *err, size_t errn)
     fclose(f);
     if (memcmp(bytes, "\0asm", 4) != 0) { free(bytes); snprintf(err, errn, "not wasm"); return 0; }
 
+#ifdef E1_AOT
+    if (strstr(path, "/amb.rfm1")) {
+        free(bytes);
+        wasm_rt_init();
+        memset(&g_aot, 0, sizeof g_aot);
+        wasm2c_amb_instantiate(&g_aot, &g_wasi);
+        g_aot_on = 1;
+        goto common_boot;
+    }
+#endif
     g_env = m3_NewEnvironment();
     g_rt = m3_NewRuntime(g_env, 1024 * 1024, NULL);
     if (!g_env || !g_rt) { free(bytes); e1_core_unload(); snprintf(err, errn, "wasm3 init failed"); return 0; }
@@ -581,6 +660,7 @@ int e1_core_load(const char *path, char *err, size_t errn)
             snprintf(err, errn, "export %s signature", FN[i].name); goto fail;
         }
     }
+common_boot:
     C0(F_INITIALIZE);
     ver = C0(F_VERSION);
     if (ver != 1) { snprintf(err, errn, "rfm1_version=%u", ver); goto fail; }
@@ -591,7 +671,7 @@ int e1_core_load(const char *path, char *err, size_t errn)
         int32_t want = i < NLAYOUT ? E1_LAYOUT[i] : -1;
         if (v != want) { snprintf(err, errn, "layout[%d]=%d want %d", i, v, want); goto fail; }
     }
-    memsz = m3_GetMemorySize(g_rt);
+    memsz = memsize();
     if (!in_mem(desc, sizeof(e1_desc_w32)) || rd32(desc + 0) != E1_ABI) {
         snprintf(err, errn, "bad descriptor"); goto fail;
     }
@@ -675,8 +755,13 @@ int e1_core_load(const char *path, char *err, size_t errn)
         else
             fprintf(stderr, "e1-core: alsa_thread failed\n");
     }
-    fprintf(stderr, "e1-core: loaded %s (id=%s mem=%uB flash=%uB alsa=%s 48k fifo=%d)\n",
-            path, g_core_id, memsz, g_flash_size, g_pcm ? "on" : "off", g_sched_fifo);
+    fprintf(stderr, "e1-core: loaded %s (id=%s mem=%uB flash=%uB alsa=%s 48k fifo=%d %s)\n",
+            path, g_core_id, memsz, g_flash_size, g_pcm ? "on" : "off", g_sched_fifo,
+#ifdef E1_AOT
+            g_aot_on ? "AOT" : "wasm3");
+#else
+            "wasm3");
+#endif
     return 1;
 fail:
     if (g_err[0] && err && errn) snprintf(err, errn, "%s", g_err);
