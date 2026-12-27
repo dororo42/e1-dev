@@ -302,16 +302,47 @@ static int link_imports(void)
     return 1;
 }
 
+static volatile int g_flash_writing = 0;
+struct flash_job { char path[640]; uint32_t n; uint8_t *data; };
+static void *flash_writer(void *arg)
+{
+    struct flash_job *j = (struct flash_job *)arg;
+    FILE *f = fopen(j->path, "wb");
+    if (f) { (void)fwrite(j->data, 1, j->n, f); fclose(f); }
+    free(j->data);
+    free(j);
+    g_flash_writing = 0;
+    return NULL;
+}
+/* Never block the real-time core thread on SD-card I/O (1 MiB write ~300-600 ms). */
+static void save_flash_async(void)
+{
+    struct flash_job *j;
+    uint32_t ptr;
+    pthread_t t;
+    if (!g_flash_size || !g_flash_path[0] || g_flash_writing) return;
+    ptr = C0(F_FLASH);
+    if (!ptr || !in_mem(ptr, g_flash_size)) return;
+    j = (struct flash_job *)malloc(sizeof *j);
+    if (!j) return;
+    j->data = (uint8_t *)malloc(g_flash_size);
+    if (!j->data) { free(j); return; }
+    memcpy(j->data, memp(NULL) + ptr, g_flash_size);
+    j->n = g_flash_size;
+    snprintf(j->path, sizeof j->path, "%s", g_flash_path);
+    g_flash_writing = 1;
+    if (pthread_create(&t, NULL, flash_writer, j) != 0) {
+        free(j->data); free(j); g_flash_writing = 0;
+    } else
+        pthread_detach(t);
+}
 static void save_flash(void)
 {
-    if (!g_flash_size || !g_flash_path[0] || !in_mem(0, 0)) return;
+    if (!g_flash_size || !g_flash_path[0]) return;
     uint32_t ptr = C0(F_FLASH);
     if (!ptr || !in_mem(ptr, g_flash_size)) return;
     FILE *f = fopen(g_flash_path, "wb");
-    if (f) {
-        (void)fwrite(memp(NULL) + ptr, 1, g_flash_size, f);
-        fclose(f);
-    }
+    if (f) { (void)fwrite(memp(NULL) + ptr, 1, g_flash_size, f); fclose(f); }
 }
 
 static void *core_thread(void *arg)
@@ -409,7 +440,7 @@ static void *core_thread(void *arg)
                     pthread_mutex_unlock(&g_lock);
                 }
             }
-            if (ms && ms % 5000 == 0 && C0(F_FLASH_DIRTY)) save_flash();
+            if (ms && ms % 5000 == 0 && C0(F_FLASH_DIRTY)) save_flash_async();
             ms++;
         }
         next.tv_sec = start.tv_sec + (time_t)(ms / 1000u);
