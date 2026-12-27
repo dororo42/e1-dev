@@ -2683,3 +2683,10 @@ sh: write error: Device or resource busy
 - 隐藏原文件 `#paramsContainer`（GAIN/TONE/LEVEL/MIX 推子行）、`#fxChainContainer`（6 方格行）与 FX 标签；在原位插入 `#fwname`：由 `?name=` 传入当前固件名，居中显示 + RGB 分离 glitch 抖动。
 - `index.html` 预览位以 `<iframe id="matrix">` 载入 `/matrix-te.html?name=<固件名>`，仅对无上游缩略图（使用本地 8bit Logo 的 37 项）显示；C 增加 `GET /matrix-te.html`，targets.conf 与 LICENSES.txt 同步。
 - 真机校验：iframe/src、隐藏两行、glitch、离线化全通过；CI `52054856634` 全绿。设备 `e1-remotefm1=92e93fde`、`index.html=d0b666cc`、`matrix-te.html=953cddb5`。
+
+## 2026-12-27 · Install 标签失败根因与最终 UI 收敛（tree f21ea69）
+
+- **Install 失败根因**：此前合并目录只给已安装项补 `download`，55 个未安装项无 `download.url`，所以点安装/更新tag 必然失败；现用上游 RemoteFM1FW release 313 个资产为全部 336 项补齐下载链接与 SHA-256（未安装 251 项中 233 项可装），列表 `Install` 标签只计入可安装项。
+- 面板状态删除【更新固件】（保留【停止】【固件项目】）；蓝牙标题去掉「（SMC-PAD · 参考 drummed）」；Matrix TE 预览增加父页面居中 glitch 名称覆盖层 `#mxname`（AMB-1 等无缩略图固件必显示名称），iframe 加 `pointer-events:none` 保证面板按键透传；补回误删的 wheel 兜底。
+- 发声说明：`POST /firmware` 会加载已安装的 `fw/<id>.rfm1` 真核心并自动播放（不是后台测试），按【停止】即结束引擎与音频；残余卡顿来自 RK3308 wasm3 解释器算力上限（`step_us≈1000µs`，长时仍累积 xrun）。
+- 真机校验：336 目录/313 下载、无 updcur/参考文字、mxname 与 wheel 全通过；CI `52058095188` 全绿。设备 `index.html=91a73829`、`catalog.json=e41ffa6f`。
