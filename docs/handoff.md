@@ -2654,3 +2654,12 @@ sh: write error: Device or resource busy
 - 固件列表行去掉缩略图（仅名称/版本/作者/状态徽章/安装或更新按钮）；移除「缩略图雪碧图」导入行与处理器。
 - 「缩略图雪碧图」释义：把 66 张上游缩略图与 37 张本地 8bit 帝国 Logo 拼成 `tiles.png`/`logos.png` 两张大图，配 `catalog.json` 坐标以单文件部署；不是单张缩略图，列表去图后已不再在页面使用（服务端 `/library/tiles` 与静态路由保留）。
 - CI `52036405648` 全绿，Python 169 项、QtTest `29+5 passed`；设备 `index.html=12e11210`。
+
+## 2026-12-27 · E1 接入真实 .rfm1 核心（wasm3）与音频卡顿修复（tree 62465d3+）
+
+- `remote-fm1/e1_core.c`：E1 侧 `.rfm1` 核心宿主，wasm3 v0.5.0（FM1VST `b76c291a` 内置 MIT 源码）解析/链接/编译，ABI 6 布局校验、WASI 导入、`options/init/tick/frame/idle/audio` 设备时钟与 flash 持久化；`e1_remotefm1.c` 在启动时及 `POST /firmware` 时加载 `fw/<id>.rfm1`，面板 LCD（BE RGB565）直接喂入现有 TILES/SSE，按键/旋钮/BLE MIDI 转发到核心。无 `.rfm1` 时回退演示面板。
+- CI 在 arm64 Ubuntu 16.04 容器编译 12 个 wasm3 源文件 + `e1_core.c` + ALSA（`libasound2-dev`，`-O3`，glibc≤2.26 门禁）。
+- 设备目录合并 140 项（63 基础 + 85 已安装 `.rfm1` + 80 个上游下载链接），`【固件项目】`按钮打开当前固件 `site/source/repo` 页面。
+- 音频卡顿根因与修复：① 44.1kHz→`default` 触发 `plug+speexrate_medium+softvol+dmix`（硬件 48kHz）软件重采样 → 改为 C 线性重采样直出 48000Hz；② dmix 固定 4096 帧仅 85ms 缓冲 → 直开 `hw:7,0,0` loopback 设 24576 帧（0.5s）深缓冲、非阻塞写入、核心线程 `SCHED_FIFO`；③ wasm3 `-O2`→`-O3` 使 `step_us` 从 19190µs 降至 ~1119µs；④ 播放期周期写 1MB flash 造成 300–800ms 尖峰 → 仅卸载时保存；⑤ xrun 恢复限速（100ms）。`/status` 增加 `core/xruns/step_us/max_us/audio_us/slow/max_ms/fifo`，网页性能不足时提示。
+- 真机 E2E：`386dx` 连续 10s `xruns=0`、`decode_errs=0`、`step_us=1119µs`、`audio_us=8µs`、`fifo=1`；`cs1` 从 1233 xrun/8s 降至 13；`386dx/a22/amb` 切换与按键转发正常；SSE 真实画面帧 27822 hex。CI `52040790142`、`52045383412`、`52049729702` 全绿，Python 169 项、QtTest `29+5 passed`。
+- 设备最终：`e1-remotefm1=e1b07f32`、`index.html=b17fdcbc`、`catalog.json=a33e45ee`。**RK3308 wasm3 解释器算力有上限**：`386dx` 可实时无 xrun，个别重核心（cs1/dinghyfw）`step_us>1ms` 仍偶发 xrun，网页会显示性能不足提示，需选轻量固件或更快的原生核心方案。
