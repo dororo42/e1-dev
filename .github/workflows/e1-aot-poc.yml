@@ -1,0 +1,32 @@
+name: E1 AOT PoC (wasm2c generated C)
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/e1-aot-poc.yml'
+
+jobs:
+  gen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build wasm2c
+        run: |
+          set -eu
+          git clone --depth 1 https://github.com/WebAssembly/wabt.git /tmp/wabt
+          cmake -S /tmp/wabt -B /tmp/wabt/build -DBUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/wabt/build --target wasm2c -j4
+      - name: Generate C for amb-1.3.3.rfm1
+        run: |
+          set -eu
+          mkdir -p /tmp/aot
+          curl -fsSL --retry 3 'https://github.com/Quixotic7/RemoteFM1FW/releases/download/current/amb-1.3.3.rfm1' -o /tmp/aot/amb.rfm1
+          sha256sum /tmp/aot/amb.rfm1
+          /tmp/wabt/build/wasm2c --no-debug-names -o /tmp/aot/amb.c /tmp/aot/amb.rfm1
+          cp /tmp/wabt/wasm2c/wasm-rt.h /tmp/wabt/wasm2c/wasm-rt-impl.c /tmp/wabt/wasm2c/wasm-rt-impl.h /tmp/aot/
+          ls -lh /tmp/aot
+          grep -n 'wasm_rt_.*_t\|WASM_RT_IMPORT\|w2c_' /tmp/aot/amb.h | head -40
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e1-aot-gen
+          path: /tmp/aot/*
