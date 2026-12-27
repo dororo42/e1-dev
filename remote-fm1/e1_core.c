@@ -128,6 +128,64 @@ static pthread_t g_thread;
 static int g_thread_on = 0;
 static volatile int g_run = 0;
 static snd_pcm_t *g_pcm;
+#define RB_FRAMES 16384
+static int16_t g_rb[RB_FRAMES * 2];
+static uint32_t g_rb_head, g_rb_tail, g_rb_silence, g_rb_drops;
+static pthread_mutex_t g_rb_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t g_alsa_thread;
+static int g_alsa_thread_on;
+
+static void rb_push(const int16_t *frames, int n)
+{
+    if (!g_alsa_thread_on) return;
+    pthread_mutex_lock(&g_rb_lock);
+    uint32_t h = g_rb_head, t = g_rb_tail;
+    uint32_t used = (h + RB_FRAMES - t) % RB_FRAMES;
+    if (used + (uint32_t)n > RB_FRAMES) {
+        t = (h + (uint32_t)n) % RB_FRAMES;   /* drop oldest, never block the core */
+        g_rb_drops++;
+    }
+    for (int i = 0; i < n; i++)
+        memcpy(&g_rb[((h + (uint32_t)i) % RB_FRAMES) * 2], &frames[i * 2], 4);
+    g_rb_head = (h + (uint32_t)n) % RB_FRAMES;
+    g_rb_tail = t;
+    pthread_mutex_unlock(&g_rb_lock);
+}
+static int rb_pop(int16_t *out, int want)
+{
+    pthread_mutex_lock(&g_rb_lock);
+    uint32_t h = g_rb_head, t = g_rb_tail;
+    uint32_t used = (h + RB_FRAMES - t) % RB_FRAMES;
+    int n = want < (int)used ? want : (int)used;
+    for (int i = 0; i < n; i++)
+        memcpy(&out[i * 2], &g_rb[((t + (uint32_t)i) % RB_FRAMES) * 2], 4);
+    g_rb_tail = (t + (uint32_t)n) % RB_FRAMES;
+    pthread_mutex_unlock(&g_rb_lock);
+    return n;
+}
+/* Dedicated ALSA consumer: only copies from the ring, never runs wasm3. */
+static void *alsa_thread(void *arg)
+{
+    struct sched_param sp;
+    int16_t blk[512 * 2];
+    (void)arg;
+    memset(&sp, 0, sizeof sp);
+    sp.sched_priority = 22;
+    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0)
+        (void)setpriority(PRIO_PROCESS, 0, -16);
+    while (g_run && g_pcm) {
+        int n = rb_pop(blk, 512);
+        if (n < 512) {
+            memset(blk + n * 2, 0, (size_t)(512 - n) * 4);
+            g_rb_silence++;
+        }
+        int rc = snd_pcm_writei(g_pcm, blk, 512);
+        if (rc == -EAGAIN) { (void)snd_pcm_wait(g_pcm, 50); continue; }
+        if (rc == -EPIPE) { g_xruns++; (void)snd_pcm_prepare(g_pcm); }
+        else if (rc < 0) { g_xruns++; (void)snd_pcm_recover(g_pcm, rc, 1); }
+    }
+    return NULL;
+}
 static uint32_t g_xruns;
 static uint64_t g_last_xrun_ms;
 static uint64_t g_step_us_sum, g_audio_us_sum;
@@ -416,23 +474,13 @@ static void *core_thread(void *arg)
                     int n = resample_44100_48000(in_blk, E1_BLOCK, out_blk,
                                                  (int)(sizeof out_blk / 4));
                     struct timespec a0, a1;
-                    clock_gettime(CLOCK_MONOTONIC, &a0);
-                    int rc = snd_pcm_writei(g_pcm, out_blk, (snd_pcm_uframes_t)n);
-                    clock_gettime(CLOCK_MONOTONIC, &a1);
-                    int64_t au = (int64_t)(a1.tv_sec - a0.tv_sec) * 1000000 +
-                                 (a1.tv_nsec - a0.tv_nsec) / 1000;
-                    if (au > 0) g_audio_us_sum += (uint64_t)au;
-                    if (rc == -EAGAIN) {
-                        /* buffer full: no xrun, just skip this block */
-                    } else if (rc < 0) {
-                        if (ms >= g_last_xrun_ms + 100) {
-                            g_xruns++;
-                            g_last_xrun_ms = ms;
-                        }
-                        if (rc == -EPIPE) (void)snd_pcm_prepare(g_pcm);
-                        else (void)snd_pcm_recover(g_pcm, rc, 1);
-                    }
-                }
+                clock_gettime(CLOCK_MONOTONIC, &a0);
+                rb_push(out_blk, n);
+                clock_gettime(CLOCK_MONOTONIC, &a1);
+                int64_t au = (int64_t)(a1.tv_sec - a0.tv_sec) * 1000000 +
+                             (a1.tv_nsec - a0.tv_nsec) / 1000;
+                if (au > 0) g_audio_us_sum += (uint64_t)au;
+            }
                 frames_done += E1_BLOCK;
                 if (g_err[0]) break;
             }
@@ -473,6 +521,7 @@ void e1_core_unload(void)
 {
     g_run = 0;
     if (g_thread_on) { pthread_join(g_thread, NULL); g_thread_on = 0; }
+    if (g_alsa_thread_on) { pthread_join(g_alsa_thread, NULL); g_alsa_thread_on = 0; }
     if (g_pcm) { snd_pcm_close(g_pcm); g_pcm = NULL; }
     /* m3_FreeRuntime frees every loaded module; never call m3_FreeModule here. */
     if (g_rt) { m3_FreeRuntime(g_rt); g_rt = NULL; }
@@ -604,6 +653,14 @@ int e1_core_load(const char *path, char *err, size_t errn)
     snap_writes = 0;
     pthread_mutex_unlock(&g_lock);
 
+    g_rb_head = g_rb_tail = g_rb_silence = g_rb_drops = 0;
+    g_last_xrun_ms = 0;
+    if (g_pcm) {
+        if (pthread_create(&g_alsa_thread, NULL, alsa_thread, NULL) == 0)
+            g_alsa_thread_on = 1;
+        else
+            fprintf(stderr, "e1-core: alsa_thread failed\n");
+    }
     g_run = 1;
     if (pthread_create(&g_thread, NULL, core_thread, NULL) != 0) {
         g_run = 0; snprintf(err, errn, "pthread_create failed"); goto fail;
@@ -620,10 +677,13 @@ fail:
 
 const char *e1_core_id(void) { return g_core_id; }
 uint32_t e1_core_xruns(void) { return g_xruns; }
+uint32_t e1_core_ring_silence(void) { return g_rb_silence; }
+uint32_t e1_core_ring_drops(void) { return g_rb_drops; }
 void e1_core_stats(uint32_t *avg_us, uint32_t *max_us, uint32_t *audio_avg_us,
                    uint32_t *slow, uint32_t *max_at_ms, int *fifo,
                    uint32_t *tick_us, uint32_t *frame_us, uint32_t *waudio_us,
-                   uint32_t *tick_n, uint32_t *frame_n, uint32_t *audio_n)
+                   uint32_t *tick_n, uint32_t *frame_n, uint32_t *audio_n,
+                   uint32_t *silence, uint32_t *drops)
 {
     uint32_t n = g_step_count ? g_step_count : 1;
     if (avg_us) *avg_us = (uint32_t)(g_step_us_sum / n);
@@ -638,6 +698,8 @@ void e1_core_stats(uint32_t *avg_us, uint32_t *max_us, uint32_t *audio_avg_us,
     if (tick_n) *tick_n = g_step_count;
     if (frame_n) *frame_n = (uint32_t)(g_step_count / 33 + 1);
     if (audio_n) *audio_n = (uint32_t)(g_step_count * 44100 / 1000 / E1_BLOCK + 1);
+    if (silence) *silence = g_rb_silence;
+    if (drops) *drops = g_rb_drops;
 }
 
 void e1_core_get_panel(uint16_t lcd[E1_LCD_W * E1_LCD_H], uint8_t led[E1_NCOL][E1_NLINE],
