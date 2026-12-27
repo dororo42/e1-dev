@@ -210,22 +210,25 @@ jobs:
               } > /out/E1_DRUMD_BUILD_MANIFEST.txt
             '
 
-      - name: Generate wasm2c C for AMB-1 AOT PoC
+      - name: Generate wasm2c C for AOT cores
         run: |
           set -eu
           git clone --depth 1 https://github.com/WebAssembly/wabt.git /tmp/wabt
           cmake -S /tmp/wabt -B /tmp/wabt/build -DBUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release
           cmake --build /tmp/wabt/build --target wasm2c -j4
           mkdir -p "$GITHUB_WORKSPACE/aot"
-          curl -fsSL --retry 3 'https://github.com/Quixotic7/RemoteFM1FW/releases/download/current/amb-1.3.3.rfm1' -o "$GITHUB_WORKSPACE/aot/amb.rfm1"
-          sha256sum "$GITHUB_WORKSPACE/aot/amb.rfm1"
-          /tmp/wabt/build/wasm2c --no-debug-names -o "$GITHUB_WORKSPACE/aot/amb.c" "$GITHUB_WORKSPACE/aot/amb.rfm1"
-          # Use char[] func-type constants so GCC accepts static elem-segment initializers.
-          sed -i \
-            -e 's/^#define FUNC_TYPE_DECL_EXTERN_T(x) extern const char\* const x/#define FUNC_TYPE_DECL_EXTERN_T(x) extern const char x[]/' \
-            -e 's/^#define FUNC_TYPE_EXTERN_T(x) const char\* const x/#define FUNC_TYPE_EXTERN_T(x) const char x[]/' \
-            -e 's/^#define FUNC_TYPE_T(x) static const char\* const x/#define FUNC_TYPE_T(x) static const char x[]/' \
-            "$GITHUB_WORKSPACE/aot/amb.c"
+          for id in amb 386dx cs1 dinghyfw sloop3; do
+            url=$(curl -fsSL --retry 3 'https://api.github.com/repos/Quixotic7/RemoteFM1FW/releases/latest' \
+              | python3 -c 'import json,sys; a=json.load(sys.stdin)["assets"]; print(next((x["browser_download_url"] for x in a if x["name"].startswith(sys.argv[1]+"-") and x["name"].endswith(".rfm1")), ""))' "$id")
+            [ -n "$url" ] || { echo "no asset for $id"; continue; }
+            curl -fsSL --retry 3 "$url" -o "$GITHUB_WORKSPACE/aot/$id.rfm1"
+            /tmp/wabt/build/wasm2c --no-debug-names -o "$GITHUB_WORKSPACE/aot/$id.c" "$GITHUB_WORKSPACE/aot/$id.rfm1"
+            sed -i \
+              -e 's/^#define FUNC_TYPE_DECL_EXTERN_T(x) extern const char\* const x/#define FUNC_TYPE_DECL_EXTERN_T(x) extern const char x[]/' \
+              -e 's/^#define FUNC_TYPE_EXTERN_T(x) const char\* const x/#define FUNC_TYPE_EXTERN_T(x) const char x[]/' \
+              -e 's/^#define FUNC_TYPE_T(x) static const char\* const x/#define FUNC_TYPE_T(x) static const char x[]/' \
+              "$GITHUB_WORKSPACE/aot/$id.c"
+          done
           cp /tmp/wabt/wasm2c/wasm-rt.h /tmp/wabt/wasm2c/wasm-rt-impl.c /tmp/wabt/wasm2c/wasm-rt-impl.h /tmp/wabt/wasm2c/wasm-rt-impl-tableops.inc /tmp/wabt/wasm2c/wasm-rt-mem-impl.c /tmp/wabt/wasm2c/wasm-rt-mem-impl-helper.inc "$GITHUB_WORKSPACE/aot/"
           ls -lh "$GITHUB_WORKSPACE/aot"
 
@@ -249,15 +252,20 @@ jobs:
               for f in bind code compile core emit env exec function info module optimize parse; do
                 gcc -O3 -flto -fomit-frame-pointer -fno-stack-check -fno-stack-protector -std=gnu11 -I"$W" -c "$W/m3_$f.c" -o "/tmp/w3/m3_$f.o"
               done
-              gcc -O2 -std=gnu11 -w -I/aot -c /aot/amb.c -o /tmp/w3/amb.o
-              gcc -O2 -std=gnu11 -w -I/aot -c /aot/wasm-rt-impl.c -o /tmp/w3/wasm-rt-impl.o
-              gcc -O2 -std=gnu11 -w -I/aot -c /aot/wasm-rt-mem-impl.c -o /tmp/w3/wasm-rt-mem-impl.o
+              mkdir -p /out/aot
+              for id in amb 386dx cs1 dinghyfw sloop3; do
+                [ -f "/aot/$id.c" ] || continue
+                gcc -O2 -std=gnu11 -w -fPIC -shared -I/aot -Iremote-fm1 \
+                  -DE1_AOT_HDR=\""$id.h"\" -DE1_AOT_TYPE=w2c_$id -DE1_AOT_PREFIX=w2c_$id \
+                  -o "/out/aot/$id.so" \
+                  "/aot/$id.c" remote-fm1/e1_aot_mod.c /aot/wasm-rt-impl.c /aot/wasm-rt-mem-impl.c -lm
+              done
               CFLAGS="-O3 -flto -fomit-frame-pointer -std=gnu11 -Wall -Wextra -D_GNU_SOURCE"
-              gcc $CFLAGS -DE1_AOT -I/aot -I/rfm/host/include -I/rfm/proto -I/rfm/firmware/src -I"$W" \
-                -o /out/e1-remotefm1 \
+              gcc $CFLAGS -DE1_AOT -Iremote-fm1 -I/rfm/host/include -I/rfm/proto -I/rfm/firmware/src -I"$W" \
+                -rdynamic -o /out/e1-remotefm1 \
                 remote-fm1/e1_remotefm1.c remote-fm1/e1_core.c /tmp/w3/*.o \
                 /rfm/host/src/screen.c /rfm/host/src/codec.c /rfm/host/src/tiles_ref.c \
-                -lasound -lm -lpthread
+                -lasound -lm -lpthread -ldl
               file /out/e1-remotefm1
               readelf -h /out/e1-remotefm1 | grep -E "Machine:|Type:"
               maxv=$(objdump -T /out/e1-remotefm1 | grep -o "GLIBC_[0-9.]*" | sed "s/GLIBC_//" | sort -V | tail -1)
@@ -296,6 +304,13 @@ jobs:
           sha256sum e1ftpd e1webd e1rs drumd e1-remotefm1 > SHA256SUMS
           sha256sum -c SHA256SUMS
           ls -l
+
+      - name: Upload AOT modules
+        uses: actions/upload-artifact@v4
+        with:
+          name: e1-aot-so
+          path: artifact/aot/*.so
+          if-no-files-found: error
 
       - name: Upload aarch64 binaries
         uses: actions/upload-artifact@v4

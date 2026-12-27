@@ -118,54 +118,109 @@ static const struct { const char *name; int nargs, nret; } FN[F_N] = {
     {"rfm1_flash_dirty",0,1}, {"rfm1_flash_sync",0,1}
 };
 #ifdef E1_AOT
-#include "amb.h"
-static w2c_amb g_aot;
-static struct w2c_wasi__snapshot__preview1 { int unused; } g_wasi;
+#include <dlfcn.h>
+#include "e1_aot_api.h"
+static void *g_aot_lib;
+static const e1_aot_vtable_t *g_aot_vt;
+static void *g_aot_inst;
 static int g_aot_on;
-u32 w2c_wasi__snapshot__preview1_clock_time_get(struct w2c_wasi__snapshot__preview1 *inst,
-                                               u32 id, u64 precision, u32 out)
+static struct w2c_wasi__snapshot__preview1 { int unused; } g_wasi;
+
+static uint32_t aot_memsize(void) { return g_aot_vt ? g_aot_vt->memsize(g_aot_inst) : 0; }
+static uint32_t aot_call(int f, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
 {
-    (void)inst; (void)id; (void)precision;
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    uint64_t ns = (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
-    if ((uint64_t)out + 8u <= g_aot.w2c_memory.size)
-        memcpy(g_aot.w2c_memory.data + out, &ns, 8);
-    return 0;
+    return g_aot_vt ? g_aot_vt->call(g_aot_inst, f, a0, a1, a2, a3) : 0;
 }
 static uint8_t *aot_memp(uint32_t *size)
 {
-    if (size) *size = (uint32_t)g_aot.w2c_memory.size;
-    return g_aot.w2c_memory.data;
+    return g_aot_vt ? g_aot_vt->mem(g_aot_inst, size) : NULL;
 }
-static uint32_t aot_memsize(void) { return (uint32_t)g_aot.w2c_memory.size; }
-static uint32_t aot_call(int f, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
+/* Host WASI imports exported via -rdynamic for wasm2c AOT .so modules. */
+uint32_t w2c_wasi__snapshot__preview1_clock_time_get(struct w2c_wasi__snapshot__preview1 *inst,
+                                                    uint32_t id, uint64_t precision, uint32_t out)
 {
-    (void)a2; (void)a3;
-    switch (f) {
-    case F_INITIALIZE: w2c_amb_0x5Finitialize(&g_aot); return 0;
-    case F_VERSION: return w2c_amb_rfm1_version(&g_aot);
-    case F_GET: return w2c_amb_rfm1_get(&g_aot, a0);
-    case F_LAYOUT: return w2c_amb_rfm1_layout(&g_aot, a0);
-    case F_ALLOC: return w2c_amb_rfm1_alloc(&g_aot, a0);
-    case F_FREE: w2c_amb_rfm1_free(&g_aot, a0); return 0;
-    case F_OPTIONS: w2c_amb_rfm1_options(&g_aot, a0, a1, a2, a3); return 0;
-    case F_BOOT_OPTIONS: return w2c_amb_rfm1_boot_options(&g_aot, a0, a1, a2);
-    case F_INIT: w2c_amb_rfm1_init(&g_aot, a0); return 0;
-    case F_TICK: w2c_amb_rfm1_tick(&g_aot, a0); return 0;
-    case F_FRAME: w2c_amb_rfm1_frame(&g_aot); return 0;
-    case F_IDLE: w2c_amb_rfm1_idle(&g_aot); return 0;
-    case F_AUDIO: w2c_amb_rfm1_audio(&g_aot, a0, a1); return 0;
-    case F_MIDI_IN: return w2c_amb_rfm1_midi_in(&g_aot, a0);
-    case F_MIDI_OUT_TAKE: return w2c_amb_rfm1_midi_out_take(&g_aot, a0);
-    case F_HALTED: return w2c_amb_rfm1_halted(&g_aot);
-    case F_SHUTDOWN: w2c_amb_rfm1_shutdown(&g_aot); return 0;
-    case F_FLASH_STAGE: return w2c_amb_rfm1_flash_stage(&g_aot, a0, a1);
-    case F_FLASH: return w2c_amb_rfm1_flash(&g_aot);
-    case F_FLASH_DIRTY: return w2c_amb_rfm1_flash_dirty(&g_aot);
-    case F_FLASH_SYNC: return w2c_amb_rfm1_flash_sync(&g_aot);
-    default: return 0;
+    (void)inst; (void)id; (void)precision;
+    struct timespec t;
+    uint32_t sz = 0;
+    uint8_t *m = aot_memp(&sz);
+    if (!m || (uint64_t)out + 8u > sz) return 28;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    uint64_t ns = (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+    memcpy(m + out, &ns, 8);
+    return 0;
+}
+uint32_t w2c_wasi__snapshot__preview1_fd_write(struct w2c_wasi__snapshot__preview1 *inst,
+                                              uint32_t fd, uint32_t iovs, uint32_t niov, uint32_t nwritten)
+{
+    (void)inst;
+    uint32_t sz = 0, total = 0;
+    uint8_t *m = aot_memp(&sz);
+    if (fd != 1 && fd != 2) return 8;
+    if (!m) return 28;
+    for (uint32_t i = 0; i < niov; i++) {
+        uint32_t p, n;
+        if ((uint64_t)iovs + 8u * i + 8u > sz) return 28;
+        memcpy(&p, m + iovs + 8u * i, 4);
+        memcpy(&n, m + iovs + 8u * i + 4, 4);
+        if ((uint64_t)p + n > sz) return 28;
+        total += n;
     }
+    if ((uint64_t)nwritten + 4u <= sz) memcpy(m + nwritten, &total, 4);
+    return 0;
+}
+uint32_t w2c_wasi__snapshot__preview1_fd_read(struct w2c_wasi__snapshot__preview1 *inst,
+                                             uint32_t fd, uint32_t iovs, uint32_t niov, uint32_t nread)
+{
+    (void)inst; (void)fd; (void)iovs; (void)niov; (void)nread; return 8;
+}
+uint32_t w2c_wasi__snapshot__preview1_fd_close(struct w2c_wasi__snapshot__preview1 *inst, uint32_t fd)
+{
+    (void)inst; (void)fd; return 8;
+}
+uint32_t w2c_wasi__snapshot__preview1_fd_seek(struct w2c_wasi__snapshot__preview1 *inst,
+                                             uint32_t fd, uint64_t off, uint32_t whence, uint32_t out)
+{
+    (void)inst; (void)fd; (void)off; (void)whence; (void)out; return 8;
+}
+uint32_t w2c_wasi__snapshot__preview1_random_get(struct w2c_wasi__snapshot__preview1 *inst,
+                                                uint32_t buf, uint32_t n)
+{
+    (void)inst; (void)buf; (void)n; return 8;
+}
+void w2c_wasi__snapshot__preview1_proc_exit(struct w2c_wasi__snapshot__preview1 *inst, uint32_t code)
+{
+    (void)inst;
+    snprintf(g_err, sizeof g_err, "proc_exit %u", code);
+    g_run = 0;
+}
+static void aot_close(void)
+{
+    if (g_aot_vt && g_aot_inst) g_aot_vt->free(g_aot_inst);
+    g_aot_inst = NULL;
+    g_aot_vt = NULL;
+    g_aot_on = 0;
+    if (g_aot_lib) { dlclose(g_aot_lib); g_aot_lib = NULL; }
+}
+static int aot_open(const char *path)
+{
+    const char *base = strrchr(path, '/');
+    char sp[512], id[128] = "", *dot;
+    const e1_aot_vtable_t *(*get_vt)(void);
+    base = base ? base + 1 : path;
+    snprintf(id, sizeof id, "%s", base);
+    dot = strrchr(id, '.'); if (dot) *dot = 0;
+    dot = strrchr(id, '-'); if (dot) *dot = 0;  /* strip -<version> */
+    snprintf(sp, sizeof sp, "/mnt/sdcard/e1-linux/e1web/remotefm1/aot/%s.so", id);
+    g_aot_lib = dlopen(sp, RTLD_NOW);
+    if (!g_aot_lib) return 0;
+    get_vt = (const e1_aot_vtable_t *(*)(void))dlsym(g_aot_lib, "e1_aot_vtable");
+    if (!get_vt || !(g_aot_vt = get_vt()) || g_aot_vt->abi != 1) {
+        aot_close(); return 0;
+    }
+    g_aot_inst = g_aot_vt->instantiate(&g_wasi);
+    if (!g_aot_inst) { aot_close(); return 0; }
+    g_aot_on = 1;
+    return 1;
 }
 #endif
 
@@ -609,7 +664,7 @@ void e1_core_unload(void)
     g_mod = NULL;
     if (g_env) { m3_FreeEnvironment(g_env); g_env = NULL; }
 #ifdef E1_AOT
-    if (g_aot_on) { wasm2c_amb_free(&g_aot); wasm_rt_free(); g_aot_on = 0; }
+    aot_close();
 #endif
     free(g_wasm_bytes); g_wasm_bytes = NULL;
     memset(g_fn, 0, sizeof g_fn);
@@ -641,14 +696,7 @@ int e1_core_load(const char *path, char *err, size_t errn)
     if (memcmp(bytes, "\0asm", 4) != 0) { free(bytes); snprintf(err, errn, "not wasm"); return 0; }
 
 #ifdef E1_AOT
-    if (strstr(path, "/amb.rfm1")) {
-        free(bytes);
-        wasm_rt_init();
-        memset(&g_aot, 0, sizeof g_aot);
-        wasm2c_amb_instantiate(&g_aot, &g_wasi);
-        g_aot_on = 1;
-        goto common_boot;
-    }
+    if (aot_open(path)) { free(bytes); goto common_boot; }
 #endif
     g_env = m3_NewEnvironment();
     g_rt = m3_NewRuntime(g_env, 1024 * 1024, NULL);
