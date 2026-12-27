@@ -2690,3 +2690,9 @@ sh: write error: Device or resource busy
 - 面板状态删除【更新固件】（保留【停止】【固件项目】）；蓝牙标题去掉「（SMC-PAD · 参考 drummed）」；Matrix TE 预览增加父页面居中 glitch 名称覆盖层 `#mxname`（AMB-1 等无缩略图固件必显示名称），iframe 加 `pointer-events:none` 保证面板按键透传；补回误删的 wheel 兜底。
 - 发声说明：`POST /firmware` 会加载已安装的 `fw/<id>.rfm1` 真核心并自动播放（不是后台测试），按【停止】即结束引擎与音频；残余卡顿来自 RK3308 wasm3 解释器算力上限（`step_us≈1000µs`，长时仍累积 xrun）。
 - 真机校验：336 目录/313 下载、无 updcur/参考文字、mxname 与 wheel 全通过；CI `52058095188` 全绿。设备 `index.html=91a73829`、`catalog.json=e41ffa6f`。
+
+## 2026-12-27 · 主页五主题切换（tree 8560b44）
+
+- 页头标题行最右侧新增 `#themeBtn`（`margin-left:auto`），按钮显示当前主题名，点击循环切换：**深色 → 8bit → 赛博朋克 → 黑客帝国 → 浅色**，选择持久化到 `localStorage['e1_rfm_theme']`。
+- 五个 `:root[data-theme=...]` 变量组覆盖 `--window/--surface/--raised/--well/--border/--text/--row-text/--muted/--accent/--on-accent/--accent-soft` 与 `color-scheme`；8bit/黑客帝国使用等宽字体与直角像素边框，赛博朋克加霓虹描边。
+- 真机校验：按钮位于页头最右、五主题与持久化全通过；CI `52058831975` 全绿。设备 `index.html=6c9b5255`。
