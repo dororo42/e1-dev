@@ -2758,3 +2758,10 @@ sh: write error: Device or resource busy
 - **按 202612271723 报告核实后调整方向**：E1 并不跑浏览器/QML 预览（浏览器在手机/PC），但 E1 在 0 SSE 客户端时仍每 66ms 做 TILES 编码；新增 `POST /preview mode=headless|tiles` 与 `g_headless`，无客户端或显式无头时跳过 TILES 编码；MIDI FIFO 音符范围 52..67 扩至 52..79（覆盖 27 键核心）。
 - **阶段 B wasm2c AOT PoC 成功**：CI 用 WABT `wasm2c` 生成 `amb.c`（修 GCC `FUNC_TYPE_T` 宏为 `char[]`、补 `wasm-rt-impl-tableops.inc` 与 `wasm-rt-mem-impl.c`），`e1_core.c` 以 `#ifdef E1_AOT` 接入 AOT 后端，其余 ring buffer/ALSA/面板逻辑完全复用。真机 `AMB-1`：`AOT` 加载、`step_us=466µs`（wasm3 约 1755µs，≈3.8× 提速）、`waudio_us=383µs`、`xruns=0`、`slow=0`、`silence=444`。
 - CI `52091211652` 全绿，设备 `e1-remotefm1=43696eb2`。下一步：把 wasm2c AOT 扩展到更多/全部核心。
+
+## 2026-12-27 · 自定义路径安装 + 当前状态评估（tree 6173232）
+
+- 新增 `POST /library/fw/path`：接受 `X-E1-Fw-Path`（仅允许 `/mnt/sdcard/` 或 `/tmp/` 下普通文件，≤15MB，拒绝 `..`）、可选 `X-E1-Fw-Id`（缺省按文件名去扩展名与 `-<version>` 派生）、`X-E1-Fw-Version`/`X-E1-Fw-SHA256`；复用 `install_fw_bytes()` 原子写入 + `.meta` + 热重载。
+- 网页新增「自定义路径」输入框与【按路径安装】：E1 本地路径走 `/library/fw/path`，`http(s)://` URL 走浏览器下载 + `/library/fw`（支持 CORS 镜像）；固件可不在目录中，也可用来为 `Catalog` 条目手动指定下载链接。
+- 真机验证：`/tmp/custom-demo.rfm1` → 安装为 `customdemo`，`/library/state` 出现该条目；CI `52097082496` 全绿，设备 `e1-remotefm1=1643f956`、`index.html=9309baeb`。
+- 当前状态仍可继续优化：① 降低 AMB-1 AOT 的静音补偿比例（调优 ALSA 消费线程优先级/ring 预取）；② 将 wasm2c AOT 从 AMB-1 扩展到更多核心（注册表 + 独立 `.so` + 补齐 WASI 导入）；③ 针对 `Catalog` 条目解析各项目 `repo/release` 自动补下载；④ 如需稳定演奏，USB Host MIDI 或原生 BLE GATT 客户端替换 shell/awk 桥。
