@@ -204,19 +204,25 @@ class HandoverGuardTests(unittest.TestCase):
                 ' '.join('%s=%s' % (k, _q(v)) for k, v in env.items()), _q(script))],
                 check=False, timeout=60)
             self.assertEqual(proc.returncode, 0)
-            # The guard is detached (setsid) so it cannot be waited on; with
-            # gap=0 the rounds finish in milliseconds, so poll for quiescence.
-            seen, stable = -1, 0
-            for _ in range(40):
-                now = _read_count(counter)
-                if now == seen:
-                    stable += 1
-                    if stable >= 3:
+            # The guard is detached (setsid) so it cannot be waited on.  It now
+            # logs "handover guard complete" when its loop finishes; waiting for
+            # that marker is deterministic under load, where counter-quiescence
+            # raced with slow child startup / slow rounds and truncated counts.
+            if skip:
+                time.sleep(1.0)
+                return _read_count(counter)
+            logf = pathlib.Path(tmp, 'log')
+            deadline = time.time() + 25
+            done = False
+            while time.time() < deadline:
+                try:
+                    if 'handover guard complete' in logf.read_text():
+                        done = True
                         break
-                else:
-                    stable = 0
-                    seen = now
-                time.sleep(0.1)
+                except OSError:
+                    pass
+                time.sleep(0.05)
+            self.assertTrue(done, 'detached guard never reported completion')
             return _read_count(counter)
 
     def test_first_two_rounds_are_unconditional(self):

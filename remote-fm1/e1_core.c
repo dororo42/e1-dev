@@ -249,8 +249,13 @@ static void rb_push(const int16_t *frames, int n)
         t = (h + (uint32_t)n) % RB_FRAMES;   /* drop oldest, never block the core */
         g_rb_drops++;
     }
-    for (int i = 0; i < n; i++)
-        memcpy(&g_rb[((h + (uint32_t)i) % RB_FRAMES) * 2], &frames[i * 2], 4);
+    uint32_t first = RB_FRAMES - h;
+    if ((uint32_t)n <= first)
+        memcpy(&g_rb[h * 2], frames, (size_t)n * 4);
+    else {
+        memcpy(&g_rb[h * 2], frames, (size_t)first * 4);
+        memcpy(g_rb, frames + first * 2, (size_t)(n - (int)first) * 4);
+    }
     g_rb_head = (h + (uint32_t)n) % RB_FRAMES;
     g_rb_tail = t;
     pthread_mutex_unlock(&g_rb_lock);
@@ -261,8 +266,11 @@ static int rb_pop(int16_t *out, int want)
     uint32_t h = g_rb_head, t = g_rb_tail;
     uint32_t used = (h + RB_FRAMES - t) % RB_FRAMES;
     int n = want < (int)used ? want : (int)used;
-    for (int i = 0; i < n; i++)
-        memcpy(&out[i * 2], &g_rb[((t + (uint32_t)i) % RB_FRAMES) * 2], 4);
+    uint32_t first = RB_FRAMES - t;
+    uint32_t c1 = (uint32_t)n <= first ? (uint32_t)n : first;
+    memcpy(out, &g_rb[t * 2], (size_t)c1 * 4);
+    if ((uint32_t)n > c1)
+        memcpy(out + c1 * 2, g_rb, (size_t)((uint32_t)n - c1) * 4);
     g_rb_tail = (t + (uint32_t)n) % RB_FRAMES;
     pthread_mutex_unlock(&g_rb_lock);
     return n;
@@ -340,10 +348,13 @@ static uint8_t *g_wasm_bytes;   /* wasm3 keeps pointers into the module bytes un
 /* Host input pending (written by the HTTP/MIDI thread, consumed by the core thread). */
 static uint32_t p_keys, p_buttons, p_keys_tap, p_buttons_tap;
 static int32_t p_enc[E1_NENC], p_master = -1;
-/* Panel snapshot for the HTTP thread (lcd is already BE RGB565). */
+/* Panel snapshot for the HTTP thread (lcd is already BE RGB565).
+ * g_snap_want gates the 115 KB copy: without an SSE viewer (headless or no
+ * clients) the core thread must not pay for it every 66 ms. */
 static uint16_t snap_lcd[E1_LCD_W * E1_LCD_H];
 static uint8_t snap_led[E1_NCOL][E1_NLINE], snap_play;
 static uint32_t snap_writes;
+static volatile int g_snap_want = 0;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static uint32_t memsize(void)
@@ -626,7 +637,7 @@ static void *core_thread(void *arg)
                 if (du > 5000) g_slow_steps++;
                 if (du > g_step_us_max) { g_step_us_max = (uint32_t)du; g_max_ms = ms; }
             }
-            if (ms % 66 == 0) {
+            if (g_snap_want && ms % 66 == 0) {
                 uint32_t cur = rd32(p + __builtin_offsetof(e1_panel_t, lcd_writes));
                 if (cur != snap_writes) {
                     pthread_mutex_lock(&g_lock);
@@ -668,6 +679,9 @@ void e1_core_unload(void)
     g_flash_path[0] = 0;
     g_flash_size = 0;
     snap_writes = 0;
+    g_snap_want = 0;
+    ls_step_us = ls_audio_us = ls_tick_us = ls_frame_us = ls_waudio_us = 0;
+    ls_count = 0; ls_slow = 0;
 }
 
 int e1_core_load(const char *path, char *err, size_t errn)
@@ -833,27 +847,53 @@ const char *e1_core_id(void) { return g_core_id; }
 uint32_t e1_core_xruns(void) { return g_xruns; }
 uint32_t e1_core_ring_silence(void) { return g_rb_silence; }
 uint32_t e1_core_ring_drops(void) { return g_rb_drops; }
+/* Windowed stats: averages cover only the steps since the previous call, so
+ * /status keeps reflecting current behaviour after long uptimes (lifetime
+ * averages diluted every spike).  max/slow reset per window as well. */
+static uint64_t ls_step_us, ls_audio_us, ls_tick_us, ls_frame_us, ls_waudio_us;
+static uint32_t ls_count, ls_slow;
+
 void e1_core_stats(uint32_t *avg_us, uint32_t *max_us, uint32_t *audio_avg_us,
                    uint32_t *slow, uint32_t *max_at_ms, int *fifo,
                    uint32_t *tick_us, uint32_t *frame_us, uint32_t *waudio_us,
                    uint32_t *tick_n, uint32_t *frame_n, uint32_t *audio_n,
                    uint32_t *silence, uint32_t *drops)
 {
-    uint32_t n = g_step_count ? g_step_count : 1;
-    if (avg_us) *avg_us = (uint32_t)(g_step_us_sum / n);
+    uint32_t dn = g_step_count - ls_count;
+    uint32_t n = dn ? dn : 1;
+    if (avg_us) *avg_us = (uint32_t)((g_step_us_sum - ls_step_us) / n);
     if (max_us) *max_us = g_step_us_max;
-    if (audio_avg_us) *audio_avg_us = (uint32_t)(g_audio_us_sum / n);
-    if (slow) *slow = g_slow_steps;
+    if (audio_avg_us) *audio_avg_us = (uint32_t)((g_audio_us_sum - ls_audio_us) / n);
+    if (slow) *slow = g_slow_steps - ls_slow;
     if (max_at_ms) *max_at_ms = g_max_ms;
     if (fifo) *fifo = g_sched_fifo;
-    if (tick_us) *tick_us = (uint32_t)(g_tick_us_sum / n);
-    if (frame_us) *frame_us = (uint32_t)(g_frame_us_sum / n);
-    if (waudio_us) *waudio_us = (uint32_t)(g_waudio_us_sum / n);
-    if (tick_n) *tick_n = g_step_count;
-    if (frame_n) *frame_n = (uint32_t)(g_step_count / 33 + 1);
-    if (audio_n) *audio_n = (uint32_t)(g_step_count * 44100 / 1000 / E1_BLOCK + 1);
+    if (tick_us) *tick_us = (uint32_t)((g_tick_us_sum - ls_tick_us) / n);
+    if (frame_us) *frame_us = (uint32_t)((g_frame_us_sum - ls_frame_us) / n);
+    if (waudio_us) *waudio_us = (uint32_t)((g_waudio_us_sum - ls_waudio_us) / n);
+    if (tick_n) *tick_n = dn;
+    if (frame_n) *frame_n = dn / 50 + 1;
+    if (audio_n) *audio_n = dn * 44100 / 1000 / E1_BLOCK + 1;
     if (silence) *silence = g_rb_silence;
     if (drops) *drops = g_rb_drops;
+    ls_step_us = g_step_us_sum; ls_audio_us = g_audio_us_sum;
+    ls_tick_us = g_tick_us_sum; ls_frame_us = g_frame_us_sum;
+    ls_waudio_us = g_waudio_us_sum;
+    ls_count = g_step_count; ls_slow = g_slow_steps;
+    g_step_us_max = 0;
+}
+
+/* Lightweight freshness check for the HTTP loop: no 115 KB copy unless the
+ * caller actually wants the frame (SSE client present, not headless). */
+uint32_t e1_core_writes(void)
+{
+    if (!g_run || !g_panel_off) return 0;
+    return rd32(g_panel_off + __builtin_offsetof(e1_panel_t, lcd_writes));
+}
+
+void e1_core_set_snapshot(int on)
+{
+    g_snap_want = on;
+    if (on) snap_writes = 0;   /* force a fresh copy for the new viewer */
 }
 
 void e1_core_get_panel(uint16_t lcd[E1_LCD_W * E1_LCD_H], uint8_t led[E1_NCOL][E1_NLINE],

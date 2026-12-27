@@ -49,6 +49,8 @@ void e1_core_stats(uint32_t *avg_us, uint32_t *max_us, uint32_t *audio_avg_us,
                    uint32_t *silence, uint32_t *drops);
 void e1_core_get_panel(uint16_t lcd[240 * 240], uint8_t led[11][4],
                        uint8_t *play_green, uint32_t *writes);
+uint32_t e1_core_writes(void);
+void e1_core_set_snapshot(int on);
 void e1_core_set_key(int k, int down);
 void e1_core_set_button(int b, int down);
 void e1_core_set_enc(int e, int delta);
@@ -259,7 +261,9 @@ static void emit_tiles(void *ctx, const uint8_t *body, uint32_t n, int last)
 
 static int write_all(int fd, const char *p, size_t n)
 {
-    time_t deadline = time(NULL) + 10;
+    /* Short deadline: a stalled SSE client must not starve the MIDI/encode
+     * loop (one slow browser used to be able to block this thread 10 s). */
+    time_t deadline = time(NULL) + 2;
     while (n > 0) {
         ssize_t w = write(fd, p, n);
         if (w < 0) {
@@ -715,8 +719,9 @@ static void handle_event(const char *body)
             e1_core_set_master(atoi(val));
         }
     }
-    fprintf(stderr, "e1-remotefm1: event body=[%s] key=%d val=%d events=%u\n",
-            body, n, v, g_events);
+    (void)n; (void)v;
+    /* No per-event stderr write: key/knob streams hit this dozens per
+     * second and the log lives on SD; g_events is the observable counter. */
 }
 
 /* Extract a single header value into out (case-insensitive header name). */
@@ -1041,7 +1046,18 @@ static void handle_client(client_t *c)
         uint32_t fc = 0; uint64_t fb = 0;
         uint32_t cat_n = 0, installed = 0, updates = 0;
         const char *p;
-        library_stats(&fc, &fb, &installed, &updates);
+        /* library_stats is O(files x catalog-scan) (~344 x 600 KB strstr on
+         * the 679-entry catalog); the web re-reads it after every action, so
+         * serve a 5 s cached result. */
+        static time_t stat_at;
+        static uint32_t s_fc, s_inst, s_upd;
+        static uint64_t s_fb;
+        time_t now = time(NULL);
+        if (now - stat_at >= 5 || g_catalog_len == 0) {
+            library_stats(&s_fc, &s_fb, &s_inst, &s_upd);
+            stat_at = now;
+        }
+        fc = s_fc; fb = s_fb; installed = s_inst; updates = s_upd;
         for (p = g_catalog; p && *p; p++) if (strncmp(p, "\"id\"", 4) == 0) cat_n++;
         {
             char out[320];
@@ -1235,15 +1251,21 @@ int main(void)
             port, g_web_dir, g_fw_id);
 
     while (g_running) {
-        int nfds = 0, n;
+        int nfds = 0, n, midi_slot = -1;
         pfd[nfds].fd = srv; pfd[nfds].events = POLLIN; nfds++;
+        if (midi_fd >= 0) {
+            midi_slot = nfds;
+            pfd[nfds].fd = midi_fd; pfd[nfds].events = POLLIN; nfds++;
+        }
         for (i = 0; i < MAX_CLIENTS; i++) {
             if (g_clients[i].fd < 0) continue;
             pfd[nfds].fd = g_clients[i].fd;
             pfd[nfds].events = POLLIN;
             nfds++;
         }
-        n = poll(pfd, (nfds_t)nfds, 100);
+        /* 20 ms keeps MIDI drain latency low even when the writer never
+         * triggers POLLIN (fifo open races). */
+        n = poll(pfd, (nfds_t)nfds, 20);
         if (n < 0) {
             if (errno == EINTR) continue;
             break;
@@ -1298,15 +1320,25 @@ int main(void)
                 }
             }
         }
-        read_midi_fifo(&midi_fd, &next_midi_open);
-        if (g_core_mode) {
+        if (midi_slot >= 0 && (pfd[midi_slot].revents & (POLLIN | POLLHUP | POLLERR))) {
+            if (pfd[midi_slot].revents & (POLLHUP | POLLERR)) {
+                close(midi_fd);
+                midi_fd = -1;
+                next_midi_open = time(NULL) + 1;
+            }
+            read_midi_fifo(&midi_fd, &next_midi_open);
+        } else if (midi_fd < 0)
+            read_midi_fifo(&midi_fd, &next_midi_open);   /* retry open only */
+        int sse_clients = 0;
+        for (i = 0; i < MAX_CLIENTS; i++)
+            if (g_clients[i].sse && g_clients[i].fd >= 0) sse_clients++;
+        int want_snap = g_core_mode && !g_headless && sse_clients > 0;
+        e1_core_set_snapshot(want_snap);
+        if (want_snap) {
             uint32_t w = 0;
             e1_core_get_panel(g_lcd, NULL, NULL, &w);
             if (w != g_core_writes) { g_core_writes = w; g_dirty = 1; }
         }
-        int sse_clients = 0;
-        for (i = 0; i < MAX_CLIENTS; i++)
-            if (g_clients[i].sse && g_clients[i].fd >= 0) sse_clients++;
         if (!g_headless && sse_clients > 0 && (g_dirty || rfm_screen_pending(g_enc)))
             encode_and_broadcast();
         else if (g_headless || sse_clients == 0)

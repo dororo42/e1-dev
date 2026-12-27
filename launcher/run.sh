@@ -167,6 +167,7 @@ bt_handover_guard() {
             echo "[bt] handover guard round=$i $(sh "$w/bt-up.sh" 2>&1 || :)"
             i=$((i + 1))
         done
+        echo "[bt] handover guard complete rounds=$((i - 1))"
     ' _ "$WEB" "$rounds" "$gap" "$hci" </dev/null >>"$LOG" 2>&1 &
     return 0
 }

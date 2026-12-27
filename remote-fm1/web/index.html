@@ -582,11 +582,19 @@ canvas.addEventListener('pointerup', () => { if (downKey >= 0) { sendEvent('key=
 canvas.addEventListener('pointercancel', () => { if (downKey >= 0) { sendEvent('key=' + downKey + '&down=0'); downKey = -1; } });
 {
   const es = new EventSource('/stream');
+  const HB = (() => { const t = new Int8Array(128).fill(-1);
+    for (let i = 0; i < 10; i++) t[48 + i] = i;
+    for (let i = 0; i < 6; i++) { t[65 + i] = 10 + i; t[97 + i] = 10 + i; }
+    return t; })();
   es.addEventListener('tiles', e => {
-    const hex = e.data || '', b = new Uint8Array(hex.length / 2);
-    for (let i = 0; i < b.length; i++) b[i] = parseInt(hex.substr(i * 2, 2), 16);
+    const hex = e.data || '', b = new Uint8Array(hex.length >> 1);
+    for (let i = 0; i < b.length; i++)
+      b[i] = (HB[hex.charCodeAt(i << 1)] << 4) | HB[hex.charCodeAt((i << 1) + 1)];
     applyTiles(b);
   });
+  /* Hidden tab: tell E1 to stop TILES encoding entirely; resume on return. */
+  document.addEventListener('visibilitychange', () =>
+    post('/preview', document.hidden ? 'mode=headless' : 'mode=tiles'));
   es.addEventListener('error', () => { $('conn').textContent = '重连中…'; });
   setInterval(() => fetch('/status').then(r => r.json()).then(d => {
     let perf = '';
