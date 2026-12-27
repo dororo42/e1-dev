@@ -2647,3 +2647,10 @@ sh: write error: Device or resource busy
 - 列表行点选调用 `POST /firmware id=<id>` 切换当前固件（行内安装/更新按钮 `stopPropagation`），当前行高亮并同步页头状态与面板版本显示。
 - 固件库更新（同步 feeds、更新全部、手动导入、日志）仍在列表下方；滚轮、蓝牙模块、8bit Logo 与 `e1*` 样式隔离保持。
 - 真机 E2E：单页结构与标签顺序、amb↔fizz 切换、SSE 11040 hex、设备提供 JS 解码 `frames=1/errs=0/painted_px=57600`；CI `52034875981` 全绿，Python 169 项、QtTest `29+5 passed`。设备 `index.html=47b5845f`。
+
+## 2026-12-27 · 面板按钮收敛与列表去缩略图（tree bc01a7b）
+
+- E1 面板状态三按钮同一行且等宽：【停止】置首（原「停止引擎」）、【更新固件】（原「更新当前固件」）、【安装新固件】。
+- 固件列表行去掉缩略图（仅名称/版本/作者/状态徽章/安装或更新按钮）；移除「缩略图雪碧图」导入行与处理器。
+- 「缩略图雪碧图」释义：把 66 张上游缩略图与 37 张本地 8bit 帝国 Logo 拼成 `tiles.png`/`logos.png` 两张大图，配 `catalog.json` 坐标以单文件部署；不是单张缩略图，列表去图后已不再在页面使用（服务端 `/library/tiles` 与静态路由保留）。
+- CI `52036405648` 全绿，Python 169 项、QtTest `29+5 passed`；设备 `index.html=12e11210`。
