@@ -223,10 +223,18 @@ static void *alsa_thread(void *arg)
     int16_t blk[512 * 2];
     (void)arg;
     memset(&sp, 0, sizeof sp);
-    sp.sched_priority = 22;
+    sp.sched_priority = 20;
     if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0)
         (void)setpriority(PRIO_PROCESS, 0, -14);
     while (g_run && g_pcm) {
+        /* Pace writes to the hardware clock: never burst-fill the whole hw buffer
+         * (that would drain the ring in one shot and substitute silence). */
+        snd_pcm_sframes_t delay = 0;
+        if (snd_pcm_delay(g_pcm, &delay) == 0 && delay > 4096) {
+            struct timespec sl = {0, 5000000};
+            nanosleep(&sl, NULL);
+            continue;
+        }
         int n = rb_pop(blk, 512);
         /* Short grace before substituting silence: core may be in a catch-up burst. */
         for (int retry = 0; n < 512 && retry < 4 && g_run; retry++) {
@@ -489,7 +497,7 @@ static void *core_thread(void *arg)
     {
         struct sched_param sp;
         memset(&sp, 0, sizeof sp);
-        sp.sched_priority = 20;
+        sp.sched_priority = 22;
         g_sched_fifo = (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0);
         if (!g_sched_fifo) (void)setpriority(PRIO_PROCESS, 0, -15);
     }
@@ -714,7 +722,7 @@ common_boot:
     if (snd_pcm_open(&g_pcm, "hw:7,0,0", SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) == 0) {
         snd_pcm_hw_params_t *hw;
         unsigned int rate = 48000;
-        snd_pcm_uframes_t period = 4096, buffer = 65536;
+        snd_pcm_uframes_t period = 4096, buffer = 16384;
         snd_pcm_hw_params_alloca(&hw);
         if (snd_pcm_hw_params_any(g_pcm, hw) < 0 ||
             snd_pcm_hw_params_set_access(g_pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED) < 0 ||
