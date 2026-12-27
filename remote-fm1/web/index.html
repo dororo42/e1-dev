@@ -285,10 +285,18 @@ async function installFw(f, btn) {
   const label = '安装 ' + (f.name || f.id) + ' ' + (f.version || '');
   $('libmsg').textContent = label + ' …'; log(label);
   try {
-    const r = await fetch(f.download.url);
-    if (!r.ok) throw new Error('download HTTP ' + r.status);
-    if (g_cancel_update) return;
-    const buf = await r.arrayBuffer();
+    const urls = [f.download.url, f.download.upstream_url].filter((u,i,a)=>u && a.indexOf(u)===i);
+    let buf = null, lastErr = '';
+    for (const u of urls) {
+      try {
+        const r = await fetch(u);
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        if (g_cancel_update) return;
+        buf = await r.arrayBuffer();
+        break;
+      } catch (e) { lastErr = u + ': ' + e; }
+    }
+    if (!buf) throw new Error(lastErr || 'no download');
     const digest = await sha256Hex(buf);
     if (f.download.sha256 && digest && digest !== f.download.sha256.toLowerCase())
       throw new Error('sha256 mismatch');
