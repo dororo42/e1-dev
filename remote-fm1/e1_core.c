@@ -26,6 +26,7 @@
 #include "wasm3.h"
 #include "m3_api_defs.h"
 #include "m3_env.h"
+#include "e1_aot_api.h"
 
 
 #define E1_LCD_W 240
@@ -127,7 +128,6 @@ static volatile int g_run = 0;
 
 #ifdef E1_AOT
 #include <dlfcn.h>
-#include "e1_aot_api.h"
 static void *g_aot_lib;
 static const e1_aot_vtable_t *g_aot_vt;
 static void *g_aot_inst;
