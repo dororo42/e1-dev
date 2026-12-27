@@ -2738,3 +2738,9 @@ sh: write error: Device or resource busy
 - **阶段 B（根治 PoC）**：**WAMR AOT 或 wasm2c 交叉编译**（CI 预编 arm64 原生码，复用 WASI + ABI 6 导入），先只验证 `amb-1.3.3.rfm1`：`step_us<1000µs`、5 分钟 `xrun=0`；成功再扩展到 313 资产。原生 core 移植仅作 AOT 失败后的兜底。
 - **阶段 C（隔离与 ALSA 澄清）**：确认是否停掉 pid 633 直出 `hw:0,0`（需同时接音量）或继续 loopback `hw:7,0,0`；BLE 桥原生化可选。
 - **阶段 D（验收）**：1/8/16/32 键和弦 5/30 分钟压测（`.rfm1` 无 polyphony 参数，用 `POST /event` 多键模拟），记录 `xruns/step_us/render_max/CPU`，保留 `remotefmctl.sh stop` + 备份 SHA256 回滚。
+
+## 2026-12-27 · 阶段 A 完成：核心与 ALSA ring buffer 解耦（tree d514963）
+
+- `e1_core.c` 新增 16384 帧 ring buffer 与独立 SCHED_FIFO(20) ALSA 消费线程，核心线程 SCHED_FIFO(22) 只渲染并 `rb_push`；ALSA 欠载时补静音并计 `silence`，满环丢最旧并计 `drops`，`/status` 暴露 `silence/drops`。预填充 4096 帧（85ms）后再启动消费线程。
+- 真机 20s：`386dx step_us=938µs/xruns=0/drops=0/silence=775`；`AMB-1 step_us=1755µs/xruns=0/drops=0/silence=1301`。相比阶段 A 前（`AMB-1 xruns=19/10s`），**xrun 风暴已消除**，代价是核心算力不足时以静音替代爆音；AMB-1 仍需阶段 B（WAMR AOT / wasm2c）根治。
+- CI `52078455556` 全绿，设备 `e1-remotefm1=68345595`。
