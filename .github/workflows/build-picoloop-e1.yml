@@ -220,6 +220,12 @@ jobs:
           curl -fsSL --retry 3 'https://github.com/Quixotic7/RemoteFM1FW/releases/download/current/amb-1.3.3.rfm1' -o "$GITHUB_WORKSPACE/aot/amb.rfm1"
           sha256sum "$GITHUB_WORKSPACE/aot/amb.rfm1"
           /tmp/wabt/build/wasm2c --no-debug-names -o "$GITHUB_WORKSPACE/aot/amb.c" "$GITHUB_WORKSPACE/aot/amb.rfm1"
+          # Use char[] func-type constants so GCC accepts static elem-segment initializers.
+          sed -i \
+            -e 's/^#define FUNC_TYPE_DECL_EXTERN_T(x) extern const char\* const x/#define FUNC_TYPE_DECL_EXTERN_T(x) extern const char x[]/' \
+            -e 's/^#define FUNC_TYPE_EXTERN_T(x) const char\* const x/#define FUNC_TYPE_EXTERN_T(x) const char x[]/' \
+            -e 's/^#define FUNC_TYPE_T(x) static const char\* const x/#define FUNC_TYPE_T(x) static const char x[]/' \
+            "$GITHUB_WORKSPACE/aot/amb.c"
           cp /tmp/wabt/wasm2c/wasm-rt.h /tmp/wabt/wasm2c/wasm-rt-impl.c /tmp/wabt/wasm2c/wasm-rt-impl.h "$GITHUB_WORKSPACE/aot/"
           ls -lh "$GITHUB_WORKSPACE/aot"
 
