@@ -41,6 +41,7 @@
 int e1_core_load(const char *path, char *err, size_t errn);
 void e1_core_unload(void);
 const char *e1_core_id(void);
+uint32_t e1_core_xruns(void);
 void e1_core_get_panel(uint16_t lcd[240 * 240], uint8_t led[11][4],
                        uint8_t *play_green, uint32_t *writes);
 void e1_core_set_key(int k, int down);
@@ -899,9 +900,9 @@ static void handle_client(client_t *c)
         for (i = 0; i < MAX_CLIENTS; i++) if (g_clients[i].sse && g_clients[i].fd >= 0) cc++;
         snprintf(out, sizeof out,
             "{\"ok\":true,\"running\":1,\"clients\":%d,\"frames\":%u,\"events\":%u,"
-            "\"decode_errs\":%u,\"pending\":%u,\"firmware\":\"%s\",\"core\":\"%s\"}\n",
+            "\"decode_errs\":%u,\"pending\":%u,\"firmware\":\"%s\",\"core\":\"%s\",\"xruns\":%u}\n",
             cc, g_frames_sent, g_events, g_decode_errs, rfm_screen_pending(g_enc), g_fw_id,
-            g_core_mode ? e1_core_id() : "demo");
+            g_core_mode ? e1_core_id() : "demo", g_core_mode ? e1_core_xruns() : 0u);
         write_resp(c->fd, 200, "application/json", out);
         goto done;
     }

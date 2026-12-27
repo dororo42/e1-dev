@@ -14,6 +14,8 @@
 #include <alsa/asoundlib.h>
 #include <errno.h>
 #include <pthread.h>
+#include <sched.h>
+#include <sys/resource.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -126,6 +128,32 @@ static pthread_t g_thread;
 static int g_thread_on = 0;
 static volatile int g_run = 0;
 static snd_pcm_t *g_pcm;
+static uint32_t g_xruns;
+static int16_t g_res_prev_l, g_res_prev_r;
+
+/* Cheap 44100 -> 48000 stereo linear resampler: avoids ALSA's speexrate_medium
+ * plug chain on E1 (default -> plug/softvol/dmix -> loopback at 48 kHz). */
+static int resample_44100_48000(const int16_t *in, int n_in, int16_t *out, int out_cap)
+{
+    int n_out = (int)((int64_t)n_in * 48000 / 44100);
+    if (n_out > out_cap) n_out = out_cap;
+    for (int o = 0; o < n_out; o++) {
+        double pos = (double)o * 44100.0 / 48000.0;
+        int i = (int)pos;
+        double t = pos - i;
+        int16_t l0 = i < n_in ? in[2 * i] : g_res_prev_l;
+        int16_t r0 = i < n_in ? in[2 * i + 1] : g_res_prev_r;
+        int16_t l1 = (i + 1 < n_in) ? in[2 * (i + 1)] : g_res_prev_l;
+        int16_t r1 = (i + 1 < n_in) ? in[2 * (i + 1) + 1] : g_res_prev_r;
+        out[2 * o]     = (int16_t)(l0 + (l1 - l0) * t);
+        out[2 * o + 1] = (int16_t)(r0 + (r1 - r0) * t);
+    }
+    if (n_in > 0) {
+        g_res_prev_l = in[2 * (n_in - 1)];
+        g_res_prev_r = in[2 * (n_in - 1) + 1];
+    }
+    return n_out;
+}
 static uint8_t *g_wasm_bytes;   /* wasm3 keeps pointers into the module bytes until unload */
 
 /* Host input pending (written by the HTTP/MIDI thread, consumed by the core thread). */
@@ -286,61 +314,85 @@ static void save_flash(void)
 
 static void *core_thread(void *arg)
 {
-    struct timespec next;
+    struct timespec start, next;
     uint32_t ms = 0;
     uint64_t frames_done = 0;
+    int16_t in_blk[E1_BLOCK * 2], out_blk[E1_BLOCK * 3];
     (void)arg;
-    clock_gettime(CLOCK_MONOTONIC, &next);
+    {
+        struct sched_param sp;
+        memset(&sp, 0, sizeof sp);
+        sp.sched_priority = 20;
+        if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0)
+            (void)setpriority(PRIO_PROCESS, 0, -15);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    next = start;
     while (g_run && !g_err[0]) {
-        /* Apply host input between entry points (ABI threading contract). */
-        pthread_mutex_lock(&g_lock);
-        uint32_t keys = p_keys, buttons = p_buttons, kt = p_keys_tap, bt = p_buttons_tap;
-        int32_t enc[E1_NENC]; memcpy(enc, p_enc, sizeof enc);
-        int32_t master = p_master;
-        p_keys_tap = p_buttons_tap = 0;
-        memset(p_enc, 0, sizeof p_enc);
-        pthread_mutex_unlock(&g_lock);
-        uint32_t p = g_panel_off;
-        wr32(p + __builtin_offsetof(e1_panel_t, keys), keys);
-        wr32(p + __builtin_offsetof(e1_panel_t, buttons), buttons);
-        wr32(p + __builtin_offsetof(e1_panel_t, keys_tap), kt);
-        wr32(p + __builtin_offsetof(e1_panel_t, buttons_tap), bt);
-        for (int i = 0; i < E1_NENC; i++)
-            wr32(p + __builtin_offsetof(e1_panel_t, enc) + 4u * i, (uint32_t)enc[i]);
-        if (master >= 0) wr32(p + __builtin_offsetof(e1_panel_t, master), (uint32_t)master);
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        int64_t elapsed = (int64_t)(now.tv_sec - start.tv_sec) * 1000 +
+                          (now.tv_nsec - start.tv_nsec) / 1000000;
+        if (elapsed < 0) elapsed = 0;
+        /* Catch up to real device time (bounded so a long stall cannot spiral). */
+        if ((int64_t)ms + 20 < elapsed) ms = (uint32_t)(elapsed - 20);
+        while (g_run && !g_err[0] && (int64_t)ms <= elapsed) {
+            /* Apply host input between entry points (ABI threading contract). */
+            pthread_mutex_lock(&g_lock);
+            uint32_t keys = p_keys, buttons = p_buttons, kt = p_keys_tap, bt = p_buttons_tap;
+            int32_t enc[E1_NENC]; memcpy(enc, p_enc, sizeof enc);
+            int32_t master = p_master;
+            p_keys_tap = p_buttons_tap = 0;
+            memset(p_enc, 0, sizeof p_enc);
+            pthread_mutex_unlock(&g_lock);
+            uint32_t p = g_panel_off;
+            wr32(p + __builtin_offsetof(e1_panel_t, keys), keys);
+            wr32(p + __builtin_offsetof(e1_panel_t, buttons), buttons);
+            wr32(p + __builtin_offsetof(e1_panel_t, keys_tap), kt);
+            wr32(p + __builtin_offsetof(e1_panel_t, buttons_tap), bt);
+            for (int i = 0; i < E1_NENC; i++)
+                wr32(p + __builtin_offsetof(e1_panel_t, enc) + 4u * i, (uint32_t)enc[i]);
+            if (master >= 0) wr32(p + __builtin_offsetof(e1_panel_t, master), (uint32_t)master);
 
-        C1(F_TICK, ms);
-        if (ms % 15 == 0) C0(F_FRAME);
-        else C0(F_IDLE);
-        if (g_err[0]) break;
-
-        /* Audio: one 128-frame block for each block due at 44100 Hz. */
-        while (frames_done + E1_BLOCK <= (uint64_t)(ms + 1u) * E1_FS / 1000u) {
-            C2(F_AUDIO, g_audio_off, E1_BLOCK);
-            if (g_pcm && in_mem(g_audio_off, E1_BLOCK * 4u)) {
-                int16_t blk[E1_BLOCK * 2];
-                memcpy(blk, memp(NULL) + g_audio_off, sizeof blk);
-                int rc = snd_pcm_writei(g_pcm, blk, E1_BLOCK);
-                if (rc == -EPIPE) (void)snd_pcm_prepare(g_pcm);
-            }
-            frames_done += E1_BLOCK;
+            C1(F_TICK, ms);
+            if (ms % 15 == 0) C0(F_FRAME);
+            else C0(F_IDLE);
             if (g_err[0]) break;
-        }
-        /* Snapshot panel for the HTTP thread every ~33 ms. */
-        if (ms % 33 == 0) {
-            uint32_t cur = rd32(p + __builtin_offsetof(e1_panel_t, lcd_writes));
-            if (cur != snap_writes) {
-                pthread_mutex_lock(&g_lock);
-                memcpy(snap_lcd, memp(NULL) + p + __builtin_offsetof(e1_panel_t, lcd), sizeof snap_lcd);
-                memcpy(snap_led, memp(NULL) + p + __builtin_offsetof(e1_panel_t, led), sizeof snap_led);
-                snap_play = *((uint8_t *)(memp(NULL) + p + __builtin_offsetof(e1_panel_t, led_play_green)));
-                snap_writes = cur;
-                pthread_mutex_unlock(&g_lock);
+
+            while (frames_done + E1_BLOCK <= (uint64_t)(ms + 1u) * E1_FS / 1000u) {
+                C2(F_AUDIO, g_audio_off, E1_BLOCK);
+                if (g_pcm && in_mem(g_audio_off, E1_BLOCK * 4u)) {
+                    memcpy(in_blk, memp(NULL) + g_audio_off, sizeof in_blk);
+                    int n = resample_44100_48000(in_blk, E1_BLOCK, out_blk,
+                                                 (int)(sizeof out_blk / 4));
+                    int rc = snd_pcm_writei(g_pcm, out_blk, (snd_pcm_uframes_t)n);
+                    if (rc == -EPIPE || rc == -EINTR) {
+                        g_xruns++;
+                        (void)snd_pcm_prepare(g_pcm);
+                    } else if (rc < 0) {
+                        g_xruns++;
+                        (void)snd_pcm_recover(g_pcm, rc, 1);
+                    }
+                }
+                frames_done += E1_BLOCK;
+                if (g_err[0]) break;
             }
+            if (ms % 33 == 0) {
+                uint32_t cur = rd32(p + __builtin_offsetof(e1_panel_t, lcd_writes));
+                if (cur != snap_writes) {
+                    pthread_mutex_lock(&g_lock);
+                    memcpy(snap_lcd, memp(NULL) + p + __builtin_offsetof(e1_panel_t, lcd), sizeof snap_lcd);
+                    memcpy(snap_led, memp(NULL) + p + __builtin_offsetof(e1_panel_t, led), sizeof snap_led);
+                    snap_play = *((uint8_t *)(memp(NULL) + p + __builtin_offsetof(e1_panel_t, led_play_green)));
+                    snap_writes = cur;
+                    pthread_mutex_unlock(&g_lock);
+                }
+            }
+            if (ms && ms % 5000 == 0 && C0(F_FLASH_DIRTY)) save_flash();
+            ms++;
         }
-        if (ms && ms % 5000 == 0 && C0(F_FLASH_DIRTY)) save_flash();
-        ms++;
-        next.tv_nsec += 1000000L;
+        next.tv_sec = start.tv_sec + (time_t)(ms / 1000u);
+        next.tv_nsec = start.tv_nsec + (long)(ms % 1000u) * 1000000L;
         if (next.tv_nsec >= 1000000000L) { next.tv_sec++; next.tv_nsec -= 1000000000L; }
         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
     }
@@ -450,9 +502,11 @@ int e1_core_load(const char *path, char *err, size_t errn)
     if (g_err[0]) { snprintf(err, errn, "%s", g_err); goto fail; }
     (void)memsz;
 
+    g_xruns = 0;
+    g_res_prev_l = g_res_prev_r = 0;
     if (snd_pcm_open(&g_pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0) {
         if (snd_pcm_set_params(g_pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
-                               2, E1_FS, 1, 100000) != 0) {
+                               2, 48000, 0, 300000) != 0) {
             snd_pcm_close(g_pcm); g_pcm = NULL;
         }
     }
@@ -468,7 +522,7 @@ int e1_core_load(const char *path, char *err, size_t errn)
         g_run = 0; snprintf(err, errn, "pthread_create failed"); goto fail;
     }
     g_thread_on = 1;
-    fprintf(stderr, "e1-core: loaded %s (id=%s mem=%uB flash=%uB alsa=%s)\n",
+    fprintf(stderr, "e1-core: loaded %s (id=%s mem=%uB flash=%uB alsa=%s 48k)\n",
             path, g_core_id, memsz, g_flash_size, g_pcm ? "on" : "off");
     return 1;
 fail:
@@ -478,6 +532,7 @@ fail:
 }
 
 const char *e1_core_id(void) { return g_core_id; }
+uint32_t e1_core_xruns(void) { return g_xruns; }
 
 void e1_core_get_panel(uint16_t lcd[E1_LCD_W * E1_LCD_H], uint8_t led[E1_NCOL][E1_NLINE],
                        uint8_t *play_green, uint32_t *writes)
