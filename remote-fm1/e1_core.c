@@ -138,7 +138,6 @@ static int g_alsa_thread_on;
 
 static void rb_push(const int16_t *frames, int n)
 {
-    if (!g_alsa_thread_on) return;
     pthread_mutex_lock(&g_rb_lock);
     uint32_t h = g_rb_head, t = g_rb_tail;
     uint32_t used = (h + RB_FRAMES - t) % RB_FRAMES;
@@ -661,7 +660,7 @@ int e1_core_load(const char *path, char *err, size_t errn)
     }
     g_thread_on = 1;
     /* Pre-render ~85 ms before starting the ALSA consumer to avoid initial starvation. */
-    for (int spin = 0; spin < 200000; spin++) {
+    for (int spin = 0; spin < 200; spin++) {
         uint32_t used;
         pthread_mutex_lock(&g_rb_lock);
         used = (g_rb_head + RB_FRAMES - g_rb_tail) % RB_FRAMES;
