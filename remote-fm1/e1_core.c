@@ -131,6 +131,7 @@ static snd_pcm_t *g_pcm;
 static uint32_t g_xruns;
 static uint64_t g_last_xrun_ms;
 static uint64_t g_step_us_sum, g_audio_us_sum;
+static uint64_t g_tick_us_sum, g_frame_us_sum, g_waudio_us_sum, g_idle_us_sum;
 static uint32_t g_step_count, g_step_us_max, g_slow_steps, g_max_ms;
 static int g_sched_fifo;
 static int16_t g_res_prev_l, g_res_prev_r;
@@ -391,12 +392,25 @@ static void *core_thread(void *arg)
 
             struct timespec ts0, ts1;
             clock_gettime(CLOCK_MONOTONIC, &ts0);
+            struct timespec t0, t1, t2, t3;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
             C1(F_TICK, ms);
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            g_tick_us_sum += (uint64_t)((t1.tv_sec - t0.tv_sec) * 1000000 +
+                                        (t1.tv_nsec - t0.tv_nsec) / 1000);
             if (ms % 33 == 0) C0(F_FRAME);
+            clock_gettime(CLOCK_MONOTONIC, &t2);
+            g_frame_us_sum += (uint64_t)((t2.tv_sec - t1.tv_sec) * 1000000 +
+                                         (t2.tv_nsec - t1.tv_nsec) / 1000);
             if (g_err[0]) break;
 
             while (frames_done + E1_BLOCK <= (uint64_t)(ms + 1u) * E1_FS / 1000u) {
+                struct timespec w0, w1;
+                clock_gettime(CLOCK_MONOTONIC, &w0);
                 C2(F_AUDIO, g_audio_off, E1_BLOCK);
+                clock_gettime(CLOCK_MONOTONIC, &w1);
+                g_waudio_us_sum += (uint64_t)((w1.tv_sec - w0.tv_sec) * 1000000 +
+                                              (w1.tv_nsec - w0.tv_nsec) / 1000);
                 if (g_pcm && in_mem(g_audio_off, E1_BLOCK * 4u)) {
                     memcpy(in_blk, memp(NULL) + g_audio_off, sizeof in_blk);
                     int n = resample_44100_48000(in_blk, E1_BLOCK, out_blk,
@@ -607,7 +621,9 @@ fail:
 const char *e1_core_id(void) { return g_core_id; }
 uint32_t e1_core_xruns(void) { return g_xruns; }
 void e1_core_stats(uint32_t *avg_us, uint32_t *max_us, uint32_t *audio_avg_us,
-                   uint32_t *slow, uint32_t *max_at_ms, int *fifo)
+                   uint32_t *slow, uint32_t *max_at_ms, int *fifo,
+                   uint32_t *tick_us, uint32_t *frame_us, uint32_t *waudio_us,
+                   uint32_t *tick_n, uint32_t *frame_n, uint32_t *audio_n)
 {
     uint32_t n = g_step_count ? g_step_count : 1;
     if (avg_us) *avg_us = (uint32_t)(g_step_us_sum / n);
@@ -616,6 +632,12 @@ void e1_core_stats(uint32_t *avg_us, uint32_t *max_us, uint32_t *audio_avg_us,
     if (slow) *slow = g_slow_steps;
     if (max_at_ms) *max_at_ms = g_max_ms;
     if (fifo) *fifo = g_sched_fifo;
+    if (tick_us) *tick_us = (uint32_t)(g_tick_us_sum / n);
+    if (frame_us) *frame_us = (uint32_t)(g_frame_us_sum / n);
+    if (waudio_us) *waudio_us = (uint32_t)(g_waudio_us_sum / n);
+    if (tick_n) *tick_n = g_step_count;
+    if (frame_n) *frame_n = (uint32_t)(g_step_count / 33 + 1);
+    if (audio_n) *audio_n = (uint32_t)(g_step_count * 44100 / 1000 / E1_BLOCK + 1);
 }
 
 void e1_core_get_panel(uint16_t lcd[E1_LCD_W * E1_LCD_H], uint8_t led[E1_NCOL][E1_NLINE],

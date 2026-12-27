@@ -897,16 +897,17 @@ static void handle_client(client_t *c)
     if (is_status) {
         char out[320];
         int i, cc = 0;
-        uint32_t su = 0, smu = 0, sau = 0, slow = 0, mat = 0; int fifo = 0;
+        uint32_t su = 0, smu = 0, sau = 0, slow = 0, mat = 0, tu = 0, fu = 0, wu = 0, tn = 0, fn = 0, an = 0; int fifo = 0;
         for (i = 0; i < MAX_CLIENTS; i++) if (g_clients[i].sse && g_clients[i].fd >= 0) cc++;
-        if (g_core_mode) e1_core_stats(&su, &smu, &sau, &slow, &mat, &fifo);
+        if (g_core_mode) e1_core_stats(&su, &smu, &sau, &slow, &mat, &fifo, &tu, &fu, &wu, &tn, &fn, &an);
         snprintf(out, sizeof out,
             "{\"ok\":true,\"running\":1,\"clients\":%d,\"frames\":%u,\"events\":%u,"
             "\"decode_errs\":%u,\"pending\":%u,\"firmware\":\"%s\",\"core\":\"%s\",\"xruns\":%u,"
-            "\"step_us\":%u,\"max_us\":%u,\"audio_us\":%u,\"slow\":%u,\"max_ms\":%u,\"fifo\":%d}\n",
+            "\"step_us\":%u,\"max_us\":%u,\"audio_us\":%u,\"slow\":%u,\"max_ms\":%u,\"fifo\":%d,"
+            "\"tick_us\":%u,\"frame_us\":%u,\"waudio_us\":%u,\"tick_n\":%u,\"frame_n\":%u,\"audio_n\":%u}\n",
             cc, g_frames_sent, g_events, g_decode_errs, rfm_screen_pending(g_enc), g_fw_id,
             g_core_mode ? e1_core_id() : "demo", g_core_mode ? e1_core_xruns() : 0u,
-            su, smu, sau, slow, mat, fifo);
+            su, smu, sau, slow, mat, fifo, tu, fu, wu, tn, fn, an);
         write_resp(c->fd, 200, "application/json", out);
         goto done;
     }
