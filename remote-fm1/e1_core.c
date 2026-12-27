@@ -171,9 +171,9 @@ static void *alsa_thread(void *arg)
     int16_t blk[512 * 2];
     (void)arg;
     memset(&sp, 0, sizeof sp);
-    sp.sched_priority = 22;
+    sp.sched_priority = 20;
     if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0)
-        (void)setpriority(PRIO_PROCESS, 0, -16);
+        (void)setpriority(PRIO_PROCESS, 0, -14);
     while (g_run && g_pcm) {
         int n = rb_pop(blk, 512);
         if (n < 512) {
@@ -416,7 +416,7 @@ static void *core_thread(void *arg)
     {
         struct sched_param sp;
         memset(&sp, 0, sizeof sp);
-        sp.sched_priority = 20;
+        sp.sched_priority = 22;
         g_sched_fifo = (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0);
         if (!g_sched_fifo) (void)setpriority(PRIO_PROCESS, 0, -15);
     }
@@ -655,17 +655,27 @@ int e1_core_load(const char *path, char *err, size_t errn)
 
     g_rb_head = g_rb_tail = g_rb_silence = g_rb_drops = 0;
     g_last_xrun_ms = 0;
+    g_run = 1;
+    if (pthread_create(&g_thread, NULL, core_thread, NULL) != 0) {
+        g_run = 0; snprintf(err, errn, "pthread_create failed"); goto fail;
+    }
+    g_thread_on = 1;
+    /* Pre-render ~85 ms before starting the ALSA consumer to avoid initial starvation. */
+    for (int spin = 0; spin < 200000; spin++) {
+        uint32_t used;
+        pthread_mutex_lock(&g_rb_lock);
+        used = (g_rb_head + RB_FRAMES - g_rb_tail) % RB_FRAMES;
+        pthread_mutex_unlock(&g_rb_lock);
+        if (used >= 4096) break;
+        struct timespec sl = {0, 1000000};
+        nanosleep(&sl, NULL);
+    }
     if (g_pcm) {
         if (pthread_create(&g_alsa_thread, NULL, alsa_thread, NULL) == 0)
             g_alsa_thread_on = 1;
         else
             fprintf(stderr, "e1-core: alsa_thread failed\n");
     }
-    g_run = 1;
-    if (pthread_create(&g_thread, NULL, core_thread, NULL) != 0) {
-        g_run = 0; snprintf(err, errn, "pthread_create failed"); goto fail;
-    }
-    g_thread_on = 1;
     fprintf(stderr, "e1-core: loaded %s (id=%s mem=%uB flash=%uB alsa=%s 48k fifo=%d)\n",
             path, g_core_id, memsz, g_flash_size, g_pcm ? "on" : "off", g_sched_fifo);
     return 1;
