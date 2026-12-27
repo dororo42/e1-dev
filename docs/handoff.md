@@ -2704,3 +2704,7 @@ sh: write error: Device or resource busy
 - AMB-1 性能：实测 `step_us=1684µs`、`xruns=17/8s`，帧率 15→33ms 无效（瓶颈在 tick/audio），RK3308 wasm3 解释器确实无法实时运行 AMB-1，网页「性能不足」提示准确。
 - Matrix TE 修正：MATRIX_OD 行保持原样；`#scopeName` 以 MATRIX_OD 同款字体居中覆盖在波形区中间，带 RGB 分离 glitch 动画。
 - 真机验证：fallback/404/336 目录/313 upstream_url/Matrix TE 全通过；CI `52063067809` 全绿。设备 `e1-remotefm1=6713ffed`、`index.html=f2c2d602`、`catalog.json=8e24b9c6`、`matrix-te.html=1819322c`。
+
+## 2026-12-27 · Matrix TE 名称下移 1/4 波形高度（tree f6c5733）
+
+- `#scopeName` 由 `inset:0` 改为 `left:0;right:0;top:50%;bottom:0`，名称中心由波形区 50% 下移至 75%（下移 1/4 波形区高度），保留 MATRIX_OD 同款字体与 glitch 动画；CI `52064251494` 全绿，设备 `matrix-te.html=b74da29f`。
