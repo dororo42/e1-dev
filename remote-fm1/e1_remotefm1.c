@@ -390,6 +390,30 @@ static int write_atomic(const char *name, const uint8_t *data, size_t n)
     free(path);
     return ok;
 }
+static int fw_select(const char *id);
+/* Shared firmware install: atomic write + .meta + hot-reload if active. */
+static int install_fw_bytes(const char *id, const char *fmt, const char *ver,
+                            const char *sha, const uint8_t *buf, size_t n,
+                            char *out_name, size_t out_cap)
+{
+    char name[320], mp[320], meta[320];
+    if (!safe_id(id) || n <= 8 || n > 15u * 1024u * 1024u) return 0;
+    if (strcmp(fmt, "fwsc") != 0) fmt = "rfm1";
+    snprintf(name, sizeof name, "fw/%s.%s", id, fmt);
+    if (!write_atomic(name, buf, n)) return 0;
+    if (out_name) snprintf(out_name, out_cap, "%s", name);
+    if (ver && ver[0]) {
+        snprintf(mp, sizeof mp, "fw/%s.meta", id);
+        snprintf(meta, sizeof meta,
+                 "{\"id\":\"%s\",\"version\":\"%s\",\"sha256\":\"%s\",\"bytes\":%zu}\n",
+                 id, ver, sha ? sha : "", n);
+        (void)write_atomic(mp, (const uint8_t *)meta, strlen(meta));
+    }
+    if (strcmp(id, g_fw_id) == 0 && strcmp(fmt, "rfm1") == 0)
+        (void)fw_select(id);
+    return 1;
+}
+
 
 static int fw_select(const char *id)
 {
@@ -713,7 +737,7 @@ static void handle_client(client_t *c)
     char *hdr_end, *line;
     size_t body_off, cl = 0, n;
     int is_post, is_stream, is_status, is_stop, is_fw_post, is_fw_get, is_lib_get, is_preview;
-    int is_lib_cat, is_lib_tiles, is_lib_fw, is_bt_get, is_bt_dev_get, is_bt_post;
+    int is_lib_cat, is_lib_tiles, is_lib_fw, is_lib_fw_path, is_bt_get, is_bt_dev_get, is_bt_post;
     char host[128] = "", oh[128] = "", org_hdr[256] = "";
 
     if (c->len < 4) return;
@@ -732,7 +756,8 @@ static void handle_client(client_t *c)
     is_lib_get = strncmp(line, "GET /library", 12) == 0;
     is_lib_cat = strncmp(line, "POST /library/catalog", 21) == 0;
     is_lib_tiles = strncmp(line, "POST /library/tiles", 19) == 0;
-    is_lib_fw = strncmp(line, "POST /library/fw", 16) == 0;
+    is_lib_fw = strncmp(line, "POST /library/fw", 16) == 0 && line[16] != '/';
+    is_lib_fw_path = strncmp(line, "POST /library/fw/path", 21) == 0;
     is_bt_get = strncmp(line, "GET /bt", 7) == 0;
     is_bt_dev_get = strncmp(line, "GET /bt/devices", 15) == 0;
     is_bt_post = strncmp(line, "POST /bt", 8) == 0;
@@ -811,30 +836,17 @@ static void handle_client(client_t *c)
             goto done;
         }
         if (is_lib_fw && n > 8 && n <= 15u * 1024u * 1024u) {
-            char id[FW_ID_MAX + 1] = "", fmt[16] = "", name[320];
+            char id[FW_ID_MAX + 1] = "", fmt[16] = "", name[320] = "";
+            char ver[64] = "", sha[80] = "";
             if (!get_header(c->buf, "X-E1-Fw-Id:", id, sizeof id) || !safe_id(id)) {
                 write_resp(c->fd, 400, "application/json", "{\"ok\":false,\"error\":\"bad_id\"}\n");
                 goto done;
             }
             if (!get_header(c->buf, "X-E1-Fw-Format:", fmt, sizeof fmt) || strcmp(fmt, "fwsc") != 0)
                 snprintf(fmt, sizeof fmt, "rfm1");
-            else
-                snprintf(fmt, sizeof fmt, "fwsc");
-            snprintf(name, sizeof name, "fw/%s.%s", id, fmt);
-            if (write_atomic(name, (const uint8_t *)(c->buf + body_off), n)) {
-                char ver[64] = "", sha[80] = "", mp[320], meta[256];
-                {
-                    int hv = get_header(c->buf, "X-E1-Fw-Version:", ver, sizeof ver);
-                    int hs = get_header(c->buf, "X-E1-Fw-SHA256:", sha, sizeof sha);
-                    if (hv || hs) {
-                    snprintf(mp, sizeof mp, "fw/%s.meta", id);
-                    snprintf(meta, sizeof meta, "{\"id\":\"%s\",\"version\":\"%s\",\"sha256\":\"%s\",\"bytes\":%zu}\n",
-                             id, ver, sha, n);
-                    write_atomic(mp, (const uint8_t *)meta, strlen(meta));
-                    }
-                }
-                if (strcmp(id, g_fw_id) == 0 && strcmp(fmt, "rfm1") == 0)
-                    (void)fw_select(id);   /* hot-reload active core */
+            (void)get_header(c->buf, "X-E1-Fw-Version:", ver, sizeof ver);
+            (void)get_header(c->buf, "X-E1-Fw-SHA256:", sha, sizeof sha);
+            if (install_fw_bytes(id, fmt, ver, sha, (const uint8_t *)(c->buf + body_off), n, name, sizeof name)) {
                 char out[160];
                 snprintf(out, sizeof out,
                          "{\"ok\":true,\"firmware\":\"%s\",\"file\":\"%s\",\"bytes\":%zu}\n",
@@ -842,6 +854,59 @@ static void handle_client(client_t *c)
                 write_resp(c->fd, 200, "application/json", out);
             } else {
                 write_resp(c->fd, 500, "application/json", "{\"ok\":false,\"error\":\"fw_write\"}\n");
+            }
+            goto done;
+        }
+        if (is_lib_fw_path) {
+            char path[512] = "", id[FW_ID_MAX + 1] = "", fmt[16] = "", name[320] = "";
+            char ver[64] = "", sha[80] = "", *base, *dot;
+            struct stat st;
+            uint8_t *buf;
+            size_t n;
+            FILE *f;
+            if (!get_header(c->buf, "X-E1-Fw-Path:", path, sizeof path) ||
+                (strncmp(path, "/mnt/sdcard/", 12) != 0 && strncmp(path, "/tmp/", 5) != 0) ||
+                strstr(path, "..") || stat(path, &st) != 0 || !S_ISREG(st.st_mode) ||
+                st.st_size <= 8 || st.st_size > 15u * 1024u * 1024u) {
+                write_resp(c->fd, 400, "application/json", "{\"ok\":false,\"error\":\"bad_path\"}\n");
+                goto done;
+            }
+            base = strrchr(path, '/'); base = base ? base + 1 : path;
+            if (!get_header(c->buf, "X-E1-Fw-Id:", id, sizeof id)) {
+                snprintf(id, sizeof id, "%s", base);
+                dot = strrchr(id, '.'); if (dot) *dot = 0;
+                dot = strrchr(id, '-'); if (dot) *dot = 0;  /* strip -<version> */
+            }
+            if (!safe_id(id)) {
+                write_resp(c->fd, 400, "application/json", "{\"ok\":false,\"error\":\"bad_id\"}\n");
+                goto done;
+            }
+            snprintf(fmt, sizeof fmt, "%s",
+                     strlen(base) > 5 && strcmp(base + strlen(base) - 5, ".fwsc") == 0 ? "fwsc" : "rfm1");
+            (void)get_header(c->buf, "X-E1-Fw-Version:", ver, sizeof ver);
+            (void)get_header(c->buf, "X-E1-Fw-SHA256:", sha, sizeof sha);
+            buf = (uint8_t *)malloc((size_t)st.st_size);
+            f = buf ? fopen(path, "rb") : NULL;
+            if (!f) {
+                free(buf);
+                write_resp(c->fd, 500, "application/json", "{\"ok\":false,\"error\":\"read_path\"}\n");
+                goto done;
+            }
+            n = fread(buf, 1, (size_t)st.st_size, f);
+            fclose(f);
+            if (n != (size_t)st.st_size ||
+                !install_fw_bytes(id, fmt, ver, sha, buf, n, name, sizeof name)) {
+                free(buf);
+                write_resp(c->fd, 500, "application/json", "{\"ok\":false,\"error\":\"fw_write\"}\n");
+                goto done;
+            }
+            free(buf);
+            {
+                char out[160];
+                snprintf(out, sizeof out,
+                         "{\"ok\":true,\"firmware\":\"%s\",\"file\":\"%s\",\"bytes\":%zu}\n",
+                         id, name, n);
+                write_resp(c->fd, 200, "application/json", out);
             }
             goto done;
         }
@@ -881,7 +946,7 @@ static void handle_client(client_t *c)
             }
             goto done;
         }
-        if (is_fw_post || is_lib_cat || is_lib_tiles || is_lib_fw) {
+        if (is_fw_post || is_lib_cat || is_lib_tiles || is_lib_fw || is_lib_fw_path) {
             write_resp(c->fd, 400, "application/json", "{\"ok\":false,\"error\":\"bad_request\"}\n");
             goto done;
         }

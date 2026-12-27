@@ -122,6 +122,9 @@ pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);b
       <div class="e1row"><span class="e1badge">固件 ID</span><input type="text" id="fwid" placeholder="例如 fizz">
         <span class="e1badge">格式</span><select id="fwfmt" class="e1btn"><option value="rfm1">.rfm1</option><option value="fwsc">.fwsc</option></select>
         <input type="file" id="ffw" accept=".rfm1,.fwsc,application/octet-stream"></div>
+      <div class="e1row"><span class="e1badge">自定义路径</span>
+        <input type="text" id="fwpath" placeholder="/mnt/sdcard/... 或 CORS 镜像 URL（可不在目录）">
+        <button class="e1btn" id="pathinstall">按路径安装</button></div>
       <div class="e1row"><div id="prog"><i></i></div><button class="e1btn" id="stopupd">停止</button></div>
       <div id="libmsg"></div>
       <pre id="log"></pre>
@@ -390,6 +393,34 @@ $('sync').onclick = async () => {
 };
 $('updtag').onclick = () => updateTag();
 $('stopupd').onclick = () => { g_cancel_update = true; $('libmsg').textContent = '已停止更新'; };
+$('pathinstall').onclick = async () => {
+  const p = $('fwpath').value.trim();
+  if (!p) { $('libmsg').textContent = '请填写 E1 路径或下载 URL'; return; }
+  let id = $('fwid').value.trim();
+  if (!id) {
+    const base = p.split('?')[0].split('/').pop().replace(/\.(rfm1|fwsc)$/i,'');
+    id = base.replace(/-[^-]+$/,'');
+  }
+  $('libmsg').textContent = '按路径安装 ' + p + ' …';
+  try {
+    let j;
+    if (/^https?:\/\//i.test(p)) {
+      const r = await fetch(p);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const buf = await r.arrayBuffer();
+      j = await post('/library/fw', buf, {
+        'X-E1-Fw-Id': id,
+        'X-E1-Fw-Format': p.split('?')[0].endsWith('.fwsc') ? 'fwsc' : 'rfm1'
+      });
+    } else {
+      j = await post('/library/fw/path', '', {'X-E1-Fw-Path': p, 'X-E1-Fw-Id': id});
+    }
+    $('libmsg').textContent = j.ok ? ('已按路径安装 ' + j.firmware + ' (' + j.bytes + ' B)')
+                                   : ('路径安装失败：' + (j.error || 'unknown'));
+    log('path install: ' + JSON.stringify(j));
+    if (j.ok) await loadLib();
+  } catch (e) { $('libmsg').textContent = '路径安装失败：' + e; log('path install error: ' + e); }
+};
 /* Explicit wheel fallback in case the host browser/iframe swallows native scroll. */
 window.addEventListener('wheel', e => {
   if (e.target.closest && e.target.closest('.e1liblist,pre')) return;
