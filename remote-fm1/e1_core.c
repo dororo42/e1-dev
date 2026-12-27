@@ -373,8 +373,9 @@ static void *core_thread(void *arg)
                     clock_gettime(CLOCK_MONOTONIC, &a0);
                     int rc = snd_pcm_writei(g_pcm, out_blk, (snd_pcm_uframes_t)n);
                     clock_gettime(CLOCK_MONOTONIC, &a1);
-                    g_audio_us_sum += (uint64_t)(a1.tv_sec - a0.tv_sec) * 1000000u +
-                                      (uint64_t)(a1.tv_nsec - a0.tv_nsec) / 1000u;
+                    int64_t au = (int64_t)(a1.tv_sec - a0.tv_sec) * 1000000 +
+                                 (a1.tv_nsec - a0.tv_nsec) / 1000;
+                    if (au > 0) g_audio_us_sum += (uint64_t)au;
                     if (rc == -EPIPE || rc == -EINTR) {
                         g_xruns++;
                         (void)snd_pcm_prepare(g_pcm);
@@ -388,9 +389,10 @@ static void *core_thread(void *arg)
             }
             clock_gettime(CLOCK_MONOTONIC, &ts1);
             {
-                uint64_t du = (uint64_t)(ts1.tv_sec - ts0.tv_sec) * 1000000u +
-                              (uint64_t)(ts1.tv_nsec - ts0.tv_nsec) / 1000u;
-                g_step_us_sum += du;
+                int64_t du = (int64_t)(ts1.tv_sec - ts0.tv_sec) * 1000000 +
+                             (ts1.tv_nsec - ts0.tv_nsec) / 1000;
+                if (du < 0) du = 0;
+                g_step_us_sum += (uint64_t)du;
                 g_step_count++;
                 if (du > g_step_us_max) g_step_us_max = (uint32_t)du;
             }
