@@ -353,8 +353,9 @@ void e1_core_unload(void)
     g_run = 0;
     if (g_thread_on) { pthread_join(g_thread, NULL); g_thread_on = 0; }
     if (g_pcm) { snd_pcm_close(g_pcm); g_pcm = NULL; }
-    if (g_mod) { m3_FreeModule(g_mod); g_mod = NULL; }
+    /* m3_FreeRuntime frees every loaded module; never call m3_FreeModule here. */
     if (g_rt) { m3_FreeRuntime(g_rt); g_rt = NULL; }
+    g_mod = NULL;
     if (g_env) { m3_FreeEnvironment(g_env); g_env = NULL; }
     free(g_wasm_bytes); g_wasm_bytes = NULL;
     memset(g_fn, 0, sizeof g_fn);
