@@ -226,7 +226,7 @@ jobs:
             -e 's/^#define FUNC_TYPE_EXTERN_T(x) const char\* const x/#define FUNC_TYPE_EXTERN_T(x) const char x[]/' \
             -e 's/^#define FUNC_TYPE_T(x) static const char\* const x/#define FUNC_TYPE_T(x) static const char x[]/' \
             "$GITHUB_WORKSPACE/aot/amb.c"
-          cp /tmp/wabt/wasm2c/wasm-rt.h /tmp/wabt/wasm2c/wasm-rt-impl.c /tmp/wabt/wasm2c/wasm-rt-impl.h "$GITHUB_WORKSPACE/aot/"
+          cp /tmp/wabt/wasm2c/wasm-rt.h /tmp/wabt/wasm2c/wasm-rt-impl.c /tmp/wabt/wasm2c/wasm-rt-impl.h /tmp/wabt/wasm2c/wasm-rt-impl-tableops.inc "$GITHUB_WORKSPACE/aot/"
           ls -lh "$GITHUB_WORKSPACE/aot"
 
       - name: Build e1-remotefm1 headless panel host
