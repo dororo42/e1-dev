@@ -2715,3 +2715,26 @@ sh: write error: Device or resource busy
 - 瓶颈定位：`waudio_us` 主导（`AMB-1` 原 14628µs/step、`386dx` 1595µs/step），核心是 `rfm1_audio` 在 RK3308 wasm3 解释器上的合成算力超出实时预算；`frame` 每次约 15–20ms。
 - 减负优化：`rfm1_frame` 15ms→33ms→50ms，面板 TILES 快照 33ms→66ms（15fps），非阻塞 ALSA + 1.36s 深缓冲 + SCHED_FIFO。实测 `386dx` `waudio_us 1595→554µs`、`step_us=1017µs`、`xruns=0`；`AMB-1` `waudio_us 14628→1614µs`、`step_us≈1995µs`、`xruns=19/10s`，仍约 2× 慢于实时。
 - 结论：解释器层面已压到极限；AMB-1 彻底实时需 AOT/JIT（WAMR AOT 或 wasm2c 交叉编译）或 arm64 原生核心。CI `52067924153` 全绿，设备 `e1-remotefm1=3f826715`。
+
+## 2026-12-27 · 核实外部报告并优化性能方案
+
+核实对象：`/home/doro/reports/202612271453-zhipu-按建议，重新给出可实施的详细方案，md格式-turn-2msg.md`（GLM v1.0「RemoteFM1 Core on Sogou E1：可实施优化方案」）。
+
+### 核实结论（与真机/仓库对照）
+
+| 报告论点 | 核实结果 |
+|---|---|
+| 「先换原生 ARM64 `fm1core`，停止 wasm3」 | **无现成产物**：FM1VST 仓库只有 `core-api/fm1core.h` 与 x86-64 patch，无 arm64 Linux 原生 core 源码；E1 上 313 个固件全是 `.rfm1` WASM。该步不能直接执行，需 AOT/移植 PoC。 |
+| 「ALSA `hw:0,0` 44.1kHz/512 帧」 | **与现状不符**：`hw:0,0` 由 SogouE1 loopback 守护进程 pid 633 占用，48kHz/1024/4096；我们的宿主写 `hw:7,0,0` loopback 48kHz/4096/65536（1.36s）。直开 `hw:0,0` 需停掉该守护进程并另接音量控制。 |
+| 「解释器约慢 12.5×」 | 为上游 Xeon 对原生核的参考值；实测经减负后 `386dx step_us=1017µs`（≈1× 实时、xruns=0），`AMB-1 step_us≈1995µs`（≈2× 实时）。 |
+| 「core worker + ring buffer 与 ALSA 解耦」 | **成立且未做**：当前核心线程直接非阻塞 `snd_pcm_writei`，长时仍有偶发 xrun，这是可立即落地的改进。 |
+| 「UI 限帧 ≤30fps / 无浏览器在 E1」 | **已满足**：TILES 15fps；网页在手机/PC 浏览器，E1 无浏览器。 |
+| 「BLE 用原生 C/Rust GATT 替换 shell/awk」 | 成立，当前 BLE 桥为 shell/awk/gdbus，属后续隔离项。 |
+| 「Rust 只做宿主/IO/控制，DSP 保持 C/C++」 | 认同，与当前 C 宿主 + wasm3 路线一致。 |
+
+### 优化后的分阶段方案
+
+- **阶段 A（立即，低风险）**：保留 `.rfm1` wasm3，采纳报告的解耦思想——核心线程只渲染进 **worker→ALSA ring buffer**（如 8192 帧立体声），独立高优先级 ALSA 线程只拷贝，欠载时静音/重复填充；保留 1.36s 深缓冲兜底。目标：`386dx` 5 分钟 `xruns=0`，`AMB-1` 消除 xrun 风暴并量化残余。
+- **阶段 B（根治 PoC）**：**WAMR AOT 或 wasm2c 交叉编译**（CI 预编 arm64 原生码，复用 WASI + ABI 6 导入），先只验证 `amb-1.3.3.rfm1`：`step_us<1000µs`、5 分钟 `xrun=0`；成功再扩展到 313 资产。原生 core 移植仅作 AOT 失败后的兜底。
+- **阶段 C（隔离与 ALSA 澄清）**：确认是否停掉 pid 633 直出 `hw:0,0`（需同时接音量）或继续 loopback `hw:7,0,0`；BLE 桥原生化可选。
+- **阶段 D（验收）**：1/8/16/32 键和弦 5/30 分钟压测（`.rfm1` 无 polyphony 参数，用 `POST /event` 多键模拟），记录 `xruns/step_us/render_max/CPU`，保留 `remotefmctl.sh stop` + 备份 SHA256 回滚。
