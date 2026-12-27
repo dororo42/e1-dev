@@ -929,15 +929,17 @@ static void handle_client(client_t *c)
         goto done;
     }
     if (strncmp(line, "GET /library/state", 18) == 0) {
-        char *dir = join_path("fw"), out[8192];
+        const size_t cap = 65536;
+        char *dir = join_path("fw"), *out = (char *)malloc(cap);
         DIR *d;
         struct dirent *e;
         size_t len = 0;
+        if (!out) { if (dir) free(dir); write_resp(c->fd, 500, "text/plain", "oom\n"); goto done; }
         out[0] = 0;
         if (dir) {
             d = opendir(dir);
             if (d) {
-                while ((e = readdir(d)) && len + 256 < sizeof out) {
+                while ((e = readdir(d)) && len + 300 < cap) {
                     char p[640], buf[256];
                     size_t bn;
                     FILE *f;
@@ -950,17 +952,24 @@ static void handle_client(client_t *c)
                     fclose(f);
                     buf[bn] = 0;
                     if (len > 0 && out[len - 1] == '\n') len--;
-                    len += (size_t)snprintf(out + len, sizeof out - len, "%s%s", len ? "," : "", buf);
+                    len += (size_t)snprintf(out + len, cap - len, "%s%s", len ? "," : "", buf);
                 }
                 closedir(d);
             }
             free(dir);
         }
         {
-            char resp[8600];
-            snprintf(resp, sizeof resp, "{\"ok\":true,\"items\":[%s]}\n", out);
-            write_resp(c->fd, 200, "application/json", resp);
+            char hdr[256];
+            int m = snprintf(hdr, sizeof hdr,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n"
+                "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+                len + 19);
+            if (write_all(c->fd, hdr, (size_t)m) ||
+                write_all(c->fd, "{\"ok\":true,\"items\":[", 19) ||
+                write_all(c->fd, out, len) ||
+                write_all(c->fd, "]}\n", 3)) { free(out); goto done; }
         }
+        free(out);
         goto done;
     }
     if (is_lib_get) {
