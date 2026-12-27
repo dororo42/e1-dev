@@ -963,9 +963,9 @@ static void handle_client(client_t *c)
             int m = snprintf(hdr, sizeof hdr,
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n"
                 "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
-                len + 19);
+                len + 20);
             if (write_all(c->fd, hdr, (size_t)m) ||
-                write_all(c->fd, "{\"ok\":true,\"items\":[", 19) ||
+                write_all(c->fd, "{\"ok\":true,\"items\":[", 20) ||
                 write_all(c->fd, out, len) ||
                 write_all(c->fd, "]}\n", 3)) { free(out); goto done; }
         }
