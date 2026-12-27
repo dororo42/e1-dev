@@ -128,6 +128,7 @@ static pthread_t g_thread;
 static int g_thread_on = 0;
 static volatile int g_run = 0;
 static snd_pcm_t *g_pcm;
+static uint32_t g_xruns;
 #define RB_FRAMES 16384
 static int16_t g_rb[RB_FRAMES * 2];
 static uint32_t g_rb_head, g_rb_tail, g_rb_silence, g_rb_drops;
@@ -186,7 +187,6 @@ static void *alsa_thread(void *arg)
     }
     return NULL;
 }
-static uint32_t g_xruns;
 static uint64_t g_last_xrun_ms;
 static uint64_t g_step_us_sum, g_audio_us_sum;
 static uint64_t g_tick_us_sum, g_frame_us_sum, g_waudio_us_sum, g_idle_us_sum;

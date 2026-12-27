@@ -42,6 +42,11 @@ int e1_core_load(const char *path, char *err, size_t errn);
 void e1_core_unload(void);
 const char *e1_core_id(void);
 uint32_t e1_core_xruns(void);
+void e1_core_stats(uint32_t *avg_us, uint32_t *max_us, uint32_t *audio_avg_us,
+                   uint32_t *slow, uint32_t *max_at_ms, int *fifo,
+                   uint32_t *tick_us, uint32_t *frame_us, uint32_t *waudio_us,
+                   uint32_t *tick_n, uint32_t *frame_n, uint32_t *audio_n,
+                   uint32_t *silence, uint32_t *drops);
 void e1_core_get_panel(uint16_t lcd[240 * 240], uint8_t led[11][4],
                        uint8_t *play_green, uint32_t *writes);
 void e1_core_set_key(int k, int down);
@@ -897,9 +902,9 @@ static void handle_client(client_t *c)
     if (is_status) {
         char out[420];
         int i, cc = 0;
-        uint32_t su = 0, smu = 0, sau = 0, slow = 0, mat = 0, tu = 0, fu = 0, wu = 0, tn = 0, fn = 0, an = 0; int fifo = 0;
+        uint32_t su = 0, smu = 0, sau = 0, slow = 0, mat = 0, tu = 0, fu = 0, wu = 0, tn = 0, fn = 0, an = 0, sil = 0, drp = 0; int fifo = 0;
         for (i = 0; i < MAX_CLIENTS; i++) if (g_clients[i].sse && g_clients[i].fd >= 0) cc++;
-        if (g_core_mode) e1_core_stats(&su, &smu, &sau, &slow, &mat, &fifo, &tu, &fu, &wu, &tn, &fn, &an);
+        if (g_core_mode) e1_core_stats(&su, &smu, &sau, &slow, &mat, &fifo, &tu, &fu, &wu, &tn, &fn, &an, &sil, &drp);
         snprintf(out, sizeof out,
             "{\"ok\":true,\"running\":1,\"clients\":%d,\"frames\":%u,\"events\":%u,"
             "\"decode_errs\":%u,\"pending\":%u,\"firmware\":\"%s\",\"core\":\"%s\",\"xruns\":%u,"
