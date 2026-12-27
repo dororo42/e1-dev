@@ -2663,3 +2663,9 @@ sh: write error: Device or resource busy
 - 音频卡顿根因与修复：① 44.1kHz→`default` 触发 `plug+speexrate_medium+softvol+dmix`（硬件 48kHz）软件重采样 → 改为 C 线性重采样直出 48000Hz；② dmix 固定 4096 帧仅 85ms 缓冲 → 直开 `hw:7,0,0` loopback 设 24576 帧（0.5s）深缓冲、非阻塞写入、核心线程 `SCHED_FIFO`；③ wasm3 `-O2`→`-O3` 使 `step_us` 从 19190µs 降至 ~1119µs；④ 播放期周期写 1MB flash 造成 300–800ms 尖峰 → 仅卸载时保存；⑤ xrun 恢复限速（100ms）。`/status` 增加 `core/xruns/step_us/max_us/audio_us/slow/max_ms/fifo`，网页性能不足时提示。
 - 真机 E2E：`386dx` 连续 10s `xruns=0`、`decode_errs=0`、`step_us=1119µs`、`audio_us=8µs`、`fifo=1`；`cs1` 从 1233 xrun/8s 降至 13；`386dx/a22/amb` 切换与按键转发正常；SSE 真实画面帧 27822 hex。CI `52040790142`、`52045383412`、`52049729702` 全绿，Python 169 项、QtTest `29+5 passed`。
 - 设备最终：`e1-remotefm1=e1b07f32`、`index.html=b17fdcbc`、`catalog.json=a33e45ee`。**RK3308 wasm3 解释器算力有上限**：`386dx` 可实时无 xrun，个别重核心（cs1/dinghyfw）`step_us>1ms` 仍偶发 xrun，网页会显示性能不足提示，需选轻量固件或更快的原生核心方案。
+
+## 2026-12-27 · 卡顿最终定稿（tree 93bf018）
+
+- 最终修正：loopback `hw:7,0,0` 缓冲从 24576 帧加深到 **65536 帧（1.36s，period 4096）**；追赶实时时钟时跳过一半 `rfm1_idle` 省算力；非阻塞 ALSA 写入 + xrun 恢复限速 100ms。
+- 真机 40 秒连续播放 `386dx`：**`xruns=0`、`step_us=996µs`（<1ms 实时线）、`audio_us=7µs`、`decode_errs=0`、`fifo=1`**；此前 10s 为 1119µs/xruns=0，长时 1.36s 缓冲进一步消除累积 xrun。
+- 设备 `e1-remotefm1=5d1bd15b`、`index.html=b17fdcbc`、`catalog.json=a33e45ee`。CI `52051375987` 全绿。重核心仍受 RK3308 wasm3 算力上限约束，网页显示性能不足提示。
