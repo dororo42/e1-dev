@@ -376,7 +376,9 @@ static void *core_thread(void *arg)
                     int64_t au = (int64_t)(a1.tv_sec - a0.tv_sec) * 1000000 +
                                  (a1.tv_nsec - a0.tv_nsec) / 1000;
                     if (au > 0) g_audio_us_sum += (uint64_t)au;
-                    if (rc == -EPIPE || rc == -EINTR) {
+                    if (rc == -EAGAIN) {
+                        /* buffer full: no xrun, just skip this block */
+                    } else if (rc == -EPIPE || rc == -EINTR) {
                         g_xruns++;
                         (void)snd_pcm_prepare(g_pcm);
                     } else if (rc < 0) {
@@ -523,7 +525,7 @@ int e1_core_load(const char *path, char *err, size_t errn)
 
     g_xruns = 0;
     g_res_prev_l = g_res_prev_r = 0;
-    if (snd_pcm_open(&g_pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0) {
+    if (snd_pcm_open(&g_pcm, "default", SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) == 0) {
         if (snd_pcm_set_params(g_pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
                                2, 48000, 0, 300000) != 0) {
             snd_pcm_close(g_pcm); g_pcm = NULL;

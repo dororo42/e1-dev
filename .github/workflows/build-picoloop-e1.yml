@@ -227,9 +227,9 @@ jobs:
               W=/fm1vst/third_party/wasm3/source
               mkdir -p /tmp/w3
               for f in bind code compile core emit env exec function info module optimize parse; do
-                gcc -O2 -std=gnu11 -I"$W" -c "$W/m3_$f.c" -o "/tmp/w3/m3_$f.o"
+                gcc -O3 -fomit-frame-pointer -fno-stack-check -fno-stack-protector -std=gnu11 -I"$W" -c "$W/m3_$f.c" -o "/tmp/w3/m3_$f.o"
               done
-              CFLAGS="-O2 -std=gnu11 -Wall -Wextra -D_GNU_SOURCE"
+              CFLAGS="-O3 -fomit-frame-pointer -std=gnu11 -Wall -Wextra -D_GNU_SOURCE"
               gcc $CFLAGS -I/rfm/host/include -I/rfm/proto -I/rfm/firmware/src -I"$W" \
                 -o /out/e1-remotefm1 \
                 remote-fm1/e1_remotefm1.c remote-fm1/e1_core.c /tmp/w3/*.o \
