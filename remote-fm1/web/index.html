@@ -57,6 +57,22 @@ pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);b
 .e1lrow .e1btn{padding:4px 10px;font-size:12px}
 #prog{flex:1;min-width:80px;height:4px;background:var(--well);border-radius:4px;overflow:hidden;margin:6px 0}
 #prog>i{display:block;height:100%;width:0;background:var(--accent)}
+
+/* Homepage themes: 8bit / 赛博朋克 / 黑客帝国 / 浅色 / 深色 */
+:root[data-theme="dark"]{--window:#17140F;--surface:#211E19;--raised:#2A251F;--raised-hover:#332D26;--well:#141210;
+  --border:#3A352D;--line:#2E2A23;--text:#F3EBDC;--row-text:#E2D8C7;--muted:#A69C8A;--accent:#EE7A3C;--on-accent:#17140F;--accent-soft:rgba(238,122,60,.14);color-scheme:dark}
+:root[data-theme="light"]{--window:#F3F0E8;--surface:#FFFFFF;--raised:#EAE5DA;--raised-hover:#DFD8C8;--well:#E4DED2;
+  --border:#CCC3B2;--line:#DDD6C8;--text:#1E1A14;--row-text:#2B251C;--muted:#665E50;--accent:#2F6FDD;--on-accent:#FFFFFF;--accent-soft:rgba(47,111,221,.14);color-scheme:light}
+:root[data-theme="8bit"]{--window:#0B0B1A;--surface:#141430;--raised:#1D1D46;--raised-hover:#2A2A60;--well:#080818;
+  --border:#5050A8;--line:#343478;--text:#F8F8C8;--row-text:#FFFFA0;--muted:#A0A0E6;--accent:#FFD700;--on-accent:#0B0B1A;--accent-soft:rgba(255,215,0,.18);color-scheme:dark}
+:root[data-theme="8bit"] body,:root[data-theme="8bit"] .e1btn,:root[data-theme="8bit"] .e1card,:root[data-theme="8bit"] .fb-chip{font-family:ui-monospace,monospace;border-radius:0}
+:root[data-theme="cyberpunk"]{--window:#0A0414;--surface:#16082C;--raised:#230F42;--raised-hover:#33165E;--well:#07020F;
+  --border:#6B1E9E;--line:#431266;--text:#F5E6FF;--row-text:#FFD6FA;--muted:#B07FD0;--accent:#FF2BD6;--on-accent:#0A0414;--accent-soft:rgba(255,43,214,.22);color-scheme:dark}
+:root[data-theme="cyberpunk"] .e1card{border-color:#6B1E9E;box-shadow:0 0 10px rgba(255,43,214,.12)}
+:root[data-theme="matrix"]{--window:#020602;--surface:#041004;--raised:#081C08;--raised-hover:#0C2A0C;--well:#010401;
+  --border:#0A4A16;--line:#07330F;--text:#00FF41;--row-text:#00CC33;--muted:#2E8B45;--accent:#00FF41;--on-accent:#010401;--accent-soft:rgba(0,255,65,.16);color-scheme:dark}
+:root[data-theme="matrix"] body,:root[data-theme="matrix"] .e1btn,:root[data-theme="matrix"] .e1card,:root[data-theme="matrix"] .fb-chip{font-family:ui-monospace,monospace;border-radius:0}
+#themeBtn{margin-left:auto;min-width:80px;text-align:center}
 </style>
 </head>
 <body>
@@ -65,6 +81,7 @@ pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);b
     <span class="e1brand">RemoteFM1 · E1</span>
     <span class="e1badge" id="conn">连接中…</span>
   </div>
+  <button class="e1btn" id="themeBtn" type="button" title="切换主题">深色</button>
 </header>
 <main>
   <section class="view on" id="panel">
@@ -492,6 +509,19 @@ canvas.addEventListener('pointercancel', () => { if (downKey >= 0) { sendEvent('
     $('pstat').textContent = '固件 ' + d.firmware + ' · 帧 ' + frames + ' · 解码错 ' + errs + '/' + d.decode_errs + perf;
   }).catch(() => {}), 3000);
 }
+const THEMES=[['dark','深色'],['8bit','8bit'],['cyberpunk','赛博朋克'],['matrix','黑客帝国'],['light','浅色']];
+let THEME='dark';
+function applyTheme(t) {
+  THEME=THEMES.some(x=>x[0]===t) ? t : 'dark';
+  document.documentElement.dataset.theme=THEME;
+  $('themeBtn').textContent=THEMES.find(x=>x[0]===THEME)[1];
+  try { localStorage.setItem('e1_rfm_theme', THEME); } catch (e) {}
+}
+$('themeBtn').onclick=()=>{
+  const i=THEMES.findIndex(x=>x[0]===THEME);
+  applyTheme(THEMES[(i+1)%THEMES.length][0]);
+};
+try { applyTheme(localStorage.getItem('e1_rfm_theme') || 'dark'); } catch (e) { applyTheme('dark'); }
 loadCatalog();
 btPoll();
 loadLib();
