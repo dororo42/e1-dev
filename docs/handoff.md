@@ -2669,3 +2669,10 @@ sh: write error: Device or resource busy
 - 最终修正：loopback `hw:7,0,0` 缓冲从 24576 帧加深到 **65536 帧（1.36s，period 4096）**；追赶实时时钟时跳过一半 `rfm1_idle` 省算力；非阻塞 ALSA 写入 + xrun 恢复限速 100ms。
 - 真机 40 秒连续播放 `386dx`：**`xruns=0`、`step_us=996µs`（<1ms 实时线）、`audio_us=7µs`、`decode_errs=0`、`fifo=1`**；此前 10s 为 1119µs/xruns=0，长时 1.36s 缓冲进一步消除累积 xrun。
 - 设备 `e1-remotefm1=5d1bd15b`、`index.html=b17fdcbc`、`catalog.json=a33e45ee`。CI `52051375987` 全绿。重核心仍受 RK3308 wasm3 算力上限约束，网页显示性能不足提示。
+
+## 2026-12-27 · 列表状态标签、更新tag/停止与 Matrix TE glitch 预览（tree fdff180）
+
+- 固件列表标签组新增 `Install / Installed / Update`（含数量）状态筛选，与 `All/Groovebox/Chords/Synth/Drums/Other` 分类标签并存；行内徽章保留。
+- 「更新全部」后新增「更新tag」：只下载安装当前分类+状态+搜索筛选出的固件；进度条旁同一行加「停止」，通过 `g_cancel_update` 中止批量循环。
+- 无上游缩略图的固件（使用本地 8bit 名称 Logo 的 37 项）在面板预览位置覆盖 Matrix TE 风格画面（深网格 + 11 LED + 顶栏），GAIN/TONE 行及其下方方格行统一替换为居中固件名称，统一 `var(--ui)` 字体与 RGB 分离 glitch 抖动动画。注：设备无 `/data/webdav/REMOTE FM1 Matrix TE Interface (1).html`，为自包含实现，用户提供原文件后可逐像素对齐。
+- 真机 HTML 校验全通过；CI `52053049104` 全绿。设备 `index.html=86af11ac`。
