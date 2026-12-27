@@ -2744,3 +2744,10 @@ sh: write error: Device or resource busy
 - `e1_core.c` 新增 16384 帧 ring buffer 与独立 SCHED_FIFO(20) ALSA 消费线程，核心线程 SCHED_FIFO(22) 只渲染并 `rb_push`；ALSA 欠载时补静音并计 `silence`，满环丢最旧并计 `drops`，`/status` 暴露 `silence/drops`。预填充 4096 帧（85ms）后再启动消费线程。
 - 真机 20s：`386dx step_us=938µs/xruns=0/drops=0/silence=775`；`AMB-1 step_us=1755µs/xruns=0/drops=0/silence=1301`。相比阶段 A 前（`AMB-1 xruns=19/10s`），**xrun 风暴已消除**，代价是核心算力不足时以静音替代爆音；AMB-1 仍需阶段 B（WAMR AOT / wasm2c）根治。
 - CI `52078455556` 全绿，设备 `e1-remotefm1=68345595`。
+
+## 2026-12-27 · 安装失败根治：CORS 镜像三级回退（tree 4d49451）
+
+- 根因确证：GitHub release 资产 302 到 `release-assets.githubusercontent.com`，最终响应**无 `Access-Control-Allow-Origin`**，浏览器从 `http://192.168.2.194:18098` `fetch()` 必被 CORS 拦截；`/fw-cache/` 未填充时 404，故更新/安装全部失败。
+- 修复：`installFw` 三级回退 `/fw-cache/<file>` → `https://gh-proxy.com/<github_url>` → `https://gh-proxy.org/<github_url>`（两者均返回 `Access-Control-Allow-Origin: *`）；目录 313 项补 `upstream_url`/`upstream_url2`，`$('sync').onclick` 同步写入双镜像；SHA-256 校验保持，镜像内容不可篡改。
+- 端到端验证：`after_images-3.11.rfm1` 同源 404 → `gh-proxy.com` CORS `*` 200 → SHA-256 一致 → `POST /library/fw` 成功；期间设备 `local_fw` 63→86（用户浏览器并发安装亦已成功）。
+- 真机 `catalog.json` / `index.html` 已部署；CI `52082550935` 全绿。后续若推入 CI 的 `e1-fw-cache` artifact，第一级同源即秒装。
