@@ -2676,3 +2676,10 @@ sh: write error: Device or resource busy
 - 「更新全部」后新增「更新tag」：只下载安装当前分类+状态+搜索筛选出的固件；进度条旁同一行加「停止」，通过 `g_cancel_update` 中止批量循环。
 - 无上游缩略图的固件（使用本地 8bit 名称 Logo 的 37 项）在面板预览位置覆盖 Matrix TE 风格画面（深网格 + 11 LED + 顶栏），GAIN/TONE 行及其下方方格行统一替换为居中固件名称，统一 `var(--ui)` 字体与 RGB 分离 glitch 抖动动画。注：设备无 `/data/webdav/REMOTE FM1 Matrix TE Interface (1).html`，为自包含实现，用户提供原文件后可逐像素对齐。
 - 真机 HTML 校验全通过；CI `52053049104` 全绿。设备 `index.html=86af11ac`。
+
+## 2026-12-27 · 接入用户 WebDAV Matrix TE 原文件作无缩略图固件预览（tree 4e6aa47）
+
+- 定位 `/data/webdav/REMOTE FM1 Matrix TE Interface (1).html` 在**本机** `/data/webdav/`（E1 设备上无此路径），35,915 B；生成离线自包含 `remote-fm1/web/matrix-te.html`（去 Tailwind CDN/Google Fonts，内联所需 utility CSS，统一 `var(--ui)` 字体）。
+- 隐藏原文件 `#paramsContainer`（GAIN/TONE/LEVEL/MIX 推子行）、`#fxChainContainer`（6 方格行）与 FX 标签；在原位插入 `#fwname`：由 `?name=` 传入当前固件名，居中显示 + RGB 分离 glitch 抖动。
+- `index.html` 预览位以 `<iframe id="matrix">` 载入 `/matrix-te.html?name=<固件名>`，仅对无上游缩略图（使用本地 8bit Logo 的 37 项）显示；C 增加 `GET /matrix-te.html`，targets.conf 与 LICENSES.txt 同步。
+- 真机校验：iframe/src、隐藏两行、glitch、离线化全通过；CI `52054856634` 全绿。设备 `e1-remotefm1=92e93fde`、`index.html=d0b666cc`、`matrix-te.html=953cddb5`。
