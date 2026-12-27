@@ -2751,3 +2751,10 @@ sh: write error: Device or resource busy
 - 修复：`installFw` 三级回退 `/fw-cache/<file>` → `https://gh-proxy.com/<github_url>` → `https://gh-proxy.org/<github_url>`（两者均返回 `Access-Control-Allow-Origin: *`）；目录 313 项补 `upstream_url`/`upstream_url2`，`$('sync').onclick` 同步写入双镜像；SHA-256 校验保持，镜像内容不可篡改。
 - 端到端验证：`after_images-3.11.rfm1` 同源 404 → `gh-proxy.com` CORS `*` 200 → SHA-256 一致 → `POST /library/fw` 成功；期间设备 `local_fw` 63→86（用户浏览器并发安装亦已成功）。
 - 真机 `catalog.json` / `index.html` 已部署；CI `52082550935` 全绿。后续若推入 CI 的 `e1-fw-cache` artifact，第一级同源即秒装。
+
+## 2026-12-27 · 状态标签冻结修复 + 新方向（无头/MIDI）+ AOT PoC 成功（tree dc26ed7）
+
+- **Install/Installed 数字冻结根因**：`GET /library/state` 响应缓冲仅 8192 字节，安装超过约 65 个固件后 JSON 被截断，浏览器 `r.json()` 抛错导致 `loadLib()` 不更新 `INSTALLED`，标签计数与状态停摆。修复为动态 64KB 缓冲 + 分段写出 + `Content-Length = len + 23`（前缀 20、后缀 3）。真机验证：322 项完整 JSON，`Installed=300/Update=22/Install=21/Catalog=336`，标签随安装实时变化。
+- **按 202612271723 报告核实后调整方向**：E1 并不跑浏览器/QML 预览（浏览器在手机/PC），但 E1 在 0 SSE 客户端时仍每 66ms 做 TILES 编码；新增 `POST /preview mode=headless|tiles` 与 `g_headless`，无客户端或显式无头时跳过 TILES 编码；MIDI FIFO 音符范围 52..67 扩至 52..79（覆盖 27 键核心）。
+- **阶段 B wasm2c AOT PoC 成功**：CI 用 WABT `wasm2c` 生成 `amb.c`（修 GCC `FUNC_TYPE_T` 宏为 `char[]`、补 `wasm-rt-impl-tableops.inc` 与 `wasm-rt-mem-impl.c`），`e1_core.c` 以 `#ifdef E1_AOT` 接入 AOT 后端，其余 ring buffer/ALSA/面板逻辑完全复用。真机 `AMB-1`：`AOT` 加载、`step_us=466µs`（wasm3 约 1755µs，≈3.8× 提速）、`waudio_us=383µs`、`xruns=0`、`slow=0`、`silence=444`。
+- CI `52091211652` 全绿，设备 `e1-remotefm1=43696eb2`。下一步：把 wasm2c AOT 扩展到更多/全部核心。
