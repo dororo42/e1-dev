@@ -125,6 +125,7 @@ static pthread_t g_thread;
 static int g_thread_on = 0;
 static volatile int g_run = 0;
 static snd_pcm_t *g_pcm;
+static uint8_t *g_wasm_bytes;   /* wasm3 keeps pointers into the module bytes until unload */
 
 /* Host input pending (written by the HTTP/MIDI thread, consumed by the core thread). */
 static uint32_t p_keys, p_buttons, p_keys_tap, p_buttons_tap;
@@ -355,6 +356,7 @@ void e1_core_unload(void)
     if (g_mod) { m3_FreeModule(g_mod); g_mod = NULL; }
     if (g_rt) { m3_FreeRuntime(g_rt); g_rt = NULL; }
     if (g_env) { m3_FreeEnvironment(g_env); g_env = NULL; }
+    free(g_wasm_bytes); g_wasm_bytes = NULL;
     memset(g_fn, 0, sizeof g_fn);
     g_core_id[0] = 0;
     g_flash_path[0] = 0;
@@ -386,8 +388,8 @@ int e1_core_load(const char *path, char *err, size_t errn)
     g_env = m3_NewEnvironment();
     g_rt = m3_NewRuntime(g_env, 1024 * 1024, NULL);
     if (!g_env || !g_rt) { free(bytes); e1_core_unload(); snprintf(err, errn, "wasm3 init failed"); return 0; }
+    g_wasm_bytes = bytes;
     M3Result r = m3_ParseModule(g_env, &g_mod, bytes, (uint32_t)n);
-    free(bytes);
     if (r) { snprintf(err, errn, "parse: %s", r); goto fail; }
     r = m3_LoadModule(g_rt, g_mod);
     if (r) { snprintf(err, errn, "load: %s", r); goto fail; }
