@@ -27,57 +27,6 @@
 #include "m3_api_defs.h"
 #include "m3_env.h"
 
-#ifdef E1_AOT
-#include "amb.h"
-static w2c_amb g_aot;
-static struct w2c_wasi__snapshot__preview1 { int unused; } g_wasi;
-static int g_aot_on;
-u32 w2c_wasi__snapshot__preview1_clock_time_get(struct w2c_wasi__snapshot__preview1 *inst,
-                                               u32 id, u64 precision, u32 out)
-{
-    (void)inst; (void)id; (void)precision;
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    uint64_t ns = (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
-    if ((uint64_t)out + 8u <= g_aot.w2c_memory.size)
-        memcpy(g_aot.w2c_memory.data + out, &ns, 8);
-    return 0;
-}
-static uint8_t *aot_memp(uint32_t *size)
-{
-    if (size) *size = (uint32_t)g_aot.w2c_memory.size;
-    return g_aot.w2c_memory.data;
-}
-static uint32_t aot_memsize(void) { return (uint32_t)g_aot.w2c_memory.size; }
-static uint32_t aot_call(int f, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
-{
-    (void)a2; (void)a3;
-    switch (f) {
-    case F_INITIALIZE: w2c_amb_0x5Finitialize(&g_aot); return 0;
-    case F_VERSION: return w2c_amb_rfm1_version(&g_aot);
-    case F_GET: return w2c_amb_rfm1_get(&g_aot, a0);
-    case F_LAYOUT: return w2c_amb_rfm1_layout(&g_aot, a0);
-    case F_ALLOC: return w2c_amb_rfm1_alloc(&g_aot, a0);
-    case F_FREE: w2c_amb_rfm1_free(&g_aot, a0); return 0;
-    case F_OPTIONS: w2c_amb_rfm1_options(&g_aot, a0, a1, a2, a3); return 0;
-    case F_BOOT_OPTIONS: return w2c_amb_rfm1_boot_options(&g_aot, a0, a1, a2);
-    case F_INIT: w2c_amb_rfm1_init(&g_aot, a0); return 0;
-    case F_TICK: w2c_amb_rfm1_tick(&g_aot, a0); return 0;
-    case F_FRAME: w2c_amb_rfm1_frame(&g_aot); return 0;
-    case F_IDLE: w2c_amb_rfm1_idle(&g_aot); return 0;
-    case F_AUDIO: w2c_amb_rfm1_audio(&g_aot, a0, a1); return 0;
-    case F_MIDI_IN: return w2c_amb_rfm1_midi_in(&g_aot, a0);
-    case F_MIDI_OUT_TAKE: return w2c_amb_rfm1_midi_out_take(&g_aot, a0);
-    case F_HALTED: return w2c_amb_rfm1_halted(&g_aot);
-    case F_SHUTDOWN: w2c_amb_rfm1_shutdown(&g_aot); return 0;
-    case F_FLASH_STAGE: return w2c_amb_rfm1_flash_stage(&g_aot, a0, a1);
-    case F_FLASH: return w2c_amb_rfm1_flash(&g_aot);
-    case F_FLASH_DIRTY: return w2c_amb_rfm1_flash_dirty(&g_aot);
-    case F_FLASH_SYNC: return w2c_amb_rfm1_flash_sync(&g_aot);
-    default: return 0;
-    }
-}
-#endif
 
 #define E1_LCD_W 240
 #define E1_LCD_H 240
@@ -168,6 +117,58 @@ static const struct { const char *name; int nargs, nret; } FN[F_N] = {
     {"rfm1_shutdown",0,0}, {"rfm1_flash_stage",2,1}, {"rfm1_flash",0,1},
     {"rfm1_flash_dirty",0,1}, {"rfm1_flash_sync",0,1}
 };
+#ifdef E1_AOT
+#include "amb.h"
+static w2c_amb g_aot;
+static struct w2c_wasi__snapshot__preview1 { int unused; } g_wasi;
+static int g_aot_on;
+u32 w2c_wasi__snapshot__preview1_clock_time_get(struct w2c_wasi__snapshot__preview1 *inst,
+                                               u32 id, u64 precision, u32 out)
+{
+    (void)inst; (void)id; (void)precision;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    uint64_t ns = (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+    if ((uint64_t)out + 8u <= g_aot.w2c_memory.size)
+        memcpy(g_aot.w2c_memory.data + out, &ns, 8);
+    return 0;
+}
+static uint8_t *aot_memp(uint32_t *size)
+{
+    if (size) *size = (uint32_t)g_aot.w2c_memory.size;
+    return g_aot.w2c_memory.data;
+}
+static uint32_t aot_memsize(void) { return (uint32_t)g_aot.w2c_memory.size; }
+static uint32_t aot_call(int f, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
+{
+    (void)a2; (void)a3;
+    switch (f) {
+    case F_INITIALIZE: w2c_amb_0x5Finitialize(&g_aot); return 0;
+    case F_VERSION: return w2c_amb_rfm1_version(&g_aot);
+    case F_GET: return w2c_amb_rfm1_get(&g_aot, a0);
+    case F_LAYOUT: return w2c_amb_rfm1_layout(&g_aot, a0);
+    case F_ALLOC: return w2c_amb_rfm1_alloc(&g_aot, a0);
+    case F_FREE: w2c_amb_rfm1_free(&g_aot, a0); return 0;
+    case F_OPTIONS: w2c_amb_rfm1_options(&g_aot, a0, a1, a2, a3); return 0;
+    case F_BOOT_OPTIONS: return w2c_amb_rfm1_boot_options(&g_aot, a0, a1, a2);
+    case F_INIT: w2c_amb_rfm1_init(&g_aot, a0); return 0;
+    case F_TICK: w2c_amb_rfm1_tick(&g_aot, a0); return 0;
+    case F_FRAME: w2c_amb_rfm1_frame(&g_aot); return 0;
+    case F_IDLE: w2c_amb_rfm1_idle(&g_aot); return 0;
+    case F_AUDIO: w2c_amb_rfm1_audio(&g_aot, a0, a1); return 0;
+    case F_MIDI_IN: return w2c_amb_rfm1_midi_in(&g_aot, a0);
+    case F_MIDI_OUT_TAKE: return w2c_amb_rfm1_midi_out_take(&g_aot, a0);
+    case F_HALTED: return w2c_amb_rfm1_halted(&g_aot);
+    case F_SHUTDOWN: w2c_amb_rfm1_shutdown(&g_aot); return 0;
+    case F_FLASH_STAGE: return w2c_amb_rfm1_flash_stage(&g_aot, a0, a1);
+    case F_FLASH: return w2c_amb_rfm1_flash(&g_aot);
+    case F_FLASH_DIRTY: return w2c_amb_rfm1_flash_dirty(&g_aot);
+    case F_FLASH_SYNC: return w2c_amb_rfm1_flash_sync(&g_aot);
+    default: return 0;
+    }
+}
+#endif
+
 
 static IM3Environment g_env;
 static IM3Runtime g_rt;
