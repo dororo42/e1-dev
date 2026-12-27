@@ -21,3 +21,7 @@ source for the GPL-3.0-only CSS/derived catalog under the same licence.
 - logos.png: 37 generated 96px 8-bit + dark-empire name plaques for firmwares
   without upstream tile screenshots, generated locally by E1-dev tooling (no
   external artwork).
+
+- matrix-te.html: offline adaptation of the user-supplied "REMOTE FM1 Matrix TE
+  Interface (1).html" (from /data/webdav); GAIN/TONE fader row and FX square row
+  replaced by centered glitch firmware name; no external CDN dependencies.

@@ -1,0 +1,843 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>REMOTE FM1 // MATRIX TE EDITION</title>
+    <!-- 引入 Google Fonts 像素等宽字体 -->
+    <!-- Tailwind CSS -->
+    <style>
+        /* 核心色彩与字体变量 */
+        :root {
+            --ui: "DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+            --bg-void: #050805;
+            --matrix-bright: #00FF41;
+            --matrix-mid: #00CC33;
+            --matrix-dim: #003B00;
+            --matrix-dark: #0A1F0A;
+            --te-orange: #FF5722;
+            --te-white: #E6FFE6;
+        }
+
+        * {
+            box-sizing: border-box;
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        body {
+            background-color: #090b09;
+            background-image: 
+                radial-gradient(circle at 50% 50%, #141a14 0%, #050605 100%);
+            color: var(--matrix-bright);
+            font-family: var(--ui), ui-monospace, monospace;
+            margin: 0;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 16px;
+            overflow: hidden;
+        }
+
+        .font-pixel {
+            font-family: var(--ui), ui-monospace, monospace;
+        }
+
+        .font-terminal {
+            font-family: var(--ui), ui-monospace, monospace;
+        }
+
+        /* 硬件哑光黑金属外壳 */
+        .hardware-chassis {
+            position: relative;
+            width: min(94vw, 680px);
+            aspect-ratio: 1 / 1;
+            background: linear-gradient(145deg, #1b1e1b 0%, #0d0f0d 100%);
+            border-radius: 24px;
+            padding: 20px;
+            box-shadow: 
+                0 25px 60px rgba(0, 0, 0, 0.9),
+                inset 0 1px 1px rgba(255, 255, 255, 0.12),
+                inset 0 -2px 4px rgba(0, 0, 0, 0.8),
+                0 0 0 1px #000;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* 角落内六角螺丝 */
+        .screw {
+            position: absolute;
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #252825;
+            box-shadow: inset 0 1px 2px rgba(0,0,0,0.9), 0 1px 0 rgba(255,255,255,0.1);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .screw::after {
+            content: '';
+            width: 4px;
+            height: 1px;
+            background: #111;
+            transform: rotate(35deg);
+        }
+
+        /* 内嵌 1:1 屏幕玻璃面板 */
+        .screen-bezel {
+            position: relative;
+            flex: 1;
+            background-color: var(--bg-void);
+            border-radius: 12px;
+            border: 3px solid #050505;
+            box-shadow: 
+                inset 0 0 24px rgba(0, 255, 65, 0.08),
+                inset 0 0 4px rgba(0, 0, 0, 1),
+                0 0 0 1px rgba(255, 255, 255, 0.05);
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* CRT 扫描线与像素点阵覆层 */
+        .crt-overlay {
+            pointer-events: none;
+            position: absolute;
+            inset: 0;
+            z-index: 30;
+            background: 
+                linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.25) 50%),
+                linear-gradient(90deg, rgba(255, 0, 0, 0.03), rgba(0, 255, 0, 0.02), rgba(0, 0, 255, 0.03));
+            background-size: 100% 3px, 3px 100%;
+            box-shadow: inset 0 0 40px rgba(0, 0, 0, 0.65);
+        }
+
+        /* 荧光文字发光效果 */
+        .glow-text {
+            text-shadow: 0 0 6px rgba(0, 255, 65, 0.65);
+        }
+        .glow-orange {
+            text-shadow: 0 0 6px rgba(255, 87, 34, 0.8);
+        }
+
+        /* 呼吸指示灯 */
+        @keyframes pulse-dot {
+            0%, 100% { opacity: 1; box-shadow: 0 0 8px var(--te-orange); }
+            50% { opacity: 0.25; box-shadow: none; }
+        }
+        .animate-rec {
+            animation: pulse-dot 1.2s infinite steps(2);
+        }
+
+        @keyframes blink-cursor {
+            0%, 49% { opacity: 1; }
+            50%, 100% { opacity: 0; }
+        }
+        .animate-blink {
+            animation: blink-cursor 1s infinite;
+        }
+
+        /* TE 风格按键反馈 */
+        .te-btn {
+            transition: transform 0.06s steps(2), background-color 0.08s, color 0.08s;
+            cursor: pointer;
+        }
+        .te-btn:active {
+            transform: translateY(1px) scale(0.97);
+        }
+
+        /* 阶梯式推子轨道 */
+        .fader-track {
+            position: relative;
+            cursor: ew-resize;
+            touch-action: none;
+        }
+
+        /* 效果块像素框 */
+        .fx-block {
+            border: 1px solid var(--matrix-dim);
+            background: rgba(10, 31, 10, 0.45);
+            color: var(--matrix-mid);
+            transition: all 0.08s steps(2);
+        }
+        .fx-block.active {
+            background: var(--matrix-bright);
+            color: #050805;
+            border-color: var(--matrix-bright);
+            box-shadow: 0 0 10px rgba(0, 255, 65, 0.45);
+        }
+        .fx-block.bypassed {
+            opacity: 0.35;
+        }
+
+        /* 像素锐利渲染 */
+        canvas {
+            image-rendering: pixelated;
+            image-rendering: crisp-edges;
+        }
+
+        /* 暗绿网格背景 */
+        .pixel-grid-bg {
+            background-image: 
+                linear-gradient(to right, rgba(0, 59, 0, 0.28) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(0, 59, 0, 0.28) 1px, transparent 1px);
+            background-size: 16px 16px;
+        }
+    </style>
+
+<style>
+/* Offline utility layer (replaces Tailwind CDN) */
+.flex{display:flex}.flex-1{flex:1}.flex-col{flex-direction:column}.block{display:block}
+.inline-block{display:inline-block}.hidden{display:none}.grid{display:grid}
+.items-center{align-items:center}.justify-between{justify-content:space-between}
+.justify-center{justify-content:center}.relative{position:relative}.absolute{position:absolute}
+.inset-0{inset:0}.z-0{z-index:0}.z-10{z-index:10}.pointer-events-none{pointer-events:none}
+.overflow-hidden{overflow:hidden}.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.min-h-0{min-height:0}.min-h-\[110px\]{min-height:110px}.w-full{width:100%}.h-full{height:100%}
+.gap-1\.5{gap:6px}.gap-2{gap:8px}.gap-2\.5{gap:10px}.gap-3{gap:12px}
+.p-2{padding:8px}.p-2\.5{padding:10px}.p-3{padding:12px}.p-4{padding:16px}
+.px-0\.5{padding-left:2px;padding-right:2px}.px-1{padding-left:4px;padding-right:4px}
+.px-1\.5{padding-left:6px;padding-right:6px}.px-2{padding-left:8px;padding-right:8px}
+.py-0\.5{padding-top:2px;padding-bottom:2px}.py-1{padding-top:4px;padding-bottom:4px}
+.py-1\.5{padding-top:6px;padding-bottom:6px}.py-2{padding-top:8px;padding-bottom:8px}
+.pb-2{padding-bottom:8px}.pt-1\.5{padding-top:6px}
+.mt-0\.5{margin-top:2px}.top-1\.5{top:6px}.bottom-1{bottom:4px}.left-2{left:8px}.right-2{right:8px}
+.w-1\.5{width:6px}.w-2{width:8px}.w-2\.5{width:10px}.h-1\.5{height:6px}.h-2{height:8px}.h-2\.5{height:10px}
+.grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid-cols-4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.grid-cols-6{grid-template-columns:repeat(6,minmax(0,1fr))}
+.text-\[8px\]{font-size:8px}.text-\[9px\]{font-size:9px}.text-\[10px\]{font-size:10px}
+.text-\[11px\]{font-size:11px}.text-\[12px\]{font-size:12px}.text-xs{font-size:11px}.text-sm{font-size:13px}
+.text-center{text-align:center}.tracking-wider{letter-spacing:.06em}.tracking-widest{letter-spacing:.16em}
+.tracking-\[0\.2em\]{letter-spacing:.2em}
+.pt-1\.5{border-color:#003B00}
+.border{border:1px solid #003B00}.border-b{border-bottom:1px solid #003B00}.border-t{border-top:1px solid #003B00}
+.border-\[\#003B00\]{border-color:#003B00}.border-\[\#00FF41\]{border-color:#00FF41}
+.border-\[\#FF5722\]{border-color:#FF5722}
+.bg-\[\#003B00\]{background:#003B00}.bg-\[\#050805\]{background:#050805}
+.bg-\[\#030503\]\/85{background:rgba(3,5,3,.85)}
+.bg-\[\#050805\]\/80{background:rgba(5,8,5,.8)}
+.bg-\[\#050805\]\/85{background:rgba(5,8,5,.85)}
+.bg-\[\#0A1F0A\]{background:#0A1F0A}.bg-\[\#FF5722\]{background:#FF5722}
+.text-\[\#003B00\]{color:#003B00}.text-\[\#00CC33\]{color:#00CC33}
+.text-\[\#00FF41\]{color:#00FF41}.text-\[\#E6FFE6\]{color:#E6FFE6}
+.text-\[\#FF5722\]{color:#FF5722}.opacity-20{opacity:.2}.opacity-80{opacity:.8}
+.hover\:bg-\[\#00FF41\]:hover{background:#00FF41}.hover\:bg-\[\#FF5722\]:hover{background:#FF5722}
+.hover\:border-\[\#00FF41\]:hover{border-color:#00FF41}.hover\:border-\[\#FF5722\]:hover{border-color:#FF5722}
+.hover\:text-\[\#050805\]:hover{color:#050805}
+.animate-rec{animation:e1rec 1.2s steps(2,end) infinite}
+@keyframes e1rec{50%{opacity:.25}}
+/* Fit the 1:1 hardware chassis into the 240x240 preview slot */
+body{padding:0;min-height:0;background:#050805}
+.hardware-chassis{width:100%;height:100%;aspect-ratio:auto;border-radius:8px;padding:8px}
+.screw{display:none}
+.screen-bezel{padding:6px}
+/* Hide GAIN/TONE fader row and the FX square row; show firmware name instead */
+#paramsContainer,#fxChainContainer,#fxLabel{display:none !important}
+#fwname{flex:1;display:flex;align-items:center;justify-content:center;text-align:center;
+  font-family:var(--ui),ui-monospace,monospace;font-size:15px;font-weight:800;letter-spacing:.08em;
+  color:var(--matrix-bright);text-shadow:2px 0 #FF5722,-2px 0 #00FFFF,0 0 10px rgba(0,255,65,.5);
+  animation:e1mxglitch 1.5s steps(2,end) infinite;word-break:break-word;padding:4px}
+@keyframes e1mxglitch{0%,90%,100%{transform:translate(0,0);text-shadow:2px 0 #FF5722,-2px 0 #00FFFF}
+  91%{transform:translate(-2px,1px);text-shadow:4px 0 #FF5722,-3px 0 #00FFFF}
+  93%{transform:translate(2px,-1px);text-shadow:-4px 0 #FF5722,3px 0 #00FFFF}
+  95%{transform:translate(-1px,0);text-shadow:3px 0 #00FFFF,-2px 0 #FF5722}}
+</style>
+</head>
+<body>
+
+    <!-- 1:1 硬件效果器机身 -->
+    <main class="hardware-chassis">
+        <!-- 四角工业螺丝 -->
+        <div class="screw" style="top: 8px; left: 8px;"></div>
+        <div class="screw" style="top: 8px; right: 8px;"></div>
+        <div class="screw" style="bottom: 8px; left: 8px;"></div>
+        <div class="screw" style="bottom: 8px; right: 8px;"></div>
+
+        <!-- 屏幕主体容器 -->
+        <div class="screen-bezel pixel-grid-bg" id="screenContainer">
+            <!-- CRT 扫描线覆层 -->
+            <div class="crt-overlay"></div>
+
+            <!-- 背景 Matrix 数字雨 Canvas -->
+            <canvas id="matrixRainCanvas" class="absolute inset-0 w-full h-full pointer-events-none opacity-20 z-0"></canvas>
+
+            <!-- 屏幕内容层 -->
+            <div class="relative z-10 flex flex-col justify-between h-full p-3 sm:p-4 gap-2 sm:gap-3">
+
+                <!-- 1. 顶部状态栏 -->
+                <header class="flex items-center justify-between border-b border-[#003B00] pb-2">
+                    <div class="flex items-center gap-2">
+                        <span class="w-2.5 h-2.5 bg-[#FF5722] inline-block animate-rec" id="liveLed" title="LIVE"></span>
+                        <h1 class="font-pixel text-[11px] sm:text-[13px] tracking-wider glow-text text-[#00FF41]">
+                            REMOTE FM1
+                        </h1>
+                        <span class="hidden sm:inline-block text-[10px] px-1 border border-[#003B00] text-[#00CC33] bg-[#0A1F0A]">
+                            V2.6
+                        </span>
+                    </div>
+
+                    <div class="flex items-center gap-2.5 sm:gap-3 text-sm sm:text-base tracking-widest">
+                        <!-- 动态跳动字节指示 -->
+                        <span class="text-[#00CC33] opacity-80 hidden sm:inline" id="byteStream">0x4A</span>
+                        <!-- 音效开关 -->
+                        <button id="soundToggle" class="te-btn px-1.5 py-0.5 text-xs border border-[#003B00] bg-[#0A1F0A] text-[#00FF41] hover:border-[#00FF41]" title="切换 8-bit 按键音效">
+                            SFX:ON
+                        </button>
+                        <span class="text-[#00FF41]">BT:<span class="text-[#E6FFE6]">ON</span></span>
+                        <span class="text-[#00CC33]">BAT:<span class="text-[#00FF41]">88%</span></span>
+                    </div>
+                </header>
+
+                <!-- 2. 中央主视觉区：Preset 切换 + 实时 8-bit 示波器 -->
+                <section class="flex-1 flex flex-col gap-2 min-h-0">
+                    <!-- Preset 标题切换栏 -->
+                    <div class="flex items-center justify-between bg-[#050805]/80 border border-[#003B00] px-2 py-1.5">
+                        <button id="prevPresetTop" class="te-btn font-pixel text-xs sm:text-sm px-2 py-1 text-[#00FF41] hover:bg-[#00FF41] hover:text-[#050805]">
+                            &lt;
+                        </button>
+                        <div class="text-center overflow-hidden">
+                            <div class="text-[10px] sm:text-xs text-[#00CC33] tracking-[0.2em] flex items-center justify-center gap-2">
+                                <span id="presetIndexTag">PATCH 04 / 05</span>
+                                <span class="text-[#FF5722] hidden" id="bypassBadge">[BYPASS]</span>
+                            </div>
+                            <div id="presetNameDisplay" class="font-pixel text-[12px] sm:text-[16px] text-[#E6FFE6] glow-text truncate mt-0.5">
+                                P-04 // MATRIX_OD
+                            </div>
+                        </div>
+                        <button id="nextPresetTop" class="te-btn font-pixel text-xs sm:text-sm px-2 py-1 text-[#00FF41] hover:bg-[#00FF41] hover:text-[#050805]">
+                            &gt;
+                        </button>
+                    </div>
+
+                    <!-- 示波器/频谱 Canvas 容器 -->
+                    <div class="relative flex-1 min-h-[110px] bg-[#030503]/85 border border-[#003B00] overflow-hidden">
+                        <!-- 左上角示波器参数标签 -->
+                        <div class="absolute top-1.5 left-2 z-10 flex items-center gap-2 text-xs text-[#00CC33] pointer-events-none">
+                            <span id="waveModeTag">OSC:CLIP_OD</span>
+                            <span class="text-[#003B00]">|</span>
+                            <span id="bpmDisplay">BPM:120</span>
+                        </div>
+                        <!-- 右上角 TAP 闪灯 -->
+                        <div class="absolute top-1.5 right-2 z-10 flex items-center gap-1.5 text-xs text-[#00CC33] pointer-events-none">
+                            <span>CLK</span>
+                            <span id="tapLed" class="w-2 h-2 bg-[#003B00] inline-block border border-[#003B00]"></span>
+                        </div>
+                        <!-- 主波形 Canvas -->
+                        <canvas id="scopeCanvas" class="w-full h-full block"></canvas>
+                        <!-- 底部参考刻度 -->
+                        <div class="absolute bottom-1 left-2 right-2 flex justify-between text-[10px] text-[#003B00] pointer-events-none">
+                            <span>20Hz</span>
+                            <span>180Hz</span>
+                            <span>1.2kHz</span>
+                            <span>4.8kHz</span>
+                            <span>16kHz</span>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 3. 旋钮 / 阶梯式参数推子控制区 (TE 风格) -->
+                <section class="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-[#050805]/85 border border-[#003B00] p-2 sm:p-2.5" id="paramsContainer">
+                    <!-- 由 JS 动态渲染 GAIN / TONE / LEVEL / MIX 阶梯推子 -->
+                </section>
+
+                <div id="fwname">—</div>
+                <!-- 4. 效果链模块 (6个 TE 风格方形开关) -->
+                <section class="flex flex-col gap-1.5">
+                    <div id="fxLabel" class="flex items-center justify-between text-[11px] text-[#00CC33] px-0.5">
+                        <span>FX_CHAIN // SIGNAL_PATH</span>
+                        <span id="activeCountTag">ACTIVE: 4/6</span>
+                    </div>
+                    <div class="grid grid-cols-6 gap-1.5 sm:gap-2" id="fxChainContainer">
+                        <!-- 由 JS 动态渲染 NR / DRV / AMP / CAB / MOD / DLY -->
+                    </div>
+                </section>
+
+                <!-- 5. 底部操作栏 (TE 风格简洁按键提示标签) -->
+                <footer class="grid grid-cols-4 gap-1.5 sm:gap-2 pt-1.5 border-t border-[#003B00]">
+                    <button id="btnPrev" class="te-btn font-pixel text-[9px] sm:text-[10px] py-2 border border-[#003B00] bg-[#0A1F0A] text-[#00FF41] hover:bg-[#00FF41] hover:text-[#050805]">
+                        [PREV]
+                    </button>
+                    <button id="btnNext" class="te-btn font-pixel text-[9px] sm:text-[10px] py-2 border border-[#003B00] bg-[#0A1F0A] text-[#00FF41] hover:bg-[#00FF41] hover:text-[#050805]">
+                        [NEXT]
+                    </button>
+                    <button id="btnBypass" class="te-btn font-pixel text-[9px] sm:text-[10px] py-2 border border-[#003B00] bg-[#0A1F0A] text-[#00FF41] hover:border-[#FF5722]">
+                        [BYPASS]
+                    </button>
+                    <button id="btnTap" class="te-btn font-pixel text-[9px] sm:text-[10px] py-2 border border-[#003B00] bg-[#0A1F0A] text-[#E6FFE6] hover:bg-[#FF5722] hover:text-[#050805] hover:border-[#FF5722]">
+                        [TAP]
+                    </button>
+                </footer>
+
+            </div>
+        </div>
+    </main>
+
+    <script>
+        /**
+         * REMOTE FM1 // Matrix x Teenage Engineering 交互控制器
+         */
+        (function () {
+            'use strict';
+
+            // ---------------- 音效引擎 (Web Audio API 8-bit 极轻按键音) ----------------
+            let audioCtx = null;
+            let soundEnabled = true;
+
+            function playClick(freq = 880, duration = 0.035, type = 'square', gainVal = 0.03) {
+                if (!soundEnabled) return;
+                try {
+                    if (!audioCtx) {
+                        const AudioContext = window.AudioContext || window.webkitAudioContext;
+                        audioCtx = new AudioContext();
+                    }
+                    if (audioCtx.state === 'suspended') {
+                        audioCtx.resume();
+                    }
+                    const osc = audioCtx.createOscillator();
+                    const gain = audioCtx.createGain();
+                    osc.type = type;
+                    osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+                    gain.gain.setValueAtTime(gainVal, audioCtx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + duration);
+                    osc.connect(gain);
+                    gain.connect(audioCtx.destination);
+                    osc.start();
+                    osc.stop(audioCtx.currentTime + duration);
+                } catch (e) {
+                    // 忽略不支持音频环境的报错
+                }
+            }
+
+            // ---------------- 数据定义 ----------------
+            const FX_MODULES = ['NR', 'DRV', 'AMP', 'CAB', 'MOD', 'DLY'];
+
+            const PRESETS = [
+                {
+                    id: 'P-01',
+                    name: 'CLEAN_SYS',
+                    waveMode: 'sine',
+                    waveLabel: 'OSC:PURE_SIN',
+                    params: { GAIN: 28, TONE: 64, LEVEL: 82, MIX: 30 },
+                    fx: [true, false, true, true, false, true]
+                },
+                {
+                    id: 'P-02',
+                    name: 'NEON_CHOR',
+                    waveMode: 'chorus',
+                    waveLabel: 'OSC:MOD_DUAL',
+                    params: { GAIN: 42, TONE: 78, LEVEL: 75, MIX: 65 },
+                    fx: [true, false, true, true, true, false]
+                },
+                {
+                    id: 'P-03',
+                    name: 'ZION_DLY',
+                    waveMode: 'pulse',
+                    waveLabel: 'OSC:ECHO_PLS',
+                    params: { GAIN: 55, TONE: 58, LEVEL: 72, MIX: 84 },
+                    fx: [false, true, true, true, true, true]
+                },
+                {
+                    id: 'P-04',
+                    name: 'MATRIX_OD',
+                    waveMode: 'overdrive',
+                    waveLabel: 'OSC:CLIP_OD',
+                    params: { GAIN: 76, TONE: 68, LEVEL: 80, MIX: 52 },
+                    fx: [true, true, true, true, false, false]
+                },
+                {
+                    id: 'P-05',
+                    name: 'AGENT_FUZ',
+                    waveMode: 'fuzz',
+                    waveLabel: 'OSC:BIT_FUZZ',
+                    params: { GAIN: 94, TONE: 45, LEVEL: 88, MIX: 70 },
+                    fx: [true, true, true, false, true, true]
+                }
+            ];
+
+            // 当前运行状态
+            let state = {
+                presetIndex: 3, // 默认 P-04 // MATRIX_OD
+                isBypassed: false,
+                params: { ...PRESETS[3].params },
+                fx: [...PRESETS[3].fx],
+                bpm: 120,
+                tapTimes: []
+            };
+
+            // ---------------- DOM 引用 ----------------
+            const presetNameDisplay = document.getElementById('presetNameDisplay');
+            const presetIndexTag = document.getElementById('presetIndexTag');
+            const waveModeTag = document.getElementById('waveModeTag');
+            const bypassBadge = document.getElementById('bypassBadge');
+            const btnBypass = document.getElementById('btnBypass');
+            const paramsContainer = document.getElementById('paramsContainer');
+            const fxChainContainer = document.getElementById('fxChainContainer');
+            const activeCountTag = document.getElementById('activeCountTag');
+            const byteStream = document.getElementById('byteStream');
+            const bpmDisplay = document.getElementById('bpmDisplay');
+            const tapLed = document.getElementById('tapLed');
+            const soundToggle = document.getElementById('soundToggle');
+
+            // ---------------- 渲染参数控制区 (阶梯式像素推子) ----------------
+            const PARAM_KEYS = ['GAIN', 'TONE', 'LEVEL', 'MIX'];
+
+            function renderParams() {
+                paramsContainer.innerHTML = '';
+                PARAM_KEYS.forEach(key => {
+                    const val = state.params[key];
+                    const segments = 10;
+                    const activeSegs = Math.round((val / 100) * segments);
+
+                    const card = document.createElement('div');
+                    card.className = 'flex flex-col gap-1';
+
+                    // 标题与数字
+                    const header = document.createElement('div');
+                    header.className = 'flex items-center justify-between text-[11px] sm:text-xs';
+                    header.innerHTML = `
+                        <span class="text-[#00CC33] tracking-wider">${key}</span>
+                        <span class="font-pixel text-[9px] sm:text-[10px] text-[#E6FFE6]" id="val-${key}">${String(val).padStart(2, '0')}</span>
+                    `;
+
+                    // 阶梯条形图轨道 (支持点击与拖动)
+                    const track = document.createElement('div');
+                    track.className = 'fader-track flex items-center gap-[2px] h-5 sm:h-6 p-[2px] border border-[#003B00] bg-[#030503]';
+                    track.dataset.param = key;
+
+                    for (let i = 0; i < segments; i++) {
+                        const bar = document.createElement('div');
+                        const isLit = i < activeSegs;
+                        const isPeak = i >= 8 && isLit && (key === 'GAIN' || key === 'LEVEL');
+                        bar.className = 'flex-1 h-full transition-colors duration-75';
+                        bar.style.backgroundColor = isLit
+                            ? (isPeak ? '#FF5722' : '#00FF41')
+                            : '#0A1F0A';
+                        track.appendChild(bar);
+                    }
+
+                    // 绑定拖拽与点击事件
+                    const updateFromEvent = (clientX) => {
+                        const rect = track.getBoundingClientRect();
+                        let ratio = (clientX - rect.left) / rect.width;
+                        ratio = Math.max(0, Math.min(1, ratio));
+                        const newVal = Math.round(ratio * 99);
+                        if (newVal !== state.params[key]) {
+                            state.params[key] = newVal;
+                            updateParamUI(key, newVal);
+                            playClick(400 + newVal * 5, 0.015, 'triangle', 0.015);
+                        }
+                    };
+
+                    let dragging = false;
+                    track.addEventListener('pointerdown', (e) => {
+                        dragging = true;
+                        track.setPointerCapture(e.pointerId);
+                        updateFromEvent(e.clientX);
+                    });
+                    track.addEventListener('pointermove', (e) => {
+                        if (dragging) updateFromEvent(e.clientX);
+                    });
+                    track.addEventListener('pointerup', () => { dragging = false; });
+                    track.addEventListener('pointercancel', () => { dragging = false; });
+
+                    // 底部微调按钮 (-) (+)
+                    const controls = document.createElement('div');
+                    controls.className = 'flex justify-between gap-1 mt-0.5';
+                    const minusBtn = document.createElement('button');
+                    minusBtn.className = 'te-btn flex-1 text-[10px] leading-none py-1 border border-[#003B00] bg-[#0A1F0A] text-[#00CC33] hover:text-[#00FF41] hover:border-[#00FF41]';
+                    minusBtn.textContent = '-';
+                    minusBtn.addEventListener('click', () => {
+                        state.params[key] = Math.max(0, state.params[key] - 5);
+                        updateParamUI(key, state.params[key]);
+                        playClick(520, 0.02, 'square', 0.02);
+                    });
+
+                    const plusBtn = document.createElement('button');
+                    plusBtn.className = 'te-btn flex-1 text-[10px] leading-none py-1 border border-[#003B00] bg-[#0A1F0A] text-[#00CC33] hover:text-[#00FF41] hover:border-[#00FF41]';
+                    plusBtn.textContent = '+';
+                    plusBtn.addEventListener('click', () => {
+                        state.params[key] = Math.min(99, state.params[key] + 5);
+                        updateParamUI(key, state.params[key]);
+                        playClick(680, 0.02, 'square', 0.02);
+                    });
+
+                    controls.appendChild(minusBtn);
+                    controls.appendChild(plusBtn);
+
+                    card.appendChild(header);
+                    card.appendChild(track);
+                    card.appendChild(controls);
+                    paramsContainer.appendChild(card);
+                });
+            }
+
+            function updateParamUI(key, val) {
+                const valEl = document.getElementById(`val-${key}`);
+                if (valEl) valEl.textContent = String(val).padStart(2, '0');
+                const track = paramsContainer.querySelector(`[data-param="${key}"]`);
+                if (track) {
+                    const bars = track.children;
+                    const activeSegs = Math.round((val / 100) * bars.length);
+                    for (let i = 0; i < bars.length; i++) {
+                        const isLit = i < activeSegs;
+                        const isPeak = i >= 8 && isLit && (key === 'GAIN' || key === 'LEVEL');
+                        bars[i].style.backgroundColor = isLit
+                            ? (isPeak ? '#FF5722' : '#00FF41')
+                            : '#0A1F0A';
+                    }
+                }
+            }
+
+            // ---------------- 渲染效果链方块 ----------------
+            function renderFxChain() {
+                fxChainContainer.innerHTML = '';
+                let activeCount = 0;
+                FX_MODULES.forEach((mod, idx) => {
+                    const isActive = state.fx[idx];
+                    if (isActive) activeCount++;
+
+                    const btn = document.createElement('button');
+                    btn.className = `te-btn fx-block flex flex-col items-center justify-center py-2 sm:py-2.5 gap-1 ${isActive ? 'active' : ''} ${state.isBypassed ? 'bypassed' : ''}`;
+                    btn.innerHTML = `
+                        <span class="w-1.5 h-1.5 ${isActive ? 'bg-[#050805]' : 'bg-[#003B00]'}"></span>
+                        <span class="font-pixel text-[8px] sm:text-[10px]">${mod}</span>
+                    `;
+                    btn.addEventListener('click', () => {
+                        state.fx[idx] = !state.fx[idx];
+                        playClick(state.fx[idx] ? 980 : 420, 0.03, 'square', 0.025);
+                        renderFxChain();
+                    });
+                    fxChainContainer.appendChild(btn);
+                });
+                activeCountTag.textContent = `ACTIVE: ${activeCount}/${FX_MODULES.length}`;
+            }
+
+            // ---------------- 预设切换逻辑 ----------------
+            function applyPreset(index) {
+                const len = PRESETS.length;
+                state.presetIndex = (index + len) % len;
+                const p = PRESETS[state.presetIndex];
+                state.params = { ...p.params };
+                state.fx = [...p.fx];
+
+                presetIndexTag.textContent = `PATCH 0${state.presetIndex + 1} / 0${len}`;
+                presetNameDisplay.textContent = `${p.id} // ${p.name}`;
+                waveModeTag.textContent = p.waveLabel;
+
+                renderParams();
+                renderFxChain();
+                playClick(1040, 0.04, 'square', 0.025);
+            }
+
+            function toggleBypass() {
+                state.isBypassed = !state.isBypassed;
+                if (state.isBypassed) {
+                    bypassBadge.classList.remove('hidden');
+                    btnBypass.style.backgroundColor = '#FF5722';
+                    btnBypass.style.color = '#050805';
+                    btnBypass.style.borderColor = '#FF5722';
+                    playClick(300, 0.06, 'sawtooth', 0.025);
+                } else {
+                    bypassBadge.classList.add('hidden');
+                    btnBypass.style.backgroundColor = '';
+                    btnBypass.style.color = '';
+                    btnBypass.style.borderColor = '';
+                    playClick(880, 0.04, 'square', 0.025);
+                }
+                renderFxChain();
+            }
+
+            function handleTapTempo() {
+                const now = performance.now();
+                playClick(1320, 0.025, 'triangle', 0.03);
+                tapLed.style.backgroundColor = '#FF5722';
+                tapLed.style.boxShadow = '0 0 8px #FF5722';
+                setTimeout(() => {
+                    tapLed.style.backgroundColor = '#003B00';
+                    tapLed.style.boxShadow = 'none';
+                }, 90);
+
+                state.tapTimes = state.tapTimes.filter(t => now - t < 2500);
+                state.tapTimes.push(now);
+                if (state.tapTimes.length >= 2) {
+                    const diffs = [];
+                    for (let i = 1; i < state.tapTimes.length; i++) {
+                        diffs.push(state.tapTimes[i] - state.tapTimes[i - 1]);
+                    }
+                    const avg = diffs.reduce((a, b) => a + b, 0) / diffs.length;
+                    const newBpm = Math.max(40, Math.min(240, Math.round(60000 / avg)));
+                    state.bpm = newBpm;
+                    bpmDisplay.textContent = `BPM:${state.bpm}`;
+                }
+            }
+
+            // 绑定按钮事件
+            document.getElementById('prevPresetTop').addEventListener('click', () => applyPreset(state.presetIndex - 1));
+            document.getElementById('nextPresetTop').addEventListener('click', () => applyPreset(state.presetIndex + 1));
+            document.getElementById('btnPrev').addEventListener('click', () => applyPreset(state.presetIndex - 1));
+            document.getElementById('btnNext').addEventListener('click', () => applyPreset(state.presetIndex + 1));
+            btnBypass.addEventListener('click', toggleBypass);
+            document.getElementById('btnTap').addEventListener('click', handleTapTempo);
+
+            soundToggle.addEventListener('click', () => {
+                soundEnabled = !soundEnabled;
+                soundToggle.textContent = soundEnabled ? 'SFX:ON' : 'SFX:OFF';
+                soundToggle.style.color = soundEnabled ? '#00FF41' : '#003B00';
+                if (soundEnabled) playClick(1200, 0.03, 'square', 0.025);
+            });
+
+            // 跳动字节流装饰
+            setInterval(() => {
+                const hex = Math.floor(Math.random() * 255).toString(16).toUpperCase().padStart(2, '0');
+                byteStream.textContent = `0x${hex}`;
+            }, 350);
+
+            // ---------------- Matrix 数字雨背景 Canvas ----------------
+            const rainCanvas = document.getElementById('matrixRainCanvas');
+            const rainCtx = rainCanvas.getContext('2d');
+            const matrixChars = '01ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄ0123456789';
+            let rainDrops = [];
+            const fontSize = 12;
+
+            function resizeRainCanvas() {
+                rainCanvas.width = rainCanvas.parentElement.clientWidth;
+                rainCanvas.height = rainCanvas.parentElement.clientHeight;
+                const cols = Math.floor(rainCanvas.width / fontSize);
+                rainDrops = Array.from({ length: cols }, () => Math.random() * -40);
+            }
+
+            function drawRain() {
+                rainCtx.fillStyle = 'rgba(5, 8, 5, 0.12)';
+                rainCtx.fillRect(0, 0, rainCanvas.width, rainCanvas.height);
+                rainCtx.fillStyle = '#00FF41';
+                rainCtx.font = `${fontSize}px monospace`;
+
+                for (let i = 0; i < rainDrops.length; i++) {
+                    const text = matrixChars[Math.floor(Math.random() * matrixChars.length)];
+                    rainCtx.fillText(text, i * fontSize, rainDrops[i] * fontSize);
+                    if (rainDrops[i] * fontSize > rainCanvas.height && Math.random() > 0.975) {
+                        rainDrops[i] = 0;
+                    }
+                    rainDrops[i] += 0.45;
+                }
+            }
+
+            // ---------------- 8-bit 像素示波器 Canvas ----------------
+            const scopeCanvas = document.getElementById('scopeCanvas');
+            const scopeCtx = scopeCanvas.getContext('2d');
+            let phase = 0;
+
+            function resizeScopeCanvas() {
+                scopeCanvas.width = scopeCanvas.parentElement.clientWidth;
+                scopeCanvas.height = scopeCanvas.parentElement.clientHeight;
+            }
+
+            function drawScope() {
+                const w = scopeCanvas.width;
+                const h = scopeCanvas.height;
+                if (w === 0 || h === 0) return;
+
+                // 清除背景（保留极微弱余晖）
+                scopeCtx.fillStyle = 'rgba(3, 5, 3, 0.42)';
+                scopeCtx.fillRect(0, 0, w, h);
+
+                // 中心基准线
+                scopeCtx.strokeStyle = 'rgba(0, 59, 0, 0.6)';
+                scopeCtx.lineWidth = 1;
+                scopeCtx.beginPath();
+                scopeCtx.moveTo(0, h / 2);
+                scopeCtx.lineTo(w, h / 2);
+                scopeCtx.stroke();
+
+                // 根据参数计算波形特征
+                const gainNorm = state.params.GAIN / 100;
+                const toneNorm = state.params.TONE / 100;
+                const levelNorm = state.params.LEVEL / 100;
+                const mixNorm = state.params.MIX / 100;
+                const preset = PRESETS[state.presetIndex];
+
+                const step = 4; // 像素化步进
+                const amp = state.isBypassed ? 4 : (h * 0.36) * (0.25 + levelNorm * 0.75);
+                const freq = 0.025 + toneNorm * 0.055;
+
+                // 绘制像素化波形方块
+                scopeCtx.fillStyle = state.isBypassed ? '#003B00' : '#00FF41';
+                scopeCtx.shadowColor = state.isBypassed ? 'transparent' : '#00FF41';
+                scopeCtx.shadowBlur = state.isBypassed ? 0 : 6;
+
+                for (let x = 0; x < w; x += step) {
+                    const t = x * freq + phase;
+                    let yVal = 0;
+
+                    if (!state.isBypassed) {
+                        if (preset.waveMode === 'sine') {
+                            yVal = Math.sin(t);
+                        } else if (preset.waveMode === 'chorus') {
+                            yVal = (Math.sin(t) + Math.sin(t * 1.5 + phase * 0.4) * mixNorm) * 0.65;
+                        } else if (preset.waveMode === 'pulse') {
+                            yVal = Math.sin(t) > (0.2 - mixNorm * 0.3) ? 0.85 : -0.85;
+                            yVal *= (0.7 + 0.3 * Math.sin(phase * 0.3));
+                        } else if (preset.waveMode === 'overdrive') {
+                            const raw = Math.sin(t) * (1 + gainNorm * 3.5);
+                            yVal = Math.tanh(raw);
+                        } else if (preset.waveMode === 'fuzz') {
+                            const raw = Math.sin(t) * (1 + gainNorm * 5) + (Math.random() - 0.5) * 0.45;
+                            yVal = Math.max(-0.95, Math.min(0.95, Math.round(raw * 2) / 2));
+                        }
+                    } else {
+                        yVal = Math.sin(t) * 0.1;
+                    }
+
+                    // 量化到像素网格
+                    const rawY = h / 2 - yVal * amp;
+                    const snapY = Math.round(rawY / step) * step;
+
+                    scopeCtx.fillRect(x, snapY, step - 1, step - 1);
+
+                    // 若 DLY 或 MOD 开启，绘制弱余波
+                    if (!state.isBypassed && (state.fx[4] || state.fx[5])) {
+                        scopeCtx.fillStyle = 'rgba(0, 204, 51, 0.28)';
+                        const echoY = Math.round((h / 2 - yVal * amp * 0.55) / step) * step;
+                        scopeCtx.fillRect(x + 8, echoY, step - 1, step - 1);
+                        scopeCtx.fillStyle = '#00FF41';
+                    }
+                }
+
+                scopeCtx.shadowBlur = 0;
+                const speedFactor = (state.bpm / 120) * (0.12 + gainNorm * 0.08);
+                phase += state.isBypassed ? 0.04 : speedFactor;
+            }
+
+            // ---------------- 主循环与初始化 ----------------
+            let rainCounter = 0;
+            function loop() {
+                drawScope();
+                rainCounter++;
+                if (rainCounter % 2 === 0) {
+                    drawRain();
+                }
+                requestAnimationFrame(loop);
+            }
+
+            window.addEventListener('resize', () => {
+                resizeRainCanvas();
+                resizeScopeCanvas();
+            });
+
+            window.onload = function () {
+                resizeRainCanvas();
+                resizeScopeCanvas();
+                applyPreset(state.presetIndex);
+                loop();
+            };
+        })();
+            try {
+            var p = new URLSearchParams(location.search).get('name');
+            if (p) document.getElementById('fwname').textContent = p;
+        } catch (e) {}
+</script>
+</body>
+</html>

@@ -23,21 +23,9 @@ canvas{width:100%;max-width:360px;height:auto;aspect-ratio:1;image-rendering:pix
 .e1card h3{margin:0 0 10px;font:700 14px var(--title)}
 .e1preview{position:relative;width:100%;max-width:360px;aspect-ratio:1}
 .e1preview canvas{width:100%;height:100%}
-.matrix{position:absolute;inset:0;border:1px solid var(--border);border-radius:8px;overflow:hidden;
-  background:repeating-linear-gradient(0deg,#0d1115 0 19px,#162028 19px 20px),
-             repeating-linear-gradient(90deg,transparent 0 19px,rgba(80,180,140,.08) 19px 20px);
-  color:#cfe4ef;font-family:var(--ui);display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:10px;box-sizing:border-box}
+.matrix{position:absolute;inset:0;width:100%;height:100%;border:1px solid var(--border);
+  border-radius:8px;background:#050805}
 .matrix[hidden]{display:none}
-.mx-head{font:700 11px/1.2 var(--ui);letter-spacing:.14em;color:#d4a437;border-bottom:1px solid #4a3a1c;width:100%;text-align:center;padding-bottom:6px}
-.mx-leds{display:flex;gap:6px}.mx-leds i{width:10px;height:6px;background:#2a3a34;border:1px solid #3a5a4a}.mx-leds i:nth-child(-n+8){background:#4fd08a;box-shadow:0 0 4px #4fd08a}
-.mx-name{font:800 20px/1.15 var(--ui);letter-spacing:.08em;text-align:center;color:#f2e6c8;
-  text-shadow:2px 0 #ff2e63,-2px 0 #00e5ff,0 0 12px rgba(212,164,55,.45);
-  animation:e1glitch 1.6s steps(2,end) infinite;word-break:break-word;max-width:100%}
-@keyframes e1glitch{0%,92%,100%{transform:translate(0,0);text-shadow:2px 0 #ff2e63,-2px 0 #00e5ff}
-  93%{transform:translate(-2px,1px);text-shadow:4px 0 #ff2e63,-3px 0 #00e5ff}
-  95%{transform:translate(2px,-1px);text-shadow:-4px 0 #ff2e63,3px 0 #00e5ff}
-  97%{transform:translate(-1px,0);text-shadow:3px 0 #00e5ff,-2px 0 #ff2e63}}
-.mx-foot{font:600 10px/1.2 var(--ui);letter-spacing:.1em;color:#7fa0b4;border-top:1px solid #3a3020;width:100%;text-align:center;padding-top:6px}
 .e1row{min-height:0;justify-content:flex-start;padding:0;box-sizing:border-box;display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
 .e1btn{background:var(--raised);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 12px;font:700 13px var(--ui);cursor:pointer}
 .e1btn:hover{border-color:var(--accent)}
@@ -74,12 +62,7 @@ pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);b
     <div class="e1side">
       <div class="e1preview">
         <canvas id="c" width="240" height="240"></canvas>
-        <div id="matrix" class="matrix" hidden>
-          <div class="mx-head">REMOTE FM1 · MATRIX TE</div>
-          <div class="mx-leds"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-          <div class="mx-name" id="mxname">—</div>
-          <div class="mx-foot">GAIN · TONE // MATRIX</div>
-        </div>
+        <iframe id="matrix" class="matrix" title="Matrix TE 固件预览" hidden></iframe>
       </div>
       <div class="e1card">
         <h3>E1 面板状态</h3>
@@ -160,7 +143,10 @@ function renderMatrix() {
   const f = (CAT.firmwares || []).find(x => x.id === ACTIVE);
   const noThumb = !!(CAT.logos && CAT.logos[ACTIVE] && !(CAT.tiles && CAT.tiles[ACTIVE]));
   $('matrix').hidden = !noThumb;
-  $('mxname').textContent = (f && f.name) || ACTIVE || '—';
+  if (!noThumb) return;
+  const name = (f && f.name) || ACTIVE || '—';
+  const url = '/matrix-te.html?name=' + encodeURIComponent(name);
+  if ($('matrix').src !== new URL(url, location.href).href) $('matrix').src = url;
 }
 function renderList() {
   const cats = CAT_ORDER.filter(c => c === 'All' || (CAT.firmwares || []).some(f => (f.category || 'Other') === c));
