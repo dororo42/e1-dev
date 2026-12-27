@@ -7,7 +7,8 @@
 <link rel="stylesheet" href="/site.css">
 <link rel="stylesheet" href="/fw-browser.css">
 <style>
-html,body{height:auto;min-height:100dvh;overflow:auto;overscroll-behavior-y:contain}
+html,body{height:auto !important;min-height:100dvh;overflow-y:auto !important;overflow-x:hidden;overscroll-behavior-y:contain}
+main,.view{overflow:visible;height:auto}
 body{background:var(--window);color:var(--text);font-family:var(--ui);margin:0;touch-action:pan-y}
 .e1hdr{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 16px;background:var(--surface);border-bottom:1px solid var(--border)}
 .e1brand{font-family:var(--title);font-weight:700;font-size:16px;color:var(--text);letter-spacing:.02em}
@@ -63,7 +64,12 @@ pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);b
       <div class="e1card">
         <h3>E1 面板状态</h3>
         <div id="pstat" class="e1badge">—</div>
-        <div class="e1row"><button class="e1btn" id="stop">停止引擎</button></div>
+        <div id="curfw" class="e1badge">当前固件：— · 版本：—</div>
+        <div class="e1row">
+          <button class="e1btn primary" id="updcur">更新当前固件</button>
+          <button class="e1btn" id="instnew">安装新固件</button>
+          <button class="e1btn" id="stop">停止引擎</button>
+        </div>
         <p class="e1badge">选好固件后可关闭本页，E1 无头独立运行；面板操控为次要功能。</p>
       </div>
       <div class="e1card">
@@ -179,6 +185,7 @@ function loadCatalog() {
     ACTIVE = s.firmware || '';
     $('conn').textContent = '已连接 · ' + ACTIVE;
     render();
+    renderCurFw();
   }).catch(e => $('conn').textContent = '连接失败：' + e);
 }
 const FEEDS = [
@@ -191,6 +198,19 @@ const LIB_FILTERS = ['All','Installed','Update','Install'];
 let LIB_FILTER = 'All', INSTALLED = {};
 const setProg = v => { $('prog').firstElementChild.style.width = (v || 0) + '%'; };
 
+function renderCurFw() {
+  const f = (CAT.firmwares || []).find(x => x.id === ACTIVE);
+  const cur = INSTALLED[ACTIVE];
+  const ver = (f && f.version) || (cur && cur.version) || '—';
+  const name = (f && f.name) || ACTIVE || '—';
+  let extra = '';
+  if (f) {
+    const st = fwState(f);
+    if (st === 'Update') extra = ' · 可更新';
+    else if (st === 'Installed') extra = ' · 已安装';
+  }
+  $('curfw').textContent = '当前固件：' + name + ' · 版本：' + ver + extra;
+}
 async function loadLib() {
   try {
     const [j, st] = await Promise.all([fetch('/library').then(r=>r.json()),
@@ -201,6 +221,7 @@ async function loadLib() {
       ' · 可更新 ' + (j.updates || 0) + ' · 本地固件 ' + j.local_fw + ' 个 (' +
       (j.local_bytes / 1024 / 1024).toFixed(1) + ' MB) · 当前 ' + j.active;
     renderLibList();
+    renderCurFw();
   } catch (e) { $('libstat').textContent = '读取失败：' + e; }
 }
 function fwState(f) {
@@ -287,6 +308,35 @@ document.querySelectorAll('.e1tab').forEach(b => b.onclick = () => {
   if (b.dataset.view === 'panel') { btPoll(); loadLib(); }
 });
 $('stop').onclick = () => post('/stop', '').then(() => { $('pstat').textContent = '已请求停止'; });
+$('updcur').onclick = async () => {
+  const f = (CAT.firmwares || []).find(x => x.id === ACTIVE);
+  if (!f) { $('curfw').textContent = '当前固件不在目录中，请先同步上游目录'; return; }
+  if (!f.download || !f.download.url) {
+    $('curfw').textContent = '当前固件无下载地址，先同步上游目录…';
+    await $('sync').onclick();
+  }
+  const f2 = (CAT.firmwares || []).find(x => x.id === ACTIVE) || f;
+  if (f2.download && f2.download.url) await installFw(f2);
+  else $('curfw').textContent = '暂无上游下载源，可用「安装新固件」手动导入';
+};
+$('instnew').onclick = () => {
+  document.querySelectorAll('.e1tab').forEach(x => x.classList.remove('on'));
+  document.querySelectorAll('.view').forEach(x => x.classList.remove('on'));
+  document.querySelector('.e1tab[data-view="browse"]').classList.add('on');
+  $('browse').classList.add('on');
+  QUERY = ''; CATEGORY = 'All'; $('q').value = '';
+  render();
+  window.scrollTo(0, 0);
+  $('msg').textContent = '请在固件库选择要安装的固件（缩略图下方为名称）';
+};
+/* Explicit wheel fallback in case the host browser/iframe swallows native scroll. */
+window.addEventListener('wheel', e => {
+  if (e.target.closest && e.target.closest('.e1liblist,pre')) return;
+  const max = document.documentElement.scrollHeight - window.innerHeight;
+  if (max <= 1) return;
+  e.preventDefault();
+  window.scrollBy(0, e.deltaY);
+}, {passive:false});
 $('sync').onclick = async () => {
   $('libmsg').textContent = '同步上游 feeds…'; setProg(10);
   const byId = {};
