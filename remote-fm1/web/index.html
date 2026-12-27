@@ -10,10 +10,11 @@
 html,body{height:auto !important;min-height:100dvh;overflow-y:auto !important;overflow-x:hidden;overscroll-behavior-y:contain}
 main,.view{overflow:visible;height:auto}
 body{background:var(--window);color:var(--text);font-family:var(--ui);margin:0;touch-action:pan-y}
-.e1hdr{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 16px;background:var(--surface);border-bottom:1px solid var(--border)}
+.e1hdr{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap;padding:10px 16px;background:var(--surface);border-bottom:1px solid var(--border)}
+.e1brandbox{display:flex;flex-direction:column;gap:2px}
 .e1brand{font-family:var(--title);font-weight:700;font-size:16px;color:var(--text);letter-spacing:.02em}
-.e1tabs{display:flex;gap:6px;flex:1}
-.e1tab{background:var(--raised);color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:6px 14px;font:700 13px var(--ui);cursor:pointer}
+.e1tabs{display:flex;flex-direction:column;gap:6px;flex:1;min-width:140px}
+.e1tab{text-align:left;background:var(--raised);color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:6px 14px;font:700 13px var(--ui);cursor:pointer}
 .e1tab.on{background:var(--accent);color:var(--on-accent);border-color:transparent}
 .e1badge{font:500 12px var(--ui);color:var(--muted)}
 main{max-width:980px;margin:0 auto;padding:16px 16px 48px}
@@ -33,6 +34,8 @@ canvas{width:100%;max-width:360px;height:auto;aspect-ratio:1;image-rendering:pix
 .e1btn{background:var(--raised);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 12px;font:700 13px var(--ui);cursor:pointer}
 .e1btn:hover{border-color:var(--accent)}
 .e1btn.primary{background:var(--accent);color:var(--on-accent);border-color:transparent}
+#btdev{width:100%;min-width:0;box-sizing:border-box;height:36px}
+#btscan,#btconn,#btdisc{flex:1;min-width:0;text-align:center;padding:8px 6px}
 input[type=file],input[type=text]{background:var(--well);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font:13px var(--ui)}
 #msg{color:var(--amber);font:500 12px var(--ui);min-height:18px;margin-top:10px}
 pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);border-radius:8px;padding:10px;font:12px var(--ui);color:var(--muted);max-height:240px;overflow:auto}
@@ -50,12 +53,14 @@ pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);b
 </head>
 <body>
 <header class="e1hdr">
-  <span class="e1brand">RemoteFM1 · E1</span>
+  <div class="e1brandbox">
+    <span class="e1brand">RemoteFM1 · E1</span>
+    <span class="e1badge" id="conn">连接中…</span>
+  </div>
   <div class="e1tabs">
-    <button class="e1tab on" data-view="panel">面板预览与库更新</button>
+    <button class="e1tab on" data-view="panel">面板预览与更新</button>
     <button class="e1tab" data-view="browse">固件库</button>
   </div>
-  <span class="e1badge" id="conn">连接中…</span>
 </header>
 <main>
   <section class="view on" id="panel">
@@ -77,6 +82,8 @@ pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);b
         <div id="btstat" class="e1badge">读取中…</div>
         <div class="e1row">
           <select id="btdev" class="e1btn"><option value="">选择设备…</option></select>
+        </div>
+        <div class="e1row">
           <button class="e1btn" id="btscan">扫描</button>
           <button class="e1btn primary" id="btconn">连接</button>
           <button class="e1btn" id="btdisc">断开</button>
