@@ -413,15 +413,11 @@ int e1_core_load(const char *path, char *err, size_t errn)
             snprintf(err, errn, "export %s signature", FN[i].name); goto fail;
         }
     }
-    fprintf(stderr, "e1-core: %s\n", "initialize");
     C0(F_INITIALIZE);
-    fprintf(stderr, "e1-core: %s\n", "version");
     ver = C0(F_VERSION);
     if (ver != 1) { snprintf(err, errn, "rfm1_version=%u", ver); goto fail; }
-    fprintf(stderr, "e1-core: %s\n", "get");
     desc = C1(F_GET, E1_ABI);
     if (!desc) { snprintf(err, errn, "rfm1_get(%u)=0", E1_ABI); goto fail; }
-    fprintf(stderr, "e1-core: %s\n", "layout");
     for (int i = 0; i <= NLAYOUT; i++) {
         int32_t v = (int32_t)C1(F_LAYOUT, (uint32_t)i);
         int32_t want = i < NLAYOUT ? E1_LAYOUT[i] : -1;
@@ -441,23 +437,19 @@ int e1_core_load(const char *path, char *err, size_t errn)
     else
         snprintf(g_core_id, sizeof g_core_id, "%s", id);
 
-    fprintf(stderr, "e1-core: %s\n", "alloc");
     g_scratch = C1(F_ALLOC, E1_SCRATCH);
     g_audio_off = g_scratch + 1024u;
     if (!in_mem(g_scratch, E1_SCRATCH)) { snprintf(err, errn, "alloc scratch failed"); goto fail; }
     snprintf(g_flash_path, sizeof g_flash_path, "%s.bin", path);
     if (g_fn[F_FLASH_STAGE]) C2(F_FLASH_STAGE, 0, 0);
     memcpy(memp(NULL) + g_scratch, "fm1core:staged", sizeof "fm1core:staged");
-    fprintf(stderr, "e1-core: %s\n", "options");
     call(F_OPTIONS, g_scratch, 0, 0, 1);
     call(F_BOOT_OPTIONS, (uint32_t)-1, 0, (uint32_t)-1, 0);
     wr8(g_panel_off + __builtin_offsetof(e1_panel_t, ready), 2);
-    fprintf(stderr, "e1-core: %s\n", "init");
     C1(F_INIT, 0);
     if (g_err[0]) { snprintf(err, errn, "%s", g_err); goto fail; }
     (void)memsz;
 
-    fprintf(stderr, "e1-core: %s\n", "alsa");
     if (snd_pcm_open(&g_pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0) {
         if (snd_pcm_set_params(g_pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
                                2, E1_FS, 1, 100000) != 0) {
