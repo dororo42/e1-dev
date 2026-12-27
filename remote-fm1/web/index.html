@@ -285,7 +285,7 @@ async function installFw(f, btn) {
   const label = '安装 ' + (f.name || f.id) + ' ' + (f.version || '');
   $('libmsg').textContent = label + ' …'; log(label);
   try {
-    const urls = [f.download.url, f.download.upstream_url].filter((u,i,a)=>u && a.indexOf(u)===i);
+    const urls = [f.download.url, f.download.upstream_url, f.download.upstream_url2].filter((u,i,a)=>u && a.indexOf(u)===i);
     let buf = null, lastErr = '';
     for (const u of urls) {
       try {
@@ -349,6 +349,7 @@ $('sync').onclick = async () => {
           const e = byId[id] || (byId[id] = {id, name:id, version:ver});
           e.version = ver;
           e.download = {url:'/fw-cache/' + a.name, upstream_url:'https://gh-proxy.com/' + a.browser_download_url,
+                        upstream_url2:'https://gh-proxy.org/' + a.browser_download_url,
                         size:a.size, sha256:(a.digest || '').replace(/^sha256:/,'')};
           n++;
         }
