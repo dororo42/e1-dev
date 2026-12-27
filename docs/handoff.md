@@ -2765,3 +2765,10 @@ sh: write error: Device or resource busy
 - 网页新增「自定义路径」输入框与【按路径安装】：E1 本地路径走 `/library/fw/path`，`http(s)://` URL 走浏览器下载 + `/library/fw`（支持 CORS 镜像）；固件可不在目录中，也可用来为 `Catalog` 条目手动指定下载链接。
 - 真机验证：`/tmp/custom-demo.rfm1` → 安装为 `customdemo`，`/library/state` 出现该条目；CI `52097082496` 全绿，设备 `e1-remotefm1=1643f956`、`index.html=9309baeb`。
 - 当前状态仍可继续优化：① 降低 AMB-1 AOT 的静音补偿比例（调优 ALSA 消费线程优先级/ring 预取）；② 将 wasm2c AOT 从 AMB-1 扩展到更多核心（注册表 + 独立 `.so` + 补齐 WASI 导入）；③ 针对 `Catalog` 条目解析各项目 `repo/release` 自动补下载；④ 如需稳定演奏，USB Host MIDI 或原生 BLE GATT 客户端替换 shell/awk 桥。
+
+## 2026-12-27 · 优化 1 + 优化 2 完成：硬件节流与多核心 AOT .so（tree 657df57）
+
+- **优化 1（静音补偿）**：定位到 ALSA 线程原先瞬间灌满 1.36s 硬件缓冲、把 ring 抽干并大量补静音；改为 `snd_pcm_delay <= 4096` 按硬件时钟节流（缓冲 16384 帧）、1ms 欠载宽限、核心 SCHED_FIFO 22 > ALSA 20。AMB-1 10s `silence` 由 481 降至 34（降 93%），`xruns=0`、`drops=0`。
+- **优化 2（AOT 扩展）**：`e1_aot_api.h` + `e1_aot_mod.c` 通用模块模板；`e1_core.c` 用 `dlopen("/mnt/sdcard/e1-linux/e1web/remotefm1/aot/<id>.so")` 加载任意 AOT 模块，失败自动回退 wasm3；宿主以 `-rdynamic` 导出 WASI 导入（clock_time_get/fd_write 等）。CI 用 wasm2c 生成并编译 5 个 arm64 `.so`（amb/386dx/cs1/dinghyfw/sloop3，总 2.9MB）到 `e1-aot-so` artifact。修复了 digit-leading include guard（386dx）、`wasm2c_<id>_instantiate` 符号名与提取前缀。
+- 真机 5 核心全部以 `AOT` 加载：10s 稳态 AMB-1 `waudio_us=38µs`（wasm3 约 1616µs，≈42× 提速）、`silence=34/10s`、`xruns=0`、`drops=0`；cs1 `waudio_us=39µs`、`silence=53/10s`、`xruns=0`。
+- CI `52111008142` 全绿，设备 `e1-remotefm1=c18020e7`、`aot/*.so` 5 个。后续可按同一模板扩展更多核心。
