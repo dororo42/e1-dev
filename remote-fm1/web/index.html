@@ -7,105 +7,104 @@
 <link rel="stylesheet" href="/site.css">
 <link rel="stylesheet" href="/fw-browser.css">
 <style>
-body{background:var(--window);color:var(--text);font-family:var(--ui);margin:0}
-.hdr{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 16px;background:var(--surface);border-bottom:1px solid var(--border)}
-.brand{font-family:var(--title);font-weight:700;font-size:16px;color:var(--text);letter-spacing:.02em}
-.tabs{display:flex;gap:6px;flex:1}
-.tab{background:var(--raised);color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:6px 14px;font:700 13px var(--ui);cursor:pointer}
-.tab.on{background:var(--accent);color:var(--on-accent);border-color:transparent}
-.badge{font:500 12px var(--ui);color:var(--muted)}
-main{max-width:980px;margin:0 auto;padding:16px}
+html,body{height:auto;min-height:100dvh;overflow:auto;overscroll-behavior-y:contain}
+body{background:var(--window);color:var(--text);font-family:var(--ui);margin:0;touch-action:pan-y}
+.e1hdr{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 16px;background:var(--surface);border-bottom:1px solid var(--border)}
+.e1brand{font-family:var(--title);font-weight:700;font-size:16px;color:var(--text);letter-spacing:.02em}
+.e1tabs{display:flex;gap:6px;flex:1}
+.e1tab{background:var(--raised);color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:6px 14px;font:700 13px var(--ui);cursor:pointer}
+.e1tab.on{background:var(--accent);color:var(--on-accent);border-color:transparent}
+.e1badge{font:500 12px var(--ui);color:var(--muted)}
+main{max-width:980px;margin:0 auto;padding:16px 16px 48px}
 .view{display:none}.view.on{display:block}
 .fb-bar{margin-bottom:14px}
-.grid{columns:5 136px;column-gap:14px}
-.tile{break-inside:avoid;display:inline-block;width:100%;text-align:center;background:transparent;border:0;padding:0 0 16px;cursor:pointer}
-.thumb{width:96px;height:96px;margin:0 auto 6px;border-radius:8px;background-repeat:no-repeat;image-rendering:pixelated;display:flex;align-items:flex-end;justify-content:center;padding:4px;box-sizing:border-box;font:700 16px var(--title);color:#fff;text-shadow:0 1px 3px #000}
-.tname{display:inline-block;max-width:100%;font:700 13px/1.25 var(--ui);color:var(--row-text);text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px 8px;border-radius:6px}
-.tile:hover .tname{background:var(--raised)}
-.tile.active .tname{background:var(--accent);color:var(--on-accent);box-shadow:0 0 0 2px var(--accent-soft)}
-.side{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start}
-canvas{width:min(96vw,360px);height:min(96vw,360px);image-rendering:pixelated;touch-action:none;border:1px solid var(--border);border-radius:8px;background:#000}
-.card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px;flex:1;min-width:260px}
-.card h3{margin:0 0 10px;font:700 14px var(--title)}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
-.btn{background:var(--raised);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 12px;font:700 13px var(--ui);cursor:pointer}
-.btn:hover{border-color:var(--accent)}
-.btn.primary{background:var(--accent);color:var(--on-accent);border-color:transparent}
+.e1grid{columns:5 136px;column-gap:14px;overflow:visible;padding-bottom:8px}
+.e1tile{break-inside:avoid;display:inline-block;width:100%;text-align:center;background:transparent;border:0;padding:0 0 16px;cursor:pointer}
+.e1thumb{width:96px;height:96px;margin:0 auto 6px;border-radius:8px;background-repeat:no-repeat;image-rendering:pixelated;display:flex;align-items:flex-end;justify-content:center;padding:4px;box-sizing:border-box;font:700 16px var(--title);color:#fff;text-shadow:0 1px 3px #000}
+.e1tname{display:inline-block;max-width:100%;font:700 13px/1.25 var(--ui);color:var(--row-text);text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px 8px;border-radius:6px}
+.e1tile:hover .e1tname{background:var(--raised)}
+.e1tile.active .e1tname{background:var(--accent);color:var(--on-accent);box-shadow:0 0 0 2px var(--accent-soft)}
+.e1side{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;align-items:start}
+canvas{width:100%;max-width:360px;height:auto;aspect-ratio:1;image-rendering:pixelated;touch-action:none;border:1px solid var(--border);border-radius:8px;background:#000}
+.e1card,.e1card:hover{height:auto;display:block;position:static;cursor:default;box-sizing:border-box;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px;flex:1;min-width:260px}
+.e1card h3{margin:0 0 10px;font:700 14px var(--title)}
+.e1row{min-height:0;justify-content:flex-start;padding:0;box-sizing:border-box;display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.e1btn{background:var(--raised);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 12px;font:700 13px var(--ui);cursor:pointer}
+.e1btn:hover{border-color:var(--accent)}
+.e1btn.primary{background:var(--accent);color:var(--on-accent);border-color:transparent}
 input[type=file],input[type=text]{background:var(--well);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font:13px var(--ui)}
 #msg{color:var(--amber);font:500 12px var(--ui);min-height:18px;margin-top:10px}
 pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);border-radius:8px;padding:10px;font:12px var(--ui);color:var(--muted);max-height:240px;overflow:auto}
-.liblist{margin:10px 0;max-height:320px;overflow:auto;border:1px solid var(--border);border-radius:8px}
-.lrow{display:flex;align-items:center;gap:10px;padding:8px 10px;border-bottom:1px solid var(--line);font:13px var(--ui)}
-.lrow:last-child{border-bottom:0}
-.lrow .lname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.lbadge{font:700 11px var(--ui);padding:3px 8px;border-radius:999px;background:var(--raised);color:var(--muted)}
-.lbadge.installed{background:var(--accent-soft);color:var(--accent)}
-.lbadge.update{background:var(--amber);color:var(--on-accent)}
-.lrow .btn{padding:4px 10px;font-size:12px}
+.e1liblist{margin:10px 0;max-height:320px;overflow:auto;border:1px solid var(--border);border-radius:8px}
+.e1lrow{display:flex;align-items:center;gap:10px;padding:8px 10px;border-bottom:1px solid var(--line);font:13px var(--ui)}
+.e1lrow:last-child{border-bottom:0}
+.e1lrow .e1lname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.e1lbadge{font:700 11px var(--ui);padding:3px 8px;border-radius:999px;background:var(--raised);color:var(--muted)}
+.e1lbadge.installed{background:var(--accent-soft);color:var(--accent)}
+.e1lbadge.update{background:var(--amber);color:var(--on-accent)}
+.e1lrow .e1btn{padding:4px 10px;font-size:12px}
 #prog{height:4px;background:var(--well);border-radius:4px;overflow:hidden;margin:6px 0}
 #prog>i{display:block;height:100%;width:0;background:var(--accent)}
 </style>
 </head>
 <body>
-<header class="hdr">
-  <span class="brand">RemoteFM1 · E1</span>
-  <div class="tabs">
-    <button class="tab on" data-view="browse">固件库</button>
-    <button class="tab" data-view="panel">面板预览</button>
-    <button class="tab" data-view="library">固件库更新</button>
+<header class="e1hdr">
+  <span class="e1brand">RemoteFM1 · E1</span>
+  <div class="e1tabs">
+    <button class="e1tab on" data-view="panel">面板预览与库更新</button>
+    <button class="e1tab" data-view="browse">固件库</button>
   </div>
-  <span class="badge" id="conn">连接中…</span>
+  <span class="e1badge" id="conn">连接中…</span>
 </header>
 <main>
-  <section class="view on" id="browse">
-    <div class="fb fb-bar">
-      <div class="fb-search"><input class="fb-q" id="q" placeholder="搜索固件名称 / 作者 / 标签…"></div>
-      <div class="fb-chips" id="cats"></div>
-    </div>
-    <div class="grid" id="grid"></div>
-    <div id="msg"></div>
-  </section>
-  <section class="view" id="panel">
-    <div class="side">
+  <section class="view on" id="panel">
+    <div class="e1side">
       <canvas id="c" width="240" height="240"></canvas>
-      <div class="card">
+      <div class="e1card">
         <h3>E1 面板状态</h3>
-        <div id="pstat" class="badge">—</div>
-        <div class="row"><button class="btn" id="stop">停止引擎</button></div>
-        <p class="badge">选好固件后可关闭本页，E1 无头独立运行；面板操控为次要功能。</p>
+        <div id="pstat" class="e1badge">—</div>
+        <div class="e1row"><button class="e1btn" id="stop">停止引擎</button></div>
+        <p class="e1badge">选好固件后可关闭本页，E1 无头独立运行；面板操控为次要功能。</p>
       </div>
-      <div class="card">
+      <div class="e1card">
         <h3>蓝牙连接（SMC-PAD · 参考 drummed）</h3>
-        <div id="btstat" class="badge">读取中…</div>
-        <div class="row">
-          <select id="btdev" class="btn"><option value="">选择设备…</option></select>
-          <button class="btn" id="btscan">扫描</button>
-          <button class="btn primary" id="btconn">连接</button>
-          <button class="btn" id="btdisc">断开</button>
+        <div id="btstat" class="e1badge">读取中…</div>
+        <div class="e1row">
+          <select id="btdev" class="e1btn"><option value="">选择设备…</option></select>
+          <button class="e1btn" id="btscan">扫描</button>
+          <button class="e1btn primary" id="btconn">连接</button>
+          <button class="e1btn" id="btdisc">断开</button>
         </div>
-        <div id="btmsg" class="badge"></div>
+        <div id="btmsg" class="e1badge"></div>
       </div>
     </div>
-  </section>
-  <section class="view" id="library">
-    <div class="card">
+    <div class="e1card">
       <h3>E1 本地固件库</h3>
-      <div id="libstat" class="badge">读取中…</div>
-      <div class="row"><button class="btn primary" id="sync">同步上游目录</button>
-        <button class="btn" id="updateall">更新全部</button>
-        <span class="badge">浏览器拉取上游 feeds 后写入 E1（E1 无外网）</span></div>
+      <div id="libstat" class="e1badge">读取中…</div>
+      <div class="e1row"><button class="e1btn primary" id="sync">同步上游目录</button>
+        <button class="e1btn" id="updateall">更新全部</button>
+        <span class="e1badge">浏览器拉取上游 feeds 后写入 E1（E1 无外网）</span></div>
       <div class="fb-chips" id="libfilter"></div>
-      <div id="liblist" class="liblist"></div>
-      <div class="row"><span class="badge">目录 JSON</span><input type="file" id="fcat" accept=".json,application/json"></div>
-      <div class="row"><span class="badge">缩略图雪碧图</span><input type="file" id="ftiles" accept="image/png"></div>
-      <div class="row"><span class="badge">固件 ID</span><input type="text" id="fwid" placeholder="例如 fizz">
-        <span class="badge">格式</span><select id="fwfmt" class="btn"><option value="rfm1">.rfm1</option><option value="fwsc">.fwsc</option></select>
+      <div id="liblist" class="e1liblist"></div>
+      <div class="e1row"><span class="e1badge">目录 JSON</span><input type="file" id="fcat" accept=".json,application/json"></div>
+      <div class="e1row"><span class="e1badge">缩略图雪碧图</span><input type="file" id="ftiles" accept="image/png"></div>
+      <div class="e1row"><span class="e1badge">固件 ID</span><input type="text" id="fwid" placeholder="例如 fizz">
+        <span class="e1badge">格式</span><select id="fwfmt" class="e1btn"><option value="rfm1">.rfm1</option><option value="fwsc">.fwsc</option></select>
         <input type="file" id="ffw" accept=".rfm1,.fwsc,application/octet-stream"></div>
       <div id="prog"><i></i></div>
       <div id="libmsg"></div>
       <pre id="log"></pre>
     </div>
   </section>
+  <section class="view" id="browse">
+    <div class="fb fb-bar">
+      <div class="fb-search"><input class="fb-q" id="q" placeholder="搜索固件名称 / 作者 / 标签…"></div>
+      <div class="fb-chips" id="cats"></div>
+    </div>
+    <div class="e1grid" id="grid"></div>
+    <div id="msg"></div>
+  </section>
+
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -126,9 +125,10 @@ function hue(id) {
   return 'hsl(' + (h % 360) + ' 42% 34%)';
 }
 function thumbStyle(f) {
-  const t = CAT.tiles && CAT.tiles[f.id];
+  const t = (CAT.tiles && CAT.tiles[f.id]) || (CAT.logos && CAT.logos[f.id]);
+  const img = (CAT.tiles && CAT.tiles[f.id]) ? '/tiles.png' : '/logos.png';
   if (t) {
-    return 'background-image:url(/tiles.png);background-position:-' + t[0] + 'px -' + t[1] + 'px;' +
+    return 'background-image:url(' + img + ');background-position:-' + t[0] + 'px -' + t[1] + 'px;' +
            'width:' + t[2] + 'px;height:' + t[3] + 'px;background-color:#141210';
   }
   return 'background:' + hue(f.id) + ';width:96px;height:96px';
@@ -150,14 +150,14 @@ function render() {
     if (CATEGORY !== 'All' && (f.category || 'Other') !== CATEGORY) continue;
     if (q && !((f.name || '') + ' ' + f.id + ' ' + (f.author || '') + ' ' + (f.tag || '')).toLowerCase().includes(q)) continue;
     const el = document.createElement('div');
-    el.className = 'tile' + (f.id === ACTIVE ? ' active' : '');
+    el.className = 'e1tile' + (f.id === ACTIVE ? ' active' : '');
     el.title = f.what || f.tag || f.name;
     const th = document.createElement('div');
-    th.className = 'thumb';
+    th.className = 'e1thumb';
     th.setAttribute('style', thumbStyle(f));
-    if (!CAT.tiles || !CAT.tiles[f.id]) th.textContent = (f.name || f.id).slice(0, 2).toUpperCase();
+    if (!(CAT.tiles && CAT.tiles[f.id]) && !(CAT.logos && CAT.logos[f.id])) th.textContent = (f.name || f.id).slice(0, 2).toUpperCase();
     const nm = document.createElement('div');
-    nm.className = 'tname'; nm.textContent = f.name || f.id;
+    nm.className = 'e1tname'; nm.textContent = f.name || f.id;
     el.append(th, nm);
     el.onclick = () => selectFw(f.id);
     $('grid').appendChild(el);
@@ -221,16 +221,16 @@ function renderLibList() {
   for (const f of (CAT.firmwares || [])) {
     const st = fwState(f);
     if (LIB_FILTER !== 'All' && st !== LIB_FILTER) continue;
-    const row = document.createElement('div'); row.className = 'lrow';
-    const nm = document.createElement('div'); nm.className = 'lname';
+    const row = document.createElement('div'); row.className = 'e1lrow';
+    const nm = document.createElement('div'); nm.className = 'e1lname';
     nm.textContent = (f.name || f.id) + ' · ' + (f.version || '') + ' · ' + (f.author || '');
     const badge = document.createElement('span');
-    badge.className = 'lbadge' + (st === 'Installed' ? ' installed' : st === 'Update' ? ' update' : '');
+    badge.className = 'e1lbadge' + (st === 'Installed' ? ' installed' : st === 'Update' ? ' update' : '');
     badge.textContent = st;
     row.append(nm, badge);
     if (f.download && f.download.url) {
       const btn = document.createElement('button');
-      btn.className = 'btn' + (st === 'Update' ? ' primary' : '');
+      btn.className = 'e1btn' + (st === 'Update' ? ' primary' : '');
       btn.textContent = st === 'Update' ? '更新' : st === 'Installed' ? '重装' : '安装';
       btn.onclick = () => installFw(f, btn);
       row.appendChild(btn);
@@ -280,12 +280,11 @@ async function updateAll() {
   $('libmsg').textContent = '批量更新完成：' + todo.length + ' 项';
 }
 $('q').addEventListener('input', e => { QUERY = e.target.value; render(); });
-document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
-  document.querySelectorAll('.tab').forEach(x => x.classList.remove('on'));
+document.querySelectorAll('.e1tab').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.e1tab').forEach(x => x.classList.remove('on'));
   document.querySelectorAll('.view').forEach(x => x.classList.remove('on'));
   b.classList.add('on'); $(b.dataset.view).classList.add('on');
-  if (b.dataset.view === 'library') loadLib();
-  if (b.dataset.view === 'panel') btPoll();
+  if (b.dataset.view === 'panel') { btPoll(); loadLib(); }
 });
 $('stop').onclick = () => post('/stop', '').then(() => { $('pstat').textContent = '已请求停止'; });
 $('sync').onclick = async () => {
@@ -514,6 +513,8 @@ canvas.addEventListener('pointercancel', () => { if (downKey >= 0) { sendEvent('
   }).catch(() => {}), 3000);
 }
 loadCatalog();
+btPoll();
+loadLib();
 </script>
 </body>
 </html>

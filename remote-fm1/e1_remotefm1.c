@@ -927,6 +927,7 @@ static void handle_client(client_t *c)
     if (strncmp(line, "GET /fw/", 8) == 0 ||
         strncmp(line, "GET /catalog.json", 17) == 0 ||
         strncmp(line, "GET /tiles.png", 14) == 0 ||
+        strncmp(line, "GET /logos.png", 14) == 0 ||
         strncmp(line, "GET /site.css", 13) == 0 ||
         strncmp(line, "GET /fw-browser.css", 19) == 0 ||
         strncmp(line, "GET /LICENSES.txt", 17) == 0) {

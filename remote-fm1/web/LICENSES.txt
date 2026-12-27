@@ -17,3 +17,7 @@ See /home/doro/RemoteFM1/LICENSING.md for the full licence breakdown.
 
 If you distribute a binary built from this tree, provide the corresponding
 source for the GPL-3.0-only CSS/derived catalog under the same licence.
+
+- logos.png: 37 generated 96px 8-bit + dark-empire name plaques for firmwares
+  without upstream tile screenshots, generated locally by E1-dev tooling (no
+  external artwork).
