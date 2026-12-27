@@ -135,6 +135,13 @@ jobs:
           path: remotefm1
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Checkout FM1VST upstream (wasm3 v0.5.0 for .rfm1 core host)
+        uses: actions/checkout@v4
+        with:
+          repository: Quixotic7/FM1VST
+          ref: b76c291adecb616d6e66bad3b4e080fc0e947db2
+          path: fm1vst
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
@@ -209,19 +216,25 @@ jobs:
           docker run --rm --platform linux/arm64 \
             -v "$GITHUB_WORKSPACE/e1-dev":/src \
             -v "$GITHUB_WORKSPACE/remotefm1":/rfm \
+            -v "$GITHUB_WORKSPACE/fm1vst":/fm1vst \
             -v "$GITHUB_WORKSPACE/artifact":/out \
             -w /src arm64v8/ubuntu@sha256:f4c51ba054967fd4b06715f1b67078efbe9ca152e8be98d8f3c1f4d08c6042f8 bash -lc '
               set -eu
               sed -i "s|http://archive.ubuntu.com/ubuntu|http://old-releases.ubuntu.com/ubuntu|g" /etc/apt/sources.list
               sed -i "s|http://security.ubuntu.com/ubuntu|http://old-releases.ubuntu.com/ubuntu|g" /etc/apt/sources.list
               apt-get -o Acquire::Check-Valid-Until=false update
-              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential file
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential file libasound2-dev
+              W=/fm1vst/third_party/wasm3/source
+              mkdir -p /tmp/w3
+              for f in bind code compile core emit env exec function info module optimize parse; do
+                gcc -O2 -std=gnu11 -I"$W" -c "$W/m3_$f.c" -o "/tmp/w3/m3_$f.o"
+              done
               CFLAGS="-O2 -std=gnu11 -Wall -Wextra -D_GNU_SOURCE"
-              gcc $CFLAGS -I/rfm/host/include -I/rfm/proto -I/rfm/firmware/src \
+              gcc $CFLAGS -I/rfm/host/include -I/rfm/proto -I/rfm/firmware/src -I"$W" \
                 -o /out/e1-remotefm1 \
-                remote-fm1/e1_remotefm1.c \
+                remote-fm1/e1_remotefm1.c remote-fm1/e1_core.c /tmp/w3/*.o \
                 /rfm/host/src/screen.c /rfm/host/src/codec.c /rfm/host/src/tiles_ref.c \
-                -lm -lpthread
+                -lasound -lm -lpthread
               file /out/e1-remotefm1
               readelf -h /out/e1-remotefm1 | grep -E "Machine:|Type:"
               maxv=$(objdump -T /out/e1-remotefm1 | grep -o "GLIBC_[0-9.]*" | sed "s/GLIBC_//" | sort -V | tail -1)

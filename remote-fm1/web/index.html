@@ -26,7 +26,7 @@ canvas{width:100%;max-width:360px;height:auto;aspect-ratio:1;image-rendering:pix
 .e1btn:hover{border-color:var(--accent)}
 .e1btn.primary{background:var(--accent);color:var(--on-accent);border-color:transparent}
 #btdev{width:100%;min-width:0;box-sizing:border-box;height:36px}
-#btscan,#btconn,#btdisc,#stop,#updcur,#instnew{flex:1;min-width:0;text-align:center;padding:8px 6px}
+#btscan,#btconn,#btdisc,#stop,#updcur,#fwproj{flex:1;min-width:0;text-align:center;padding:8px 6px}
 input[type=file],input[type=text]{background:var(--well);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font:13px var(--ui)}
 pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);border-radius:8px;padding:10px;font:12px var(--ui);color:var(--muted);max-height:240px;overflow:auto}
 .e1liblist{margin:10px 0;max-height:320px;overflow:auto;border:1px solid var(--border);border-radius:8px}
@@ -63,7 +63,7 @@ pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);b
         <div class="e1row">
           <button class="e1btn" id="stop">停止</button>
           <button class="e1btn primary" id="updcur">更新固件</button>
-          <button class="e1btn" id="instnew">安装新固件</button>
+          <button class="e1btn" id="fwproj">固件项目</button>
         </div>
         <p class="e1badge">选好固件后可关闭本页，E1 无头独立运行；面板操控为次要功能。</p>
       </div>
@@ -273,12 +273,12 @@ $('updcur').onclick = async () => {
   if (f2.download && f2.download.url) await installFw(f2);
   else $('curfw').textContent = '暂无上游下载源，可用「安装新固件」手动导入';
 };
-$('instnew').onclick = () => {
-  QUERY = ''; CATEGORY = 'All'; $('q').value = '';
-  renderList();
-  $('liblist').scrollIntoView({behavior:'smooth', block:'center'});
-  $('q').focus();
-  $('libmsg').textContent = '请在下方列表选择要安装的固件（点选名称即切换）';
+$('fwproj').onclick = () => {
+  const f = (CAT.firmwares || []).find(x => x.id === ACTIVE);
+  const url = (f && (f.site || f.source || (f.repo ? 'https://github.com/' + f.repo : ''))) ||
+              'https://github.com/Quixotic7/RemoteFM1FW';
+  window.open(url, '_blank', 'noopener');
+  $('libmsg').textContent = '已打开固件项目页：' + url;
 };
 /* Explicit wheel fallback in case the host browser/iframe swallows native scroll. */
 window.addEventListener('wheel', e => {
@@ -314,7 +314,7 @@ $('sync').onclick = async () => {
       } else if (j.firmwares && Array.isArray(j.firmwares)) {
         for (const f of j.firmwares) {
           const e = byId[f.id] || (byId[f.id] = {id:f.id, name:f.name || f.id});
-          for (const k of ['name','version','author','category','tag','license','what','image'])
+          for (const k of ['name','version','author','category','tag','license','what','image','site','source','repo','release'])
             if (f[k] !== undefined) e[k] = f[k];
           if (f.rfm1 || f.download) {
             const d = f.rfm1 || f.download;

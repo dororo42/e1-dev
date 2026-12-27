@@ -1,0 +1,519 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (C) 2026 RemoteFM1 contributors, E1 port */
+/* e1_core.c: E1 headless .rfm1 core host (RemoteFM1 .rfm1 format v1, ABI 6).
+ *
+ * Runs a .rfm1 WebAssembly module in wasm3 v0.5.0 (MIT), drives the ABI's
+ * device clock (tick 1 ms, frame every 15 ms, audio 128 stereo frames at
+ * 44.1 kHz into ALSA), exchanges panel input/output with e1_remotefm1.c, and
+ * persists the core's flash image next to the .rfm1 file.
+ *
+ * The layout constants below are the ABI facts from FM1VST core-api/fm1core.h
+ * (GPL-3.0-only); no code from that header or rfm1_run.c is copied here.
+ */
+#define _GNU_SOURCE
+#include <alsa/asoundlib.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "wasm3.h"
+#include "m3_api_defs.h"
+#include "m3_env.h"
+
+#define E1_LCD_W 240
+#define E1_LCD_H 240
+#define E1_BLOCK 128
+#define E1_FS 44100
+#define E1_NKEY 27
+#define E1_NBTN 14
+#define E1_NENC 7
+#define E1_NCOL 11
+#define E1_NLINE 4
+#define E1_NB 14
+#define E1_NE 8
+#define E1_ABI 6u
+#define E1_SCRATCH 8192u
+
+/* fm1panel_t layout (wasm32, identical on host arm64: all fields are u32/i32/u8/u16) */
+typedef struct {
+    volatile uint32_t keys, buttons, keys_tap, buttons_tap;
+    volatile int32_t enc[E1_NENC];
+    volatile int32_t master;
+    volatile uint8_t key_vel[E1_NKEY], key_lean[E1_NKEY];
+    uint8_t led[E1_NCOL][E1_NLINE];
+    uint8_t led_play_green;
+    uint16_t lcd[E1_LCD_W * E1_LCD_H];
+    volatile uint32_t lcd_writes;
+    uint8_t btn_id[E1_NB], enc_id[E1_NE - 1];
+    int8_t enc_dir[E1_NE - 1];
+    uint8_t ready;
+} e1_panel_t;
+
+/* fm1core_t as wasm32 lays it out */
+typedef struct {
+    uint32_t abi_version, id, name, version, source_url, family, license, gated, flash_size;
+    uint32_t button_names[E1_NB];
+    uint32_t params, nparams, panel, keymap;
+    uint32_t options, boot_options, init, tick, frame, idle, audio, midi_in, midi_out_take, dump, stats, ui_info,
+        shutdown, halted, flash_stage, flash, flash_dirty, flash_sync, param_epoch, knob_target, credits;
+} e1_desc_w32;
+
+static const int32_t E1_LAYOUT[] = {
+    sizeof(e1_panel_t),
+    (int32_t)__builtin_offsetof(e1_panel_t, keys),
+    (int32_t)__builtin_offsetof(e1_panel_t, buttons),
+    (int32_t)__builtin_offsetof(e1_panel_t, keys_tap),
+    (int32_t)__builtin_offsetof(e1_panel_t, buttons_tap),
+    (int32_t)__builtin_offsetof(e1_panel_t, enc),
+    (int32_t)__builtin_offsetof(e1_panel_t, master),
+    (int32_t)__builtin_offsetof(e1_panel_t, key_vel),
+    (int32_t)__builtin_offsetof(e1_panel_t, key_lean),
+    (int32_t)__builtin_offsetof(e1_panel_t, led),
+    (int32_t)__builtin_offsetof(e1_panel_t, led_play_green),
+    (int32_t)__builtin_offsetof(e1_panel_t, lcd),
+    (int32_t)__builtin_offsetof(e1_panel_t, lcd_writes),
+    (int32_t)__builtin_offsetof(e1_panel_t, btn_id),
+    (int32_t)__builtin_offsetof(e1_panel_t, enc_id),
+    (int32_t)__builtin_offsetof(e1_panel_t, enc_dir),
+    (int32_t)__builtin_offsetof(e1_panel_t, ready),
+    sizeof(e1_desc_w32),
+    (int32_t)__builtin_offsetof(e1_desc_w32, abi_version),
+    (int32_t)__builtin_offsetof(e1_desc_w32, id),
+    (int32_t)__builtin_offsetof(e1_desc_w32, name),
+    (int32_t)__builtin_offsetof(e1_desc_w32, version),
+    (int32_t)__builtin_offsetof(e1_desc_w32, source_url),
+    (int32_t)__builtin_offsetof(e1_desc_w32, family),
+    (int32_t)__builtin_offsetof(e1_desc_w32, license),
+    (int32_t)__builtin_offsetof(e1_desc_w32, gated),
+    (int32_t)__builtin_offsetof(e1_desc_w32, flash_size),
+    (int32_t)__builtin_offsetof(e1_desc_w32, button_names),
+    (int32_t)__builtin_offsetof(e1_desc_w32, params),
+    (int32_t)__builtin_offsetof(e1_desc_w32, nparams),
+    (int32_t)__builtin_offsetof(e1_desc_w32, panel),
+    (int32_t)__builtin_offsetof(e1_desc_w32, options),
+    (int32_t)__builtin_offsetof(e1_desc_w32, credits),
+};
+#define NLAYOUT ((int)(sizeof E1_LAYOUT / sizeof E1_LAYOUT[0]))
+
+enum {
+    F_INITIALIZE, F_VERSION, F_GET, F_LAYOUT, F_ALLOC, F_FREE, F_OPTIONS, F_BOOT_OPTIONS, F_INIT, F_TICK,
+    F_FRAME, F_IDLE, F_AUDIO, F_MIDI_IN, F_MIDI_OUT_TAKE, F_HALTED, F_SHUTDOWN, F_FLASH_STAGE, F_FLASH,
+    F_FLASH_DIRTY, F_FLASH_SYNC, F_N
+};
+static const struct { const char *name; int nargs, nret; } FN[F_N] = {
+    {"_initialize",0,0}, {"rfm1_version",0,1}, {"rfm1_get",1,1}, {"rfm1_layout",1,1},
+    {"rfm1_alloc",1,1}, {"rfm1_free",1,0}, {"rfm1_options",4,0}, {"rfm1_boot_options",3,1},
+    {"rfm1_init",1,0}, {"rfm1_tick",1,0}, {"rfm1_frame",0,0}, {"rfm1_idle",0,0},
+    {"rfm1_audio",2,0}, {"rfm1_midi_in",1,1}, {"rfm1_midi_out_take",1,1}, {"rfm1_halted",0,1},
+    {"rfm1_shutdown",0,0}, {"rfm1_flash_stage",2,1}, {"rfm1_flash",0,1},
+    {"rfm1_flash_dirty",0,1}, {"rfm1_flash_sync",0,1}
+};
+
+static IM3Environment g_env;
+static IM3Runtime g_rt;
+static IM3Module g_mod;
+static IM3Function g_fn[F_N];
+static uint32_t g_panel_off, g_desc_off, g_scratch, g_audio_off, g_flash_size;
+static char g_core_id[64] = "", g_err[256] = "";
+static char g_flash_path[640] = "";
+static pthread_t g_thread;
+static int g_thread_on = 0;
+static volatile int g_run = 0;
+static snd_pcm_t *g_pcm;
+
+/* Host input pending (written by the HTTP/MIDI thread, consumed by the core thread). */
+static uint32_t p_keys, p_buttons, p_keys_tap, p_buttons_tap;
+static int32_t p_enc[E1_NENC], p_master = -1;
+/* Panel snapshot for the HTTP thread (lcd is already BE RGB565). */
+static uint16_t snap_lcd[E1_LCD_W * E1_LCD_H];
+static uint8_t snap_led[E1_NCOL][E1_NLINE], snap_play;
+static uint32_t snap_writes;
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static uint8_t *memp(uint32_t *size)
+{
+    return m3_GetMemory(g_rt, size, 0);
+}
+static int in_mem(uint32_t off, uint32_t n)
+{
+    return (uint64_t)off + n <= m3_GetMemorySize(g_rt);
+}
+static uint32_t rd32(uint32_t off)
+{
+    uint32_t v = 0;
+    if (in_mem(off, 4)) memcpy(&v, memp(NULL) + off, 4);
+    return v;
+}
+static void wr32(uint32_t off, uint32_t v)
+{
+    if (in_mem(off, 4)) memcpy(memp(NULL) + off, &v, 4);
+}
+static void wr8(uint32_t off, uint8_t v)
+{
+    if (in_mem(off, 1)) memcpy(memp(NULL) + off, &v, 1);
+}
+static uint32_t call(int f, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
+{
+    const uint32_t a[4] = {a0, a1, a2, a3};
+    const void *ap[4] = {&a[0], &a[1], &a[2], &a[3]};
+    uint32_t r = 0;
+    if (!g_fn[f] || g_err[0]) return 0;
+    M3Result res = m3_Call(g_fn[f], FN[f].nargs, ap);
+    if (res) {
+        M3ErrorInfo info;
+        memset(&info, 0, sizeof info);
+        m3_GetErrorInfo(g_rt, &info);
+        snprintf(g_err, sizeof g_err, "%s: %s %s", FN[f].name, res,
+                 info.message ? info.message : "");
+        return 0;
+    }
+    if (FN[f].nret) {
+        const void *rp[1] = {&r};
+        if (m3_GetResults(g_fn[f], 1, rp)) return 0;
+    }
+    return r;
+}
+#define C0(f) call(f,0,0,0,0)
+#define C1(f,a) call(f,(uint32_t)(a),0,0,0)
+#define C2(f,a,b) call(f,(uint32_t)(a),(uint32_t)(b),0,0)
+
+/* ---- WASI imports (RFM1-FORMAT.md section 3) ---- */
+static m3ApiRawFunction(w_fd_write)
+{
+    m3ApiReturnType(int32_t);
+    m3ApiGetArg(uint32_t, fd);
+    m3ApiGetArg(uint32_t, iovs);
+    m3ApiGetArg(uint32_t, niov);
+    m3ApiGetArg(uint32_t, nwritten);
+    const uint32_t size = m3_GetMemorySize(runtime);
+    uint8_t *m = (uint8_t *)_mem;
+    uint32_t total = 0;
+    (void)_ctx;
+    if (fd != 1 && fd != 2) m3ApiReturn(8);        /* EBADF */
+    for (uint32_t i = 0; i < niov; i++) {
+        uint32_t p, n;
+        if ((uint64_t)iovs + 8u * i + 8u > size) m3ApiReturn(28);
+        memcpy(&p, m + iovs + 8u * i, 4);
+        memcpy(&n, m + iovs + 8u * i + 4, 4);
+        if ((uint64_t)p + n > size) m3ApiReturn(28);
+        total += n;
+    }
+    if ((uint64_t)nwritten + 4u <= size) memcpy(m + nwritten, &total, 4);
+    m3ApiReturn(0);
+}
+static m3ApiRawFunction(w_ebadf)
+{
+    m3ApiReturnType(int32_t);
+    (void)runtime; (void)_ctx; (void)_mem;
+    m3ApiReturn(8);
+}
+static m3ApiRawFunction(w_clock_time_get)
+{
+    m3ApiReturnType(int32_t);
+    m3ApiGetArg(uint32_t, id);
+    m3ApiGetArg(uint64_t, precision);
+    m3ApiGetArg(uint32_t, out);
+    (void)id; (void)precision; (void)_ctx;
+    if ((uint64_t)out + 8u > m3_GetMemorySize(runtime)) m3ApiReturn(28);
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    uint64_t ns = (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+    memcpy((uint8_t *)_mem + out, &ns, 8);
+    m3ApiReturn(0);
+}
+static m3ApiRawFunction(w_proc_exit)
+{
+    m3ApiGetArg(uint32_t, code);
+    (void)runtime; (void)_ctx; (void)_mem;
+    snprintf(g_err, sizeof g_err, "proc_exit %u", code);
+    g_run = 0;
+    m3ApiTrap(m3Err_trapExit);
+}
+/* rfm1_host_1 (fs1): no shared folder on E1 yet -> FS_ENOFOLDER (-8). */
+static m3ApiRawFunction(w_fs_enofolder)
+{
+    m3ApiReturnType(int32_t);
+    (void)runtime; (void)_ctx; (void)_mem;
+    m3ApiReturn(-8);
+}
+static m3ApiRawFunction(w_fs_cancel)
+{
+    (void)runtime; (void)_ctx; (void)_mem;
+}
+
+static int link_imports(void)
+{
+    static const struct { const char *mod, *name, *sig; const void *fn; } imp[] = {
+        {"wasi_snapshot_preview1","fd_write","i(iiii)",w_fd_write},
+        {"wasi_snapshot_preview1","fd_read","i(iiii)",w_ebadf},
+        {"wasi_snapshot_preview1","fd_close","i(i)",w_ebadf},
+        {"wasi_snapshot_preview1","fd_seek","i(iIii)",w_ebadf},
+        {"wasi_snapshot_preview1","clock_time_get","i(iIi)",w_clock_time_get},
+        {"wasi_snapshot_preview1","proc_exit","v(i)",w_proc_exit},
+        {"rfm1_host_1","fs_request","i(iiiIii)",w_fs_enofolder},
+        {"rfm1_host_1","fs_poll","i(i)",w_fs_enofolder},
+        {"rfm1_host_1","fs_cancel","v(i)",w_fs_cancel},
+        {"rfm1_host_1","fs_changed","i()",w_fs_enofolder},
+    };
+    for (size_t i = 0; i < sizeof imp / sizeof imp[0]; i++) {
+        M3Result r = m3_LinkRawFunction(g_mod, imp[i].mod, imp[i].name, imp[i].sig, imp[i].fn);
+        if (r && r != m3Err_functionLookupFailed) {
+            snprintf(g_err, sizeof g_err, "import %s.%s: %s", imp[i].mod, imp[i].name, r);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void save_flash(void)
+{
+    if (!g_flash_size || !g_flash_path[0] || !in_mem(0, 0)) return;
+    uint32_t ptr = C0(F_FLASH);
+    if (!ptr || !in_mem(ptr, g_flash_size)) return;
+    FILE *f = fopen(g_flash_path, "wb");
+    if (f) {
+        (void)fwrite(memp(NULL) + ptr, 1, g_flash_size, f);
+        fclose(f);
+    }
+}
+
+static void *core_thread(void *arg)
+{
+    struct timespec next;
+    uint32_t ms = 0;
+    uint64_t frames_done = 0;
+    (void)arg;
+    clock_gettime(CLOCK_MONOTONIC, &next);
+    while (g_run && !g_err[0]) {
+        /* Apply host input between entry points (ABI threading contract). */
+        pthread_mutex_lock(&g_lock);
+        uint32_t keys = p_keys, buttons = p_buttons, kt = p_keys_tap, bt = p_buttons_tap;
+        int32_t enc[E1_NENC]; memcpy(enc, p_enc, sizeof enc);
+        int32_t master = p_master;
+        p_keys_tap = p_buttons_tap = 0;
+        memset(p_enc, 0, sizeof p_enc);
+        pthread_mutex_unlock(&g_lock);
+        uint32_t p = g_panel_off;
+        wr32(p + __builtin_offsetof(e1_panel_t, keys), keys);
+        wr32(p + __builtin_offsetof(e1_panel_t, buttons), buttons);
+        wr32(p + __builtin_offsetof(e1_panel_t, keys_tap), kt);
+        wr32(p + __builtin_offsetof(e1_panel_t, buttons_tap), bt);
+        for (int i = 0; i < E1_NENC; i++)
+            wr32(p + __builtin_offsetof(e1_panel_t, enc) + 4u * i, (uint32_t)enc[i]);
+        if (master >= 0) wr32(p + __builtin_offsetof(e1_panel_t, master), (uint32_t)master);
+
+        C1(F_TICK, ms);
+        if (ms % 15 == 0) C0(F_FRAME);
+        else C0(F_IDLE);
+        if (g_err[0]) break;
+
+        /* Audio: one 128-frame block for each block due at 44100 Hz. */
+        while (frames_done + E1_BLOCK <= (uint64_t)(ms + 1u) * E1_FS / 1000u) {
+            C2(F_AUDIO, g_audio_off, E1_BLOCK);
+            if (g_pcm && in_mem(g_audio_off, E1_BLOCK * 4u)) {
+                int16_t blk[E1_BLOCK * 2];
+                memcpy(blk, memp(NULL) + g_audio_off, sizeof blk);
+                int rc = snd_pcm_writei(g_pcm, blk, E1_BLOCK);
+                if (rc == -EPIPE) (void)snd_pcm_prepare(g_pcm);
+            }
+            frames_done += E1_BLOCK;
+            if (g_err[0]) break;
+        }
+        /* Snapshot panel for the HTTP thread every ~33 ms. */
+        if (ms % 33 == 0) {
+            uint32_t cur = rd32(p + __builtin_offsetof(e1_panel_t, lcd_writes));
+            if (cur != snap_writes) {
+                pthread_mutex_lock(&g_lock);
+                memcpy(snap_lcd, memp(NULL) + p + __builtin_offsetof(e1_panel_t, lcd), sizeof snap_lcd);
+                memcpy(snap_led, memp(NULL) + p + __builtin_offsetof(e1_panel_t, led), sizeof snap_led);
+                snap_play = *((uint8_t *)(memp(NULL) + p + __builtin_offsetof(e1_panel_t, led_play_green)));
+                snap_writes = cur;
+                pthread_mutex_unlock(&g_lock);
+            }
+        }
+        if (ms && ms % 5000 == 0 && C0(F_FLASH_DIRTY)) save_flash();
+        ms++;
+        next.tv_nsec += 1000000L;
+        if (next.tv_nsec >= 1000000000L) { next.tv_sec++; next.tv_nsec -= 1000000000L; }
+        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
+    }
+    if (C0(F_FLASH_SYNC)) save_flash();
+    if (g_fn[F_SHUTDOWN]) C0(F_SHUTDOWN);
+    return NULL;
+}
+
+void e1_core_unload(void)
+{
+    g_run = 0;
+    if (g_thread_on) { pthread_join(g_thread, NULL); g_thread_on = 0; }
+    if (g_pcm) { snd_pcm_close(g_pcm); g_pcm = NULL; }
+    if (g_mod) { m3_FreeModule(g_mod); g_mod = NULL; }
+    if (g_rt) { m3_FreeRuntime(g_rt); g_rt = NULL; }
+    if (g_env) { m3_FreeEnvironment(g_env); g_env = NULL; }
+    memset(g_fn, 0, sizeof g_fn);
+    g_core_id[0] = 0;
+    g_flash_path[0] = 0;
+    g_flash_size = 0;
+    snap_writes = 0;
+}
+
+int e1_core_load(const char *path, char *err, size_t errn)
+{
+    FILE *f;
+    long n;
+    uint8_t *bytes;
+    uint32_t ver, desc, memsz;
+    const char *id;
+
+    e1_core_unload();
+    g_err[0] = 0;
+    f = fopen(path, "rb");
+    if (!f) { snprintf(err, errn, "no firmware file"); return 0; }
+    fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
+    if (n < 64 || n > 32 * 1024 * 1024) { fclose(f); snprintf(err, errn, "bad file size"); return 0; }
+    bytes = (uint8_t *)malloc((size_t)n);
+    if (!bytes || fread(bytes, 1, (size_t)n, f) != (size_t)n) {
+        free(bytes); fclose(f); snprintf(err, errn, "read failed"); return 0;
+    }
+    fclose(f);
+    if (memcmp(bytes, "\0asm", 4) != 0) { free(bytes); snprintf(err, errn, "not wasm"); return 0; }
+
+    g_env = m3_NewEnvironment();
+    g_rt = m3_NewRuntime(g_env, 1024 * 1024, NULL);
+    if (!g_env || !g_rt) { free(bytes); e1_core_unload(); snprintf(err, errn, "wasm3 init failed"); return 0; }
+    M3Result r = m3_ParseModule(g_env, &g_mod, bytes, (uint32_t)n);
+    free(bytes);
+    if (r) { snprintf(err, errn, "parse: %s", r); goto fail; }
+    r = m3_LoadModule(g_rt, g_mod);
+    if (r) { snprintf(err, errn, "load: %s", r); goto fail; }
+    if (!link_imports()) goto fail;
+    r = m3_CompileModule(g_mod);
+    if (r) { snprintf(err, errn, "compile: %s", r); goto fail; }
+    for (int i = 0; i < F_N; i++) {
+        r = m3_FindFunction(&g_fn[i], g_rt, FN[i].name);
+        if (r) {
+            g_fn[i] = NULL;
+            if (i != F_BOOT_OPTIONS && i != F_FLASH_STAGE && i != F_FLASH && i != F_FLASH_DIRTY &&
+                i != F_FLASH_SYNC && i != F_SHUTDOWN && i != F_MIDI_OUT_TAKE) {
+                snprintf(err, errn, "export %s: %s", FN[i].name, r); goto fail;
+            }
+            continue;
+        }
+        if ((int)m3_GetArgCount(g_fn[i]) != FN[i].nargs ||
+            (int)m3_GetRetCount(g_fn[i]) != FN[i].nret) {
+            snprintf(err, errn, "export %s signature", FN[i].name); goto fail;
+        }
+    }
+    C0(F_INITIALIZE);
+    ver = C0(F_VERSION);
+    if (ver != 1) { snprintf(err, errn, "rfm1_version=%u", ver); goto fail; }
+    desc = C1(F_GET, E1_ABI);
+    if (!desc) { snprintf(err, errn, "rfm1_get(%u)=0", E1_ABI); goto fail; }
+    for (int i = 0; i <= NLAYOUT; i++) {
+        int32_t v = (int32_t)C1(F_LAYOUT, (uint32_t)i);
+        int32_t want = i < NLAYOUT ? E1_LAYOUT[i] : -1;
+        if (v != want) { snprintf(err, errn, "layout[%d]=%d want %d", i, v, want); goto fail; }
+    }
+    memsz = m3_GetMemorySize(g_rt);
+    if (!in_mem(desc, sizeof(e1_desc_w32)) || rd32(desc + 0) != E1_ABI) {
+        snprintf(err, errn, "bad descriptor"); goto fail;
+    }
+    g_desc_off = desc;
+    g_panel_off = rd32(desc + __builtin_offsetof(e1_desc_w32, panel));
+    g_flash_size = rd32(desc + __builtin_offsetof(e1_desc_w32, flash_size));
+    if (!in_mem(g_panel_off, sizeof(e1_panel_t))) { snprintf(err, errn, "panel outside memory"); goto fail; }
+    id = (const char *)memp(NULL) + rd32(desc + __builtin_offsetof(e1_desc_w32, id));
+    if (!rd32(desc + __builtin_offsetof(e1_desc_w32, id)) || !in_mem(rd32(desc + __builtin_offsetof(e1_desc_w32, id)), 64))
+        snprintf(g_core_id, sizeof g_core_id, "rfm1");
+    else
+        snprintf(g_core_id, sizeof g_core_id, "%s", id);
+
+    g_scratch = C1(F_ALLOC, E1_SCRATCH);
+    g_audio_off = g_scratch + 1024u;
+    if (!in_mem(g_scratch, E1_SCRATCH)) { snprintf(err, errn, "alloc scratch failed"); goto fail; }
+    snprintf(g_flash_path, sizeof g_flash_path, "%s.bin", path);
+    if (g_fn[F_FLASH_STAGE]) C2(F_FLASH_STAGE, 0, 0);
+    memcpy(memp(NULL) + g_scratch, "fm1core:staged", sizeof "fm1core:staged");
+    call(F_OPTIONS, g_scratch, 0, 0, 1);
+    call(F_BOOT_OPTIONS, (uint32_t)-1, 0, (uint32_t)-1, 0);
+    wr8(g_panel_off + __builtin_offsetof(e1_panel_t, ready), 2);
+    C1(F_INIT, 0);
+    if (g_err[0]) { snprintf(err, errn, "%s", g_err); goto fail; }
+    (void)memsz;
+
+    if (snd_pcm_open(&g_pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0) {
+        if (snd_pcm_set_params(g_pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
+                               2, E1_FS, 1, 100000) != 0) {
+            snd_pcm_close(g_pcm); g_pcm = NULL;
+        }
+    }
+    pthread_mutex_lock(&g_lock);
+    p_keys = p_buttons = p_keys_tap = p_buttons_tap = 0;
+    memset(p_enc, 0, sizeof p_enc); p_master = -1;
+    memset(snap_lcd, 0, sizeof snap_lcd);
+    snap_writes = 0;
+    pthread_mutex_unlock(&g_lock);
+
+    g_run = 1;
+    if (pthread_create(&g_thread, NULL, core_thread, NULL) != 0) {
+        g_run = 0; snprintf(err, errn, "pthread_create failed"); goto fail;
+    }
+    g_thread_on = 1;
+    fprintf(stderr, "e1-core: loaded %s (id=%s mem=%uB flash=%uB alsa=%s)\n",
+            path, g_core_id, memsz, g_flash_size, g_pcm ? "on" : "off");
+    return 1;
+fail:
+    if (g_err[0] && err && errn) snprintf(err, errn, "%s", g_err);
+    e1_core_unload();
+    return 0;
+}
+
+const char *e1_core_id(void) { return g_core_id; }
+
+void e1_core_get_panel(uint16_t lcd[E1_LCD_W * E1_LCD_H], uint8_t led[E1_NCOL][E1_NLINE],
+                       uint8_t *play_green, uint32_t *writes)
+{
+    pthread_mutex_lock(&g_lock);
+    if (lcd) memcpy(lcd, snap_lcd, sizeof snap_lcd);
+    if (led) memcpy(led, snap_led, sizeof snap_led);
+    if (play_green) *play_green = snap_play;
+    if (writes) *writes = snap_writes;
+    pthread_mutex_unlock(&g_lock);
+}
+
+void e1_core_set_key(int k, int down)
+{
+    if (k < 0 || k >= E1_NKEY) return;
+    pthread_mutex_lock(&g_lock);
+    uint32_t bit = 1u << k;
+    if (down) { p_keys |= bit; p_keys_tap |= bit; }
+    else p_keys &= ~bit;
+    pthread_mutex_unlock(&g_lock);
+}
+void e1_core_set_button(int b, int down)
+{
+    if (b < 0 || b >= E1_NBTN) return;
+    pthread_mutex_lock(&g_lock);
+    uint32_t bit = 1u << b;
+    if (down) { p_buttons |= bit; p_buttons_tap |= bit; }
+    else p_buttons &= ~bit;
+    pthread_mutex_unlock(&g_lock);
+}
+void e1_core_set_enc(int e, int delta)
+{
+    if (e < 0 || e >= E1_NENC) return;
+    pthread_mutex_lock(&g_lock);
+    p_enc[e] += delta;
+    pthread_mutex_unlock(&g_lock);
+}
+void e1_core_set_master(int v)
+{
+    pthread_mutex_lock(&g_lock);
+    p_master = v;
+    pthread_mutex_unlock(&g_lock);
+}

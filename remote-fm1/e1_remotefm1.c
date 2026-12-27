@@ -37,6 +37,17 @@
 #include "rfm/screen.h"
 #include "rfm/tiles_ref.h"
 
+/* E1 .rfm1 core host (e1_core.c) */
+int e1_core_load(const char *path, char *err, size_t errn);
+void e1_core_unload(void);
+const char *e1_core_id(void);
+void e1_core_get_panel(uint16_t lcd[240 * 240], uint8_t led[11][4],
+                       uint8_t *play_green, uint32_t *writes);
+void e1_core_set_key(int k, int down);
+void e1_core_set_button(int b, int down);
+void e1_core_set_enc(int e, int delta);
+void e1_core_set_master(int v);
+
 #define WEB_DEFAULT   "/mnt/sdcard/e1-linux/e1web/remotefm1/index.html"
 #define TOKEN_FILE    "/mnt/sdcard/e1-linux/e1web/token"
 #define MIDI_FIFO     "/tmp/e1-drum-midi.fifo"
@@ -56,6 +67,8 @@ static uint32_t g_frames_sent, g_decode_errs, g_events;
 static char g_token[64], g_web_dir[512];
 static char g_fw_id[FW_ID_MAX] = "none";
 static char g_status[40] = "REMOTE FM1 / E1";
+static int g_core_mode = 0;
+static uint32_t g_core_writes = 0;
 
 static char *g_catalog;
 static size_t g_catalog_len;
@@ -373,13 +386,34 @@ static int write_atomic(const char *name, const uint8_t *data, size_t n)
 
 static int fw_select(const char *id)
 {
+    char path[640], err[256] = "";
     if (!catalog_has_id(id)) return 0;
+    snprintf(path, sizeof path, "%s/fw/%s.rfm1", g_web_dir, id);
+    if (access(path, R_OK) == 0) {
+        if (!e1_core_load(path, err, sizeof err)) {
+            fprintf(stderr, "e1-remotefm1: core %s failed: %s (demo panel fallback)\n", id, err);
+            g_core_mode = 0;
+            e1_core_unload();
+        } else {
+            g_core_mode = 1;
+            g_core_writes = 0;
+            snprintf(g_fw_id, sizeof g_fw_id, "%s", e1_core_id()[0] ? e1_core_id() : id);
+            snprintf(g_status, sizeof g_status, "FW %s", id);
+            theme_for_fw(g_fw_id);
+            rfm_screen_invalidate(g_enc);
+            fprintf(stderr, "e1-remotefm1: firmware=%s core=%s\n", id, g_fw_id);
+            return 1;
+        }
+    } else {
+        e1_core_unload();
+        g_core_mode = 0;
+    }
     snprintf(g_fw_id, sizeof g_fw_id, "%s", id);
     snprintf(g_status, sizeof g_status, "FW %s", id);
     theme_for_fw(g_fw_id);
     draw_panel();
     rfm_screen_invalidate(g_enc);
-    fprintf(stderr, "e1-remotefm1: firmware=%s\n", g_fw_id);
+    fprintf(stderr, "e1-remotefm1: firmware=%s (demo panel)\n", id);
     return 1;
 }
 
@@ -636,6 +670,20 @@ static void handle_event(const char *body)
             g_dirty = 1;
         }
     }
+    if (g_core_mode) {
+        if (sscanf(body, "key=%15[^&]&down=%15s", kind, val) == 2) {
+            n = atoi(kind); v = atoi(val);
+            if (n >= 0 && n < 27) e1_core_set_key(n, v);
+        } else if (sscanf(body, "button=%15[^&]&down=%15s", kind, val) == 2) {
+            n = atoi(kind); v = atoi(val);
+            if (n >= 0 && n < 14) e1_core_set_button(n, v);
+        } else if (sscanf(body, "knob=%15[^&]&val=%15s", kind, val) == 2) {
+            n = atoi(kind); v = atoi(val);
+            if (n >= 0 && n < 7) e1_core_set_enc(n, v - 64);
+        } else if (sscanf(body, "master=%15s", val) == 1) {
+            e1_core_set_master(atoi(val));
+        }
+    }
     fprintf(stderr, "e1-remotefm1: event body=[%s] key=%d val=%d events=%u\n",
             body, n, v, g_events);
 }
@@ -768,6 +816,8 @@ static void handle_client(client_t *c)
                     write_atomic(mp, (const uint8_t *)meta, strlen(meta));
                     }
                 }
+                if (strcmp(id, g_fw_id) == 0 && strcmp(fmt, "rfm1") == 0)
+                    (void)fw_select(id);   /* hot-reload active core */
                 char out[160];
                 snprintf(out, sizeof out,
                          "{\"ok\":true,\"firmware\":\"%s\",\"file\":\"%s\",\"bytes\":%zu}\n",
@@ -849,8 +899,9 @@ static void handle_client(client_t *c)
         for (i = 0; i < MAX_CLIENTS; i++) if (g_clients[i].sse && g_clients[i].fd >= 0) cc++;
         snprintf(out, sizeof out,
             "{\"ok\":true,\"running\":1,\"clients\":%d,\"frames\":%u,\"events\":%u,"
-            "\"decode_errs\":%u,\"pending\":%u,\"firmware\":\"%s\"}\n",
-            cc, g_frames_sent, g_events, g_decode_errs, rfm_screen_pending(g_enc), g_fw_id);
+            "\"decode_errs\":%u,\"pending\":%u,\"firmware\":\"%s\",\"core\":\"%s\"}\n",
+            cc, g_frames_sent, g_events, g_decode_errs, rfm_screen_pending(g_enc), g_fw_id,
+            g_core_mode ? e1_core_id() : "demo");
         write_resp(c->fd, 200, "application/json", out);
         goto done;
     }
@@ -971,10 +1022,12 @@ static void read_midi_fifo(int *fd, time_t *next_open)
             st = buf[i + 2];
             if ((st & 0xF0) == 0x90 && buf[i + 3] >= 52 && buf[i + 3] < 68 && buf[i + 4] > 0) {
                 g_key_down[(buf[i + 3] - 52) % 16] = 1;
+                if (g_core_mode) e1_core_set_key(buf[i + 3] - 53, 1);
                 snprintf(g_status, sizeof g_status, "MIDI NOTE %d ON", buf[i + 3]);
                 g_dirty = 1;
             } else if ((st & 0xF0) == 0x80 && buf[i + 3] >= 52 && buf[i + 3] < 68) {
                 g_key_down[(buf[i + 3] - 52) % 16] = 0;
+                if (g_core_mode) e1_core_set_key(buf[i + 3] - 53, 0);
                 g_dirty = 1;
             }
             i += 4;
@@ -1059,6 +1112,8 @@ int main(void)
     memset(g_shadow, 0, sizeof g_shadow);
     rfm_screen_invalidate(g_enc);
     draw_panel();
+    /* If the active firmware has a local .rfm1, boot its real core now. */
+    (void)fw_select(g_fw_id);
 
     for (i = 0; i < MAX_CLIENTS; i++) g_clients[i].fd = -1;
 
@@ -1144,6 +1199,11 @@ int main(void)
             }
         }
         read_midi_fifo(&midi_fd, &next_midi_open);
+        if (g_core_mode) {
+            uint32_t w = 0;
+            e1_core_get_panel(g_lcd, NULL, NULL, &w);
+            if (w != g_core_writes) { g_core_writes = w; g_dirty = 1; }
+        }
         if (g_dirty || rfm_screen_pending(g_enc))
             encode_and_broadcast();
     }
@@ -1154,6 +1214,7 @@ int main(void)
         free(g_clients[i].buf);
     }
     close(srv);
+    e1_core_unload();
     free(g_catalog);
     rfm_screen_free(g_enc);
     fprintf(stderr, "e1-remotefm1: exit frames=%u events=%u decode_errs=%u fw=%s\n",
