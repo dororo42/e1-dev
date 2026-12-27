@@ -223,11 +223,18 @@ static void *alsa_thread(void *arg)
     int16_t blk[512 * 2];
     (void)arg;
     memset(&sp, 0, sizeof sp);
-    sp.sched_priority = 20;
+    sp.sched_priority = 22;
     if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0)
         (void)setpriority(PRIO_PROCESS, 0, -14);
     while (g_run && g_pcm) {
         int n = rb_pop(blk, 512);
+        /* Short grace before substituting silence: core may be in a catch-up burst. */
+        for (int retry = 0; n < 512 && retry < 4 && g_run; retry++) {
+            struct timespec sl = {0, 250000};
+            nanosleep(&sl, NULL);
+            int more = rb_pop(blk + n * 2, 512 - n);
+            n += more;
+        }
         if (n < 512) {
             memset(blk + n * 2, 0, (size_t)(512 - n) * 4);
             g_rb_silence++;
@@ -482,7 +489,7 @@ static void *core_thread(void *arg)
     {
         struct sched_param sp;
         memset(&sp, 0, sizeof sp);
-        sp.sched_priority = 22;
+        sp.sched_priority = 20;
         g_sched_fifo = (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0);
         if (!g_sched_fifo) (void)setpriority(PRIO_PROCESS, 0, -15);
     }
