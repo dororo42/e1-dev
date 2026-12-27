@@ -2639,3 +2639,11 @@ sh: write error: Device or resource busy
 - 蓝牙模块：设备列表 `#btdev` 独占一行、宽度 100%；【扫描】下移与【连接】【断开】同排等宽。
 - 页头：连接状态 `#conn` 移到 `RemoteFM1 · E1` 下方；标签「面板预览与更新」与「固件库」上下排列，面板预览为默认首页。
 - CI `52033145590`、`52033788796` 全绿，Python 169 项、安装版 QtTest `29+5 passed`；设备 `index.html=0c87fddc`，其余资产不变。
+
+## 2026-12-27 · 单页收敛：搜索/分类标签置于列表上方，点选切换固件（tree 76504e7）
+
+- 取消「固件库」页面及「面板预览与更新」标签按钮，收敛为单页；页头仅保留品牌与下方连接状态。
+- 预览页下方列表上方新增搜索框与分类标签 `All / Groovebox / Chords / Synth / Drums / Other`；列表行显示缩略图（上游 tiles / 8bit 帝国 Logo）、名称、版本、作者、状态徽章及安装/更新按钮。
+- 列表行点选调用 `POST /firmware id=<id>` 切换当前固件（行内安装/更新按钮 `stopPropagation`），当前行高亮并同步页头状态与面板版本显示。
+- 固件库更新（同步 feeds、更新全部、手动导入、日志）仍在列表下方；滚轮、蓝牙模块、8bit Logo 与 `e1*` 样式隔离保持。
+- 真机 E2E：单页结构与标签顺序、amb↔fizz 切换、SSE 11040 hex、设备提供 JS 解码 `frames=1/errs=0/painted_px=57600`；CI `52034875981` 全绿，Python 169 项、QtTest `29+5 passed`。设备 `index.html=47b5845f`。
