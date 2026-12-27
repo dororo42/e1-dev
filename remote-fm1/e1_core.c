@@ -393,7 +393,7 @@ static void *core_thread(void *arg)
             clock_gettime(CLOCK_MONOTONIC, &ts0);
             C1(F_TICK, ms);
             if (ms % 15 == 0) C0(F_FRAME);
-            else C0(F_IDLE);
+            else if ((int64_t)ms >= elapsed - 2 || ms % 2 == 0) C0(F_IDLE);
             if (g_err[0]) break;
 
             while (frames_done + E1_BLOCK <= (uint64_t)(ms + 1u) * E1_FS / 1000u) {
@@ -565,7 +565,7 @@ int e1_core_load(const char *path, char *err, size_t errn)
     if (snd_pcm_open(&g_pcm, "hw:7,0,0", SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) == 0) {
         snd_pcm_hw_params_t *hw;
         unsigned int rate = 48000;
-        snd_pcm_uframes_t period = 2048, buffer = 24576;
+        snd_pcm_uframes_t period = 4096, buffer = 65536;
         snd_pcm_hw_params_alloca(&hw);
         if (snd_pcm_hw_params_any(g_pcm, hw) < 0 ||
             snd_pcm_hw_params_set_access(g_pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED) < 0 ||
