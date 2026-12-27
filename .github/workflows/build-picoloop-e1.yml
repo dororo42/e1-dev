@@ -228,6 +228,8 @@ jobs:
               -e 's/^#define FUNC_TYPE_EXTERN_T(x) const char\* const x/#define FUNC_TYPE_EXTERN_T(x) const char x[]/' \
               -e 's/^#define FUNC_TYPE_T(x) static const char\* const x/#define FUNC_TYPE_T(x) static const char x[]/' \
               "$GITHUB_WORKSPACE/aot/$id.c"
+            sed -i -E 's/^#(ifndef|define)[[:space:]]+([0-9][A-Za-z0-9_]*)/#\1 _\2/' \
+              "$GITHUB_WORKSPACE/aot/$id.h" "$GITHUB_WORKSPACE/aot/$id.c"
           done
           : > "$GITHUB_WORKSPACE/aot/prefixes.txt"
           for id in amb 386dx cs1 dinghyfw sloop3; do
