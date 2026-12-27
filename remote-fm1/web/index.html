@@ -26,7 +26,7 @@ canvas{width:100%;max-width:360px;height:auto;aspect-ratio:1;image-rendering:pix
 .e1btn:hover{border-color:var(--accent)}
 .e1btn.primary{background:var(--accent);color:var(--on-accent);border-color:transparent}
 #btdev{width:100%;min-width:0;box-sizing:border-box;height:36px}
-#btscan,#btconn,#btdisc{flex:1;min-width:0;text-align:center;padding:8px 6px}
+#btscan,#btconn,#btdisc,#stop,#updcur,#instnew{flex:1;min-width:0;text-align:center;padding:8px 6px}
 input[type=file],input[type=text]{background:var(--well);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font:13px var(--ui)}
 pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);border-radius:8px;padding:10px;font:12px var(--ui);color:var(--muted);max-height:240px;overflow:auto}
 .e1liblist{margin:10px 0;max-height:320px;overflow:auto;border:1px solid var(--border);border-radius:8px}
@@ -36,7 +36,6 @@ pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);b
 .e1lrow:hover{background:var(--raised)}
 .e1lrow.active{background:var(--accent-soft)}
 .e1lrow.active .e1lname{color:var(--accent);font-weight:700}
-.e1lthumb{flex:none;border-radius:4px;background-repeat:no-repeat;image-rendering:pixelated}
 .e1lrow .e1lname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .e1lbadge{font:700 11px var(--ui);padding:3px 8px;border-radius:999px;background:var(--raised);color:var(--muted)}
 .e1lbadge.installed{background:var(--accent-soft);color:var(--accent)}
@@ -62,9 +61,9 @@ pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);b
         <div id="pstat" class="e1badge">—</div>
         <div id="curfw" class="e1badge">当前固件：— · 版本：—</div>
         <div class="e1row">
-          <button class="e1btn primary" id="updcur">更新当前固件</button>
+          <button class="e1btn" id="stop">停止</button>
+          <button class="e1btn primary" id="updcur">更新固件</button>
           <button class="e1btn" id="instnew">安装新固件</button>
-          <button class="e1btn" id="stop">停止引擎</button>
         </div>
         <p class="e1badge">选好固件后可关闭本页，E1 无头独立运行；面板操控为次要功能。</p>
       </div>
@@ -94,7 +93,6 @@ pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);b
       </div>
       <div id="liblist" class="e1liblist"></div>
       <div class="e1row"><span class="e1badge">目录 JSON</span><input type="file" id="fcat" accept=".json,application/json"></div>
-      <div class="e1row"><span class="e1badge">缩略图雪碧图</span><input type="file" id="ftiles" accept="image/png"></div>
       <div class="e1row"><span class="e1badge">固件 ID</span><input type="text" id="fwid" placeholder="例如 fizz">
         <span class="e1badge">格式</span><select id="fwfmt" class="e1btn"><option value="rfm1">.rfm1</option><option value="fwsc">.fwsc</option></select>
         <input type="file" id="ffw" accept=".rfm1,.fwsc,application/octet-stream"></div>
@@ -119,21 +117,7 @@ let ACTIVE = '';
 let CATEGORY = 'All';
 let QUERY = '';
 
-function hue(id) {
-  let h = 2166136261;
-  for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
-  return 'hsl(' + (h % 360) + ' 42% 34%)';
-}
-const SPRITES = {'/tiles.png':[768,960], '/logos.png':[768,584]};
 const CAT_ORDER = ['All','Groovebox','Chords','Synth','Drums','Other'];
-function miniThumb(f) {
-  const t = (CAT.tiles && CAT.tiles[f.id]) || (CAT.logos && CAT.logos[f.id]);
-  const img = (CAT.tiles && CAT.tiles[f.id]) ? '/tiles.png' : '/logos.png';
-  if (!t) return '';
-  const dim = SPRITES[img], k = 40 / t[2];
-  return 'background-image:url(' + img + ');background-size:' + (dim[0]*k) + 'px ' + (dim[1]*k) +
-         'px;background-position:-' + (t[0]*k) + 'px -' + (t[1]*k) + 'px;width:40px;height:' + Math.round(t[3]*k) + 'px';
-}
 function renderList() {
   const cats = CAT_ORDER.filter(c => c === 'All' || (CAT.firmwares || []).some(f => (f.category || 'Other') === c));
   for (const f of (CAT.firmwares || []))
@@ -155,16 +139,12 @@ function renderList() {
     const row = document.createElement('div');
     row.className = 'e1lrow' + (f.id === ACTIVE ? ' active' : '');
     row.title = f.what || f.tag || f.name || f.id;
-    const th = document.createElement('div');
-    th.className = 'e1lthumb';
-    th.setAttribute('style', miniThumb(f));
-    if (!miniThumb(f)) th.style.background = hue(f.id);
     const nm = document.createElement('div'); nm.className = 'e1lname';
     nm.textContent = (f.name || f.id) + ' · ' + (f.version || '') + ' · ' + (f.author || '');
     const badge = document.createElement('span');
     badge.className = 'e1lbadge' + (st === 'Installed' ? ' installed' : st === 'Update' ? ' update' : '');
     badge.textContent = f.id === ACTIVE ? '当前' : st;
-    row.append(th, nm, badge);
+    row.append(nm, badge);
     if (f.download && f.download.url) {
       const btn = document.createElement('button');
       btn.className = 'e1btn' + (st === 'Update' ? ' primary' : '');
@@ -370,8 +350,6 @@ $('sync').onclick = async () => {
 $('updateall').onclick = () => updateAll();
 $('fcat').onchange = e => e.target.files[0].arrayBuffer().then(b =>
   post('/library/catalog', b).then(j => { $('libmsg').textContent = j.ok ? '目录已导入' : '目录无效'; log('catalog import: ' + JSON.stringify(j)); if (j.ok) { loadCatalog(); loadLib(); } }));
-$('ftiles').onchange = e => e.target.files[0].arrayBuffer().then(b =>
-  post('/library/tiles', b).then(j => { $('libmsg').textContent = j.ok ? '缩略图已更新' : 'PNG 无效'; log('tiles import: ' + JSON.stringify(j)); if (j.ok) loadCatalog(); }));
 $('ffw').onchange = e => {
   const f = e.target.files[0], id = $('fwid').value.trim();
   if (!f || !id) { $('libmsg').textContent = '请先填写固件 ID 并选择文件'; return; }
