@@ -233,10 +233,20 @@ static int aot_open(const char *path)
 #endif
 static snd_pcm_t *g_pcm;
 static uint32_t g_xruns;
+/* Fine-grained audio-loss diagnostics (DIAG-05): events alone could not
+ * distinguish 34 one-frame pads from 34 half-second gaps.  Declared here,
+ * before the ring/alsa code that updates them. */
+static uint32_t g_rb_sil_frames, g_rb_sil_max, g_rb_drop_frames;
+static uint32_t g_rb_used, g_rb_used_max;
+static uint32_t g_alsa_short, g_alsa_eagain, g_alsa_epipe, g_alsa_recov;
 #define RB_FRAMES 16384
 static int16_t g_rb[RB_FRAMES * 2];
 static uint32_t g_rb_head, g_rb_tail, g_rb_silence, g_rb_drops;
-static pthread_mutex_t g_rb_lock = PTHREAD_MUTEX_INITIALIZER;
+/* PI mutex (RT-04): both RB threads run SCHED_FIFO; a plain mutex could
+ * invert priorities against a normal-priority holder.  Initialised once in
+ * e1_core_load before any thread exists. */
+static pthread_mutex_t g_rb_lock;
+static int g_rb_lock_ready;
 static pthread_t g_alsa_thread;
 static int g_alsa_thread_on;
 
@@ -245,9 +255,17 @@ static void rb_push(const int16_t *frames, int n)
     pthread_mutex_lock(&g_rb_lock);
     uint32_t h = g_rb_head, t = g_rb_tail;
     uint32_t used = (h + RB_FRAMES - t) % RB_FRAMES;
-    if (used + (uint32_t)n > RB_FRAMES) {
-        t = (h + (uint32_t)n) % RB_FRAMES;   /* drop oldest, never block the core */
+    /* Capacity is RB_FRAMES-1 because head==tail means empty (AUD-03).  The
+     * old code set the tail to the new head on overflow, which made the
+     * queue read as EMPTY — dropping every queued frame, not just the
+     * oldest.  Drop exactly the surplus from the tail instead. */
+    uint32_t cap = RB_FRAMES - 1;
+    if ((uint32_t)n > cap) n = (int)cap;
+    if (used + (uint32_t)n > cap) {
+        uint32_t overflow = used + (uint32_t)n - cap;
+        t = (t + overflow) % RB_FRAMES;
         g_rb_drops++;
+        g_rb_drop_frames += overflow;
     }
     uint32_t first = RB_FRAMES - h;
     if ((uint32_t)n <= first)
@@ -258,6 +276,9 @@ static void rb_push(const int16_t *frames, int n)
     }
     g_rb_head = (h + (uint32_t)n) % RB_FRAMES;
     g_rb_tail = t;
+    used = (g_rb_head + RB_FRAMES - g_rb_tail) % RB_FRAMES;
+    g_rb_used = used;
+    if (used > g_rb_used_max) g_rb_used_max = used;
     pthread_mutex_unlock(&g_rb_lock);
 }
 static int rb_pop(int16_t *out, int want)
@@ -272,44 +293,91 @@ static int rb_pop(int16_t *out, int want)
     if ((uint32_t)n > c1)
         memcpy(out + c1 * 2, g_rb, (size_t)((uint32_t)n - c1) * 4);
     g_rb_tail = (t + (uint32_t)n) % RB_FRAMES;
+    g_rb_used = (h + RB_FRAMES - g_rb_tail) % RB_FRAMES;
     pthread_mutex_unlock(&g_rb_lock);
     return n;
 }
-/* Dedicated ALSA consumer: only copies from the ring, never runs wasm3. */
+/* Dedicated ALSA consumer: only copies from the ring, never runs wasm3.
+ * AUD-02: writes go through a pending-block state machine — a short write,
+ * -EAGAIN, -EPIPE or -ESTRPIPE keeps the un-accepted tail and retries it
+ * after wait/recover, so popped PCM is never dropped silently. */
 static void *alsa_thread(void *arg)
 {
     struct sched_param sp;
-    int16_t blk[512 * 2];
+    static int16_t blk[512 * 2];
+    int pending_n = 0, pending_off = 0;
     (void)arg;
     memset(&sp, 0, sizeof sp);
     sp.sched_priority = 20;
     if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0)
         (void)setpriority(PRIO_PROCESS, 0, -14);
     while (g_run && g_pcm) {
-        /* Pace writes to the hardware clock: never burst-fill the whole hw buffer
-         * (that would drain the ring in one shot and substitute silence). */
-        snd_pcm_sframes_t delay = 0;
-        if (snd_pcm_delay(g_pcm, &delay) == 0 && delay > 4096) {
-            struct timespec sl = {0, 5000000};
-            nanosleep(&sl, NULL);
+        if (pending_n == 0) {
+            /* Pace writes to the hardware clock: never burst-fill the whole hw
+             * buffer (that would drain the ring in one shot and substitute
+             * silence).  A failed delay query is not "empty": only skip pacing
+             * on unknown errors, and re-prepare explicitly after -EPIPE. */
+            snd_pcm_sframes_t delay = 0;
+            int drc = snd_pcm_delay(g_pcm, &delay);
+            if (drc == 0 && delay > 4096) {
+                struct timespec sl = {0, 5000000};
+                nanosleep(&sl, NULL);
+                continue;
+            }
+            if (drc == -EPIPE) {
+                g_xruns++; g_alsa_epipe++;
+                (void)snd_pcm_prepare(g_pcm);
+                continue;
+            }
+            int n = rb_pop(blk, 512);
+            /* Short grace before substituting silence: core may be in a catch-up burst. */
+            for (int retry = 0; n < 512 && retry < 4 && g_run; retry++) {
+                struct timespec sl = {0, 250000};
+                nanosleep(&sl, NULL);
+                int more = rb_pop(blk + n * 2, 512 - n);
+                n += more;
+            }
+            if (n < 512) {
+                memset(blk + n * 2, 0, (size_t)(512 - n) * 4);
+                g_rb_silence++;
+                g_rb_sil_frames += (uint32_t)(512 - n);
+                if (512 - n > g_rb_sil_max) g_rb_sil_max = (uint32_t)(512 - n);
+            }
+            pending_n = 512;
+            pending_off = 0;
+        }
+        int rc = snd_pcm_writei(g_pcm, blk + pending_off * 2, (snd_pcm_uframes_t)(pending_n - pending_off));
+        if (rc > 0) {
+            pending_off += (int)rc;
+            if (pending_off < pending_n) g_alsa_short++;
+            else { pending_n = 0; pending_off = 0; }
             continue;
         }
-        int n = rb_pop(blk, 512);
-        /* Short grace before substituting silence: core may be in a catch-up burst. */
-        for (int retry = 0; n < 512 && retry < 4 && g_run; retry++) {
-            struct timespec sl = {0, 250000};
-            nanosleep(&sl, NULL);
-            int more = rb_pop(blk + n * 2, 512 - n);
-            n += more;
+        if (rc == -EAGAIN) {
+            g_alsa_eagain++;
+            (void)snd_pcm_wait(g_pcm, 50);
+            continue;   /* retry the same pending tail */
         }
-        if (n < 512) {
-            memset(blk + n * 2, 0, (size_t)(512 - n) * 4);
-            g_rb_silence++;
+        if (rc == -EPIPE) {
+            g_xruns++; g_alsa_epipe++;
+            (void)snd_pcm_prepare(g_pcm);
+            continue;   /* hardware buffer was dropped; replay pending */
         }
-        int rc = snd_pcm_writei(g_pcm, blk, 512);
-        if (rc == -EAGAIN) { (void)snd_pcm_wait(g_pcm, 50); continue; }
-        if (rc == -EPIPE) { g_xruns++; (void)snd_pcm_prepare(g_pcm); }
-        else if (rc < 0) { g_xruns++; (void)snd_pcm_recover(g_pcm, rc, 1); }
+        if (rc == -ESTRPIPE) {
+            int r;
+            while ((r = snd_pcm_resume(g_pcm)) == -EAGAIN) {
+                struct timespec sl = {0, 100000000};
+                nanosleep(&sl, NULL);
+                if (!g_run) break;
+            }
+            if (r < 0) { (void)snd_pcm_recover(g_pcm, r, 1); }
+            g_xruns++; g_alsa_recov++;
+            continue;
+        }
+        if (rc < 0) {
+            g_xruns++; g_alsa_recov++;
+            (void)snd_pcm_recover(g_pcm, rc, 1);
+        }
     }
     return NULL;
 }
@@ -318,30 +386,60 @@ static uint64_t g_step_us_sum, g_audio_us_sum;
 static uint64_t g_tick_us_sum, g_frame_us_sum, g_waudio_us_sum, g_idle_us_sum;
 static uint32_t g_step_count, g_step_us_max, g_slow_steps, g_max_ms;
 static int g_sched_fifo;
-static int16_t g_res_prev_l, g_res_prev_r;
+/* Windowed-stats state: averages cover only steps since the previous
+ * e1_core_stats() call, so /status keeps reflecting current behaviour after
+ * long uptimes (lifetime averages diluted every spike). */
+static uint64_t ls_step_us, ls_audio_us, ls_tick_us, ls_frame_us, ls_waudio_us;
+static uint32_t ls_count, ls_slow;
+/* 44100 -> 48000 stateful linear resampler (AUD-01).  The old per-block
+ * version floored 128*48000/44100 to 139 every block (47889.8 output fps vs
+ * the 48000 the ALSA side consumes: a guaranteed ~110 frame/s ring drain ->
+ * recurring silence padding) and restarted its phase every block (a time
+ * discontinuity at every 128-frame boundary).  This one keeps a global
+ * output counter: output m belongs at input time m*147/160, interpolated
+ * between the two surrounding input frames, with the last frame of each
+ * block carried over.  Long-term rate is exact to <1 output frame. */
+static uint64_t res_m, res_k;
+static int16_t res_prev_l, res_prev_r;
 
 /* Cheap 44100 -> 48000 stereo linear resampler: avoids ALSA's speexrate_medium
- * plug chain on E1 (default -> plug/softvol/dmix -> loopback at 48 kHz). */
+ * plug chain on E1 (default -> plug/softvol/dmix -> loopback at 48 kHz).
+ * Stateful (see the block comment at res_m/res_k): exact long-term 160/147
+ * rate, continuous phase across blocks.  out_cap must be >= 141 for the
+ * n_in == 128 caller (139.32 average + deferred tail). */
+static uint64_t res_k;   /* global input frames consumed */
 static int resample_44100_48000(const int16_t *in, int n_in, int16_t *out, int out_cap)
 {
-    int n_out = (int)((int64_t)n_in * 48000 / 44100);
-    if (n_out > out_cap) n_out = out_cap;
-    for (int o = 0; o < n_out; o++) {
-        double pos = (double)o * 44100.0 / 48000.0;
-        int i = (int)pos;
-        double t = pos - i;
-        int16_t l0 = i < n_in ? in[2 * i] : g_res_prev_l;
-        int16_t r0 = i < n_in ? in[2 * i + 1] : g_res_prev_r;
-        int16_t l1 = (i + 1 < n_in) ? in[2 * (i + 1)] : g_res_prev_l;
-        int16_t r1 = (i + 1 < n_in) ? in[2 * (i + 1) + 1] : g_res_prev_r;
-        out[2 * o]     = (int16_t)(l0 + (l1 - l0) * t);
-        out[2 * o + 1] = (int16_t)(r0 + (r1 - r0) * t);
+    int o = 0;
+    int k;
+    if (n_in <= 0) return 0;
+    /* 1) Deferred outputs from the previous block: global interval
+     *    [res_k-1, res_k), interpolating the previous block's last sample
+     *    (res_prev) with this block's in[0].  At least one output is pending
+     *    here on every block after the first (128 inputs cover 139.32
+     *    outputs; the fractional remainder carries over). */
+    while (o < out_cap && res_m * 147u < 160u * res_k) {
+        double t = ((double)res_m * 147.0 - 160.0 * (double)(res_k - 1)) / 160.0;
+        out[2 * o]     = (int16_t)(res_prev_l + (in[0] - res_prev_l) * t);
+        out[2 * o + 1] = (int16_t)(res_prev_r + (in[1] - res_prev_r) * t);
+        o++; res_m++;
     }
-    if (n_in > 0) {
-        g_res_prev_l = in[2 * (n_in - 1)];
-        g_res_prev_r = in[2 * (n_in - 1) + 1];
+    /* 2) Whole intervals inside this block: global interval [res_k+k,
+     *    res_k+k+1), interpolating in[k] and in[k+1]. */
+    for (k = 0; k + 1 < n_in && o < out_cap; k++) {
+        while (o < out_cap && res_m * 147u < 160u * (res_k + (uint64_t)k + 1u)) {
+            double t = ((double)res_m * 147.0 - 160.0 * (double)(res_k + (uint64_t)k)) / 160.0;
+            out[2 * o]     = (int16_t)(in[2 * k]     + (in[2 * (k + 1)]     - in[2 * k]) * t);
+            out[2 * o + 1] = (int16_t)(in[2 * k + 1] + (in[2 * (k + 1) + 1] - in[2 * k + 1]) * t);
+            o++; res_m++;
+        }
     }
-    return n_out;
+    /* 3) The interval [res_k+n_in-1, res_k+n_in) needs the next block's first
+     *    frame; step 1 of the next call emits it.  Carry the boundary sample. */
+    res_prev_l = in[2 * (n_in - 1)];
+    res_prev_r = in[2 * (n_in - 1) + 1];
+    res_k += (uint64_t)n_in;
+    return o;
 }
 static uint8_t *g_wasm_bytes;   /* wasm3 keeps pointers into the module bytes until unload */
 
@@ -363,7 +461,12 @@ static uint32_t memsize(void)
     if (g_aot_on) return aot_memsize();
 #endif
     uint32_t sz = 0;
-    return m3_GetMemory(g_rt, &sz, 0);
+    /* m3_GetMemory returns the memory POINTER and writes the size; the old
+     * code returned the pointer itself as a size (truncated address on
+     * arm64), which silently broke every in_mem() bounds check on the wasm3
+     * path — the same path the AOT-fallback now relies on. */
+    (void)m3_GetMemory(g_rt, &sz, 0);
+    return sz;
 }
 static uint8_t *memp(uint32_t *size)
 {
@@ -684,7 +787,10 @@ void e1_core_unload(void)
     ls_count = 0; ls_slow = 0;
 }
 
-int e1_core_load(const char *path, char *err, size_t errn)
+#ifdef E1_AOT
+static int g_aot_disable;
+#endif
+static int core_load_impl(const char *path, char *err, size_t errn, int allow_aot)
 {
     FILE *f;
     long n;
@@ -706,7 +812,7 @@ int e1_core_load(const char *path, char *err, size_t errn)
     if (memcmp(bytes, "\0asm", 4) != 0) { free(bytes); snprintf(err, errn, "not wasm"); return 0; }
 
 #ifdef E1_AOT
-    if (aot_open(path)) { free(bytes); goto common_boot; }
+    if (allow_aot && !g_aot_disable && aot_open(path)) { free(bytes); goto common_boot; }
 #endif
     g_env = m3_NewEnvironment();
     g_rt = m3_NewRuntime(g_env, 1024 * 1024, NULL);
@@ -753,11 +859,15 @@ common_boot:
     g_panel_off = rd32(desc + __builtin_offsetof(e1_desc_w32, panel));
     g_flash_size = rd32(desc + __builtin_offsetof(e1_desc_w32, flash_size));
     if (!in_mem(g_panel_off, sizeof(e1_panel_t))) { snprintf(err, errn, "panel outside memory"); goto fail; }
-    id = (const char *)memp(NULL) + rd32(desc + __builtin_offsetof(e1_desc_w32, id));
-    if (!rd32(desc + __builtin_offsetof(e1_desc_w32, id)) || !in_mem(rd32(desc + __builtin_offsetof(e1_desc_w32, id)), 64))
-        snprintf(g_core_id, sizeof g_core_id, "rfm1");
-    else
-        snprintf(g_core_id, sizeof g_core_id, "%s", id);
+    {
+        /* ABI-10: the 64-byte window proves nothing about NUL termination;
+         * reject unterminated ids instead of letting %s run past the window. */
+        uint32_t id_off = rd32(desc + __builtin_offsetof(e1_desc_w32, id));
+        const char *idp = NULL;
+        if (id_off && in_mem(id_off, 64) && memchr(memp(NULL) + id_off, 0, 64))
+            idp = (const char *)memp(NULL) + id_off;
+        snprintf(g_core_id, sizeof g_core_id, "%s", idp ? idp : "rfm1");
+    }
 
     g_scratch = C1(F_ALLOC, E1_SCRATCH);
     g_audio_off = g_scratch + 1024u;
@@ -773,7 +883,12 @@ common_boot:
     (void)memsz;
 
     g_xruns = 0; g_last_xrun_ms = 0; g_slow_steps = 0; g_max_ms = 0;
-    g_res_prev_l = g_res_prev_r = 0;
+    /* Reset resampler phase so every firmware starts with a clean 44.1->48k
+     * time base (a stale counter from a previous core would misplace frames). */
+    res_m = 0; res_k = 0; res_prev_l = res_prev_r = 0;
+    g_rb_sil_frames = g_rb_sil_max = g_rb_drop_frames = 0;
+    g_rb_used = g_rb_used_max = 0;
+    g_alsa_short = g_alsa_eagain = g_alsa_epipe = g_alsa_recov = 0;
     /* Open the loopback device directly to bypass default's plug+softvol+dmix
      * chain (which caps buffer at 4096 frames = 85 ms).  A ~0.5 s buffer
      * absorbs wasm3/SD scheduling spikes without audible xruns. */
@@ -791,6 +906,16 @@ common_boot:
             snd_pcm_hw_params_set_buffer_size_near(g_pcm, hw, &buffer) < 0 ||
             snd_pcm_hw_params(g_pcm, hw) < 0) {
             snd_pcm_close(g_pcm); g_pcm = NULL;
+        } else {
+            /* ALSA-09: log what the hardware actually agreed to, not what we
+             * asked for ("near" calls may negotiate different values). */
+            snd_pcm_uframes_t aperiod = 0, abuffer = 0;
+            unsigned int arate = 0;
+            snd_pcm_hw_params_get_rate(hw, &arate, 0);
+            snd_pcm_hw_params_get_period_size(hw, &aperiod, 0);
+            snd_pcm_hw_params_get_buffer_size(hw, &abuffer);
+            fprintf(stderr, "e1-core: alsa hw:7,0,0 rate=%u period=%lu buffer=%lu\n",
+                    arate, (unsigned long)aperiod, (unsigned long)abuffer);
         }
     }
     if (!g_pcm && snd_pcm_open(&g_pcm, "default", SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) == 0) {
@@ -808,6 +933,18 @@ common_boot:
 
     g_rb_head = g_rb_tail = g_rb_silence = g_rb_drops = 0;
     g_last_xrun_ms = 0;
+    if (!g_rb_lock_ready) {
+        pthread_mutexattr_t ma;
+        pthread_mutexattr_init(&ma);
+        /* RT-04: priority inheritance so a SCHED_FIFO thread waiting on the
+         * ring lock cannot be inverted by a normal-priority holder.  Falls
+         * back to a default mutex if the kernel/glibc refuses. */
+        if (pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_INHERIT) != 0 ||
+            pthread_mutex_init(&g_rb_lock, &ma) != 0)
+            pthread_mutex_init(&g_rb_lock, NULL);
+        pthread_mutexattr_destroy(&ma);
+        g_rb_lock_ready = 1;
+    }
     g_run = 1;
     if (pthread_create(&g_thread, NULL, core_thread, NULL) != 0) {
         g_run = 0; snprintf(err, errn, "pthread_create failed"); goto fail;
@@ -838,21 +975,56 @@ common_boot:
 #endif
     return 1;
 fail:
+#ifdef E1_AOT
+    /* AOT-07: an AOT .so that loads but fails the firmware self-check
+     * (version/descriptor/layout/init) must fall back to wasm3, not take the
+     * firmware down.  Retry once with AOT disabled. */
+    if (g_aot_on) {
+        fprintf(stderr, "e1-core: AOT self-check failed, retrying with wasm3\n");
+        e1_core_unload();
+        return core_load_impl(path, err, errn, 0);
+    }
+#endif
     if (g_err[0] && err && errn) snprintf(err, errn, "%s", g_err);
     e1_core_unload();
     return 0;
+}
+
+int e1_core_load(const char *path, char *err, size_t errn)
+{
+    int r;
+#ifdef E1_AOT
+    g_aot_disable = 0;   /* fresh firmware: AOT gets a new chance */
+    r = core_load_impl(path, err, errn, 1);
+    /* core_load_impl already retried once on AOT failure; nothing more here. */
+#else
+    r = core_load_impl(path, err, errn, 0);
+#endif
+    return r;
 }
 
 const char *e1_core_id(void) { return g_core_id; }
 uint32_t e1_core_xruns(void) { return g_xruns; }
 uint32_t e1_core_ring_silence(void) { return g_rb_silence; }
 uint32_t e1_core_ring_drops(void) { return g_rb_drops; }
+/* Fine-grained loss diagnostics (DIAG-05): frames, not just events. */
+void e1_core_audio_stats(uint32_t *sil_frames, uint32_t *sil_max, uint32_t *drop_frames,
+                         uint32_t *a_short, uint32_t *a_eagain, uint32_t *a_epipe,
+                         uint32_t *a_recov, uint32_t *rb_used, uint32_t *rb_used_max)
+{
+    if (sil_frames) *sil_frames = g_rb_sil_frames;
+    if (sil_max) *sil_max = g_rb_sil_max;
+    if (drop_frames) *drop_frames = g_rb_drop_frames;
+    if (a_short) *a_short = g_alsa_short;
+    if (a_eagain) *a_eagain = g_alsa_eagain;
+    if (a_epipe) *a_epipe = g_alsa_epipe;
+    if (a_recov) *a_recov = g_alsa_recov;
+    if (rb_used) *rb_used = g_rb_used;
+    if (rb_used_max) *rb_used_max = g_rb_used_max;
+}
 /* Windowed stats: averages cover only the steps since the previous call, so
  * /status keeps reflecting current behaviour after long uptimes (lifetime
  * averages diluted every spike).  max/slow reset per window as well. */
-static uint64_t ls_step_us, ls_audio_us, ls_tick_us, ls_frame_us, ls_waudio_us;
-static uint32_t ls_count, ls_slow;
-
 void e1_core_stats(uint32_t *avg_us, uint32_t *max_us, uint32_t *audio_avg_us,
                    uint32_t *slow, uint32_t *max_at_ms, int *fifo,
                    uint32_t *tick_us, uint32_t *frame_us, uint32_t *waudio_us,
