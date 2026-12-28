@@ -210,6 +210,64 @@ jobs:
               } > /out/E1_DRUMD_BUILD_MANIFEST.txt
             '
 
+      - name: Build driftd in arm64 Ubuntu 16.04 container
+        run: |
+          set -eu
+          docker run --rm --platform linux/arm64 \
+            -v "$GITHUB_WORKSPACE/e1-dev":/src \
+            -v "$GITHUB_WORKSPACE/artifact":/out \
+            -w /src arm64v8/ubuntu@sha256:f4c51ba054967fd4b06715f1b67078efbe9ca152e8be98d8f3c1f4d08c6042f8 bash -lc '
+              set -eu
+              sed -i "s|http://archive.ubuntu.com/ubuntu|http://old-releases.ubuntu.com/ubuntu|g" /etc/apt/sources.list
+              sed -i "s|http://security.ubuntu.com/ubuntu|http://old-releases.ubuntu.com/ubuntu|g" /etc/apt/sources.list
+              apt-get -o Acquire::Check-Valid-Until=false update
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                build-essential libasound2-dev binutils file
+              # Same recipe as drumd: default PIE, pinned glibc <= 2.26.
+              CFLAGS="-O2 -std=gnu11 -fno-stack-protector -Wall -Wextra -D_GNU_SOURCE -pthread"
+              gcc $CFLAGS -I drift/vendor -o /out/driftd drift/driftd.c \
+                -Wl,--dynamic-linker=/lib/ld-linux-aarch64.so.1 -Wl,-z,noexecstack \
+                -Wl,-rpath-link,/usr/lib/aarch64-linux-gnu:/lib/aarch64-linux-gnu \
+                -lasound -lpthread -lrt -lm
+              file /out/driftd
+              readelf -h /out/driftd | grep -E "Machine:|Type:"
+              readelf -d /out/driftd | grep NEEDED
+              maxv=$(objdump -T /out/driftd | grep -o "GLIBC_[0-9.]*" | sed "s/GLIBC_//" | sort -V | tail -1)
+              echo "driftd max glibc=$maxv"
+              [ "$maxv" = "$(printf "%s\n%s\n" "$maxv" "2.26" | sort -V | head -1)" ]
+              {
+                echo "base_image=arm64v8/ubuntu@sha256:f4c51ba054967fd4b06715f1b67078efbe9ca152e8be98d8f3c1f4d08c6042f8"
+                echo "driftd_max_glibc=$maxv"
+                gcc --version | head -1
+                dpkg-query -W | sed "s/^/deb /" | LC_ALL=C sort
+              } > /out/E1_DRIFTD_BUILD_MANIFEST.txt
+            '
+
+      - name: Download drift audio assets from upstream
+        run: |
+          set -eu
+          git clone --depth 1 --filter=blob:none --sparse \
+            https://github.com/probably-oxy/drift-audio.git /tmp/drift-src
+          git -C /tmp/drift-src sparse-checkout set app/app/src/main/res/raw
+          mkdir -p "$GITHUB_WORKSPACE/artifact/drift-audio" "$GITHUB_WORKSPACE/artifact/drift-web"
+          cp /tmp/drift-src/app/app/src/main/res/raw/aud_*.mp3 "$GITHUB_WORKSPACE/artifact/drift-audio/"
+          git -C /tmp/drift-src rev-parse HEAD > "$GITHUB_WORKSPACE/artifact/drift-audio/UPSTREAM.txt"
+          cp /tmp/drift-src/CREDITS.md /tmp/drift-src/LICENSE "$GITHUB_WORKSPACE/artifact/drift-audio/" 2>/dev/null || true
+          cp -r "$GITHUB_WORKSPACE/e1-dev/drift/web/." "$GITHUB_WORKSPACE/artifact/drift-web/"
+          ls "$GITHUB_WORKSPACE/artifact/drift-audio" | wc -l
+          (cd "$GITHUB_WORKSPACE/artifact/drift-audio" && sha256sum aud_*.mp3 > SHA256SUMS && sha256sum -c SHA256SUMS)
+
+      - name: Upload drift package
+        uses: actions/upload-artifact@v4
+        with:
+          name: e1-drift-package
+          path: |
+            artifact/driftd
+            artifact/E1_DRIFTD_BUILD_MANIFEST.txt
+            artifact/drift-audio/
+            artifact/drift-web/
+          if-no-files-found: error
+
       - name: Generate wasm2c C for AOT cores
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

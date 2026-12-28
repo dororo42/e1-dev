@@ -72,6 +72,10 @@ case "${1:-status}" in
             ( E1_MIDI_FIFO=/tmp/e1-drum-midi.fifo E1_BRIDGE_BASE=/tmp/e1-drum-bridge                 exec setsid nohup /tmp/e1-ble-midi-bridge.sh ) >>"$SELF_DIR/remotefm-bridge.log" 2>&1 &
             printf '%s\n' "$!" > "$SELF_DIR/drum-bridge.pid"
         fi
+        # Mutually exclusive with the Drift mixer (same loopback device).
+        if [ -x "$SELF_DIR/driftctl.sh" ]; then
+            sh "$SELF_DIR/driftctl.sh" stop >/dev/null 2>&1 || :
+        fi
         # No setsid: on busybox/util-linux setsid can fork when the caller is
         # a process-group leader, so $! would be the short-lived parent and
         # the pidfile would point at a dead process.  nohup + background gives

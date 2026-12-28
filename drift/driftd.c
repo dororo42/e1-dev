@@ -1,0 +1,1013 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (C) 2026 Drift-E1 contributors */
+/* driftd: headless Drift ambient mixer for E1 (port of probably-oxy/drift-audio).
+ *
+ * Eleven CC0/public-domain ambient sounds (30 MP3 segments) are decoded once
+ * into a 48 kHz S16 PCM cache under /userdata/drift/pcm/ and mixed in up to 8
+ * layers: equal-power crossfades between random non-repeating segments
+ * (4500 ms, never earlier than the segment midpoint), 1500 ms layer fade-in,
+ * 800 ms fade-out, FREQUENCY variants that sleep a random gap between
+ * segments, a 3-band RBJ EQ with per-output factory curves, a tanh soft
+ * limiter, and mono downmix for the speaker mode.  Output goes to the ALSA
+ * loopback (hw:7,0,0) exactly like e1-remotefm1, so the native daemon keeps
+ * driving the real codec; hw:0,0 is owned by the vendor process and must not
+ * be touched.  A small HTTP server (default port 18099) serves the single
+ * page UI, catalog.json and a status JSON, and takes commands as form posts.
+ * C99, no external libraries beyond ALSA; glibc <= 2.26. */
+#define _GNU_SOURCE
+#include <alsa/asoundlib.h>
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <time.h>
+#include <unistd.h>
+
+#define DR_MP3_IMPLEMENTATION
+#include "dr_mp3.h"
+
+/* ---- tuning (mirrors drift-audio Mixer.kt / Dsp.kt / EqCurve.kt) ---- */
+#define SR          48000
+#define CH          2
+#define PERIOD      1024
+#define NPERIODS    4
+#define MAX_LAYERS  8
+#define CROSSFADE_MS 4500
+#define FADE_IN_MS   1500
+#define REMOVE_FADE_MS 800
+#define RAMP_MS       50
+#define LIM_THRES  27000.0f
+#define LIM_KNEE    5000.0f
+#define EQ_MIN_DB -12.0f
+#define EQ_MAX_DB   6.0f
+#define EQ_LOW_HZ  150.0f
+#define EQ_MID_HZ  1000.0f
+#define EQ_MID_Q    0.7f
+#define EQ_HIGH_HZ 6000.0f
+#define WEB_DEFAULT "/mnt/sdcard/e1-linux/drift/web"
+#define CACHE_DIR   "/userdata/drift/pcm"
+#define AUDIO_DIR   "/mnt/sdcard/e1-linux/drift/audio"
+#define TOKEN_FILE  "/mnt/sdcard/e1-linux/e1web/token"
+/* overridable via E1_DRIFT_CACHE / E1_DRIFT_AUDIO / E1_DRIFT_WEB for tests */
+static char g_cache_dir_env[512], g_audio_dir_env[512];
+static const char *cache_dir(void) { return g_cache_dir_env[0] ? g_cache_dir_env : CACHE_DIR; }
+static const char *audio_dir(void) { return g_audio_dir_env[0] ? g_audio_dir_env : AUDIO_DIR; }
+
+/* ---- catalog (translated from Catalogue.kt) ---- */
+typedef struct { const char *id, *label; int gap_min, gap_max; } VarDef;
+typedef struct {
+    const char *id, *name, *desc;
+    int segments;
+    float gain_trim;
+    const VarDef *vars; int nvars;
+    const char *def_var;
+} SoundDef;
+static const VarDef V_RAIN[] = {{"openair","AIR",0,0},{"ondeck","DECK",0,0},{"below","HULL",0,0},{"distant","FAR",0,0}};
+static const VarDef V_THU[]  = {{"busy","BUSY",0,0},{"normal","NORM",8000,25000},{"rare","RARE",20000,90000}};
+static const VarDef V_PLA[]  = {{"raw","RAW",0,0},{"drift","DRIFT",0,0}};
+static const VarDef V_THR[]  = {{"busy","BUSY",0,0},{"rare","RARE",15000,60000}};
+static const VarDef V_WHALE[] = {{"busy","BUSY",0,0},{"normal","NORM",10000,40000},{"rare","RARE",45000,120000}};
+#define NOSOUND NULL, 0, NULL
+static const SoundDef CATALOG[] = {
+    {"rain","Rain","Forest rain",3,0.750f,V_RAIN,4,"openair"},
+    {"brook","Brook","Flowing stream",2,1.0f,NOSOUND},
+    {"fire","Fireplace","Crackling fire",4,1.076f,NOSOUND},
+    {"wind","Wind","Forest wind",3,0.947f,NOSOUND},
+    {"crickets","Crickets","Night insect chorus",1,0.944f,NOSOUND},
+    {"thunder","Thunder","Distant storm claps",4,0.803f,V_THU,3,"busy"},
+    {"interstellarplasma","Interstellar Plasma","Voyager 1 plasma waves",2,1.259f,V_PLA,2,"raw"},
+    {"marswind","Mars Wind","InSight lander recording",3,1.0f,NOSOUND},
+    {"lifesupport","Life Support","Vents and machinery humming below decks",3,1.0f,NOSOUND},
+    {"thruster","Thruster","Ship engine roar",3,0.844f,V_THR,2,"busy"},
+    {"spaceWhale","Space Whale","Something vast nearby",3,0.794f,V_WHALE,3,"normal"},
+};
+#define NCAT ((int)(sizeof CATALOG / sizeof CATALOG[0]))
+static const SoundDef *cat_find(const char *id)
+{
+    int i;
+    for (i = 0; i < NCAT; i++) if (!strcmp(CATALOG[i].id, id)) return &CATALOG[i];
+    return NULL;
+}
+typedef struct { const char *name, *blurb; const char *l1, *v1; float vol1;
+                 const char *l2, *v2; float vol2; } PresetDef;
+static const PresetDef PRESETS[] = {
+    {"Hull Storm","Rain below decks","rain","below",0.65f,"wind",NULL,0.30f},
+    {"Planetfall","Wind over water","wind",NULL,0.22f,"brook",NULL,0.45f},
+    {"Contact","Something vast nearby","spaceWhale","normal",0.65f,"interstellarplasma","raw",0.45f},
+    {"Green Sector","Stream at midday","brook",NULL,0.40f,"rain","openair",0.35f},
+    {"Canopy Dark","Rain on the hull","rain","below",0.45f,"brook",NULL,0.35f},
+    {"Drift Orbit","Mars wind, vents humming","marswind",NULL,0.35f,"lifesupport",NULL,0.40f},
+    {"Atmospheric Cruise","Engine roar, vents below decks","thruster",NULL,0.30f,"lifesupport",NULL,0.35f},
+};
+#define NPRESET ((int)(sizeof PRESETS / sizeof PRESETS[0]))
+
+/* ---- segment cache ---- */
+typedef struct {
+    char id[32]; int seg;
+    int16_t *pcm;          /* mmap of the cached raw file, NULL until decoded */
+    size_t frames;
+    int ready;             /* decoded and mapped */
+    int failed;
+} Seg;
+static Seg g_segs[NCAT * 4];
+static int g_nseg;
+static pthread_mutex_t g_seg_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static long cache_frame_count(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return -1;
+    return (long)(st.st_size / 4);   /* S16 stereo = 4 bytes per frame */
+}
+/* 44100 -> 48000 linear resampler, exact 160/147 rate (from e1_core.c). */
+static uint64_t rs_m, rs_k;
+static int16_t rs_pl, rs_pr;
+static int rs_next(const int16_t *in, int n_in, int16_t *out, int out_cap)
+{
+    int o = 0, k;
+    if (n_in <= 0) return 0;
+    while (o < out_cap && (uint64_t)rs_m * 147u < 160u * rs_k) {
+        double t = ((double)rs_m * 147.0 - 160.0 * (double)(rs_k - 1)) / 160.0;
+        out[2*o]   = (int16_t)(rs_pl + (in[0] - rs_pl) * t);
+        out[2*o+1] = (int16_t)(rs_pr + (in[1] - rs_pr) * t);
+        o++; rs_m++;
+    }
+    for (k = 0; k + 1 < n_in && o < out_cap; k++) {
+        while (o < out_cap && (uint64_t)rs_m * 147u < 160u * (rs_k + (uint64_t)k + 1u)) {
+            double t = ((double)rs_m * 147.0 - 160.0 * (double)(rs_k + (uint64_t)k)) / 160.0;
+            out[2*o]   = (int16_t)(in[2*k]   + (in[2*(k+1)]   - in[2*k]) * t);
+            out[2*o+1] = (int16_t)(in[2*k+1] + (in[2*(k+1)+1] - in[2*k+1]) * t);
+            o++; rs_m++;
+        }
+    }
+    rs_pl = in[2*(n_in-1)]; rs_pr = in[2*(n_in-1)+1];
+    rs_k += (uint64_t)n_in;
+    return o;
+}
+static int decode_segment(const SoundDef *sd, int seg)
+{
+    char mp3[640], raw[640], tmp[680], low[32];
+    drmp3 mp;
+    FILE *f;
+    size_t total = 0;
+    int i;
+    if (seg < 0 || seg >= sd->segments) return 0;
+    /* upstream res/raw names are all-lowercase (aud_spacewhale_0.mp3) */
+    for (i = 0; sd->id[i] && i < (int)sizeof low - 1; i++)
+        low[i] = (char)tolower((unsigned char)sd->id[i]);
+    low[i] = 0;
+    snprintf(mp3, sizeof mp3, "%s/aud_%s_%d.mp3", audio_dir(), low, seg);
+    snprintf(raw, sizeof raw, "%s/%s_%d.s16", cache_dir(), sd->id, seg);
+    if (cache_frame_count(raw) > 0) return 1;
+    if (drmp3_init_file(&mp, mp3, NULL) == 0) {
+        fprintf(stderr, "driftd: cannot open %s\n", mp3);
+        return 0;
+    }
+    {
+        total = drmp3_get_pcm_frame_count(&mp);
+        fprintf(stderr, "driftd: decoding %s (%zu frames @%uHz)\n", mp3, total, mp.sampleRate);
+    }
+    snprintf(tmp, sizeof tmp, "%s.tmp", raw);
+    f = fopen(tmp, "wb");
+    if (!f) {
+        fprintf(stderr, "driftd: cannot write %s: %s\n", tmp, strerror(errno));
+        drmp3_uninit(&mp);
+        return 0;
+    }
+    {
+        int16_t in[1024 * 2], out[2048];
+        size_t n, got = 0;
+        int passthrough = (mp.sampleRate == SR);
+        if (!passthrough && mp.sampleRate != 44100) {
+            /* 160/147 resampler only converts 44.1k; anything else would
+             * play at the wrong pitch, so refuse it loudly */
+            fprintf(stderr, "driftd: unsupported sample rate %u in %s\n",
+                    mp.sampleRate, mp3);
+            drmp3_uninit(&mp);
+            fclose(f);
+            unlink(tmp);
+            return 0;
+        }
+        while ((n = drmp3_read_pcm_frames_s16(&mp, 1024, in)) > 0) {
+            if (passthrough) {
+                if (fwrite(in, 4, n, f) != n) break;
+            } else {
+                int no = rs_next(in, (int)n, out, 2048);
+                if (no > 0 && fwrite(out, 4, (size_t)no, f) != (size_t)no) break;
+            }
+            got += n;
+        }
+        fprintf(stderr, "driftd: decoded %zu/%zu pcm frames @%uHz -> %s\n",
+                got, total, mp.sampleRate, raw);
+    }
+    drmp3_uninit(&mp);
+    fclose(f);
+    rename(tmp, raw);
+    /* resampler state is per-segment: MP3s are loop-baked starting at zero */
+    rs_m = rs_k = 0; rs_pl = rs_pr = 0;
+    return cache_frame_count(raw) > 0;
+}
+static Seg *seg_get(const SoundDef *sd, int seg)
+{
+    int i;
+    Seg *s = NULL;
+    pthread_mutex_lock(&g_seg_lock);
+    for (i = 0; i < g_nseg; i++)
+        if (g_segs[i].seg == seg && !strcmp(g_segs[i].id, sd->id)) { s = &g_segs[i]; break; }
+    if (!s && g_nseg < (int)(sizeof g_segs / sizeof g_segs[0])) {
+        s = &g_segs[g_nseg++];
+        snprintf(s->id, sizeof s->id, "%s", sd->id);
+        s->seg = seg; s->pcm = NULL; s->frames = 0; s->ready = 0; s->failed = 0;
+    }
+    pthread_mutex_unlock(&g_seg_lock);
+    return s;
+}
+/* mmap on demand; called from the RT thread only after ready is set. */
+static int seg_map(Seg *s)
+{
+    char raw[640];
+    long frames;
+    if (s->ready) return 1;
+    if (s->failed) return 0;
+    snprintf(raw, sizeof raw, "%s/%s_%d.s16", cache_dir(), s->id, s->seg);
+    frames = cache_frame_count(raw);
+    if (frames <= 0) return 0;
+    {
+        int fd = open(raw, O_RDONLY);
+        void *m;
+        if (fd < 0) return 0;
+        m = mmap(NULL, (size_t)frames * 4, PROT_READ, MAP_PRIVATE, fd, 0);
+        close(fd);
+        if (m == MAP_FAILED) return 0;
+        madvise(m, (size_t)frames * 4, MADV_WILLNEED);
+        s->pcm = m; s->frames = (size_t)frames;
+    }
+    s->ready = 1;
+    return 1;
+}
+static void seg_unmap(Seg *s)
+{
+    if (s->pcm) { munmap(s->pcm, s->frames * 4); s->pcm = NULL; }
+    s->ready = 0;
+}
+
+/* ---- mixer ---- */
+typedef enum { L_WAIT, L_FADEIN, L_PLAY, L_XFADE, L_GAP, L_FADEOUT } LState;
+typedef struct {
+    int used;
+    char id[32];
+    const SoundDef *sd;
+    const VarDef *var;               /* NULL for sounds without variants */
+    float vol, vol_target;           /* 0..1 */
+    LState state;
+    int cur, nxt;                    /* segment indices */
+    Seg *cur_s, *nxt_s;
+    size_t pos, xstart;              /* frames into current segment */
+    long long phase;                 /* frames since crossfade start */
+    long long xlen, fin_len, fout_len;
+    long long gap_left;
+    int prev_seg;
+    int respawn;                     /* FADEOUT leads into GAP, not removal */
+    float rms;                       /* smoothed level for the UI */
+    double rms_acc; unsigned rms_n;
+} Layer;
+static Layer g_layer[MAX_LAYERS];
+static float g_eq[3];                /* dB, low/mid/high */
+static int g_output_speaker = 1;
+static int g_muted;
+static long long g_timer_end_ms;     /* 0 = off; CLOCK_MONOTONIC based */
+static unsigned g_xruns;
+static size_t g_cache_bytes;
+static uint32_t g_state_v = 1;
+static pthread_mutex_t g_cmd_lock = PTHREAD_MUTEX_INITIALIZER;
+static char *g_cmds[32]; static int g_ncmd;
+static pthread_mutex_t g_ui_lock = PTHREAD_MUTEX_INITIALIZER;
+static char g_status_json[4096];
+
+static unsigned s_xor = 0x1234567u;
+static unsigned rnd(void) { s_xor ^= s_xor << 13; s_xor ^= s_xor >> 17; s_xor ^= s_xor << 5; return s_xor; }
+
+static long long ms_to_frames(long long ms) { return ms * SR / 1000; }
+
+static void eq_coeffs(float *b0, float *b1, float *b2, float *a1, float *a2, int band)
+{
+    /* RBJ cookbook; band 0=lowShelf 150, 1=peaking 1k Q.7, 2=highShelf 6k */
+    float db = g_eq[band];
+    float f0 = band == 0 ? EQ_LOW_HZ : (band == 1 ? EQ_MID_HZ : EQ_HIGH_HZ);
+    double w0 = 2.0 * M_PI * f0 / SR, cw = cos(w0), sw = sin(w0);
+    double A = pow(10.0, db / 40.0), alpha, a0;
+    if (band == 1) {
+        alpha = sw / (2.0 * EQ_MID_Q);
+        b0[0] = (float)(1 + alpha * A); b1[0] = (float)(-2 * cw);
+        b2[0] = (float)(1 - alpha * A);
+        a0 = 1 + alpha / A; *a1 = (float)(-2 * cw); *a2 = (float)(1 - alpha / A);
+    } else {
+        double sqA2 = 2.0 * sqrt(A) * (sw / 2.0);
+        int high = band == 2;
+        double sgn = high ? 1.0 : -1.0;
+        b0[0] = (float)(A * ((A + 1) + sgn * (A - 1) * cw + sqA2));
+        b1[0] = (float)(high ? -2 * A * ((A - 1) + (A + 1) * cw)
+                             :  2 * A * ((A - 1) + (A + 1) * cw));
+        b2[0] = (float)(A * ((A + 1) + sgn * (A - 1) * cw - sqA2));
+        a0 = (A + 1) + sgn * (A - 1) * cw + sqA2;
+        *a1 = (float)(high ? 2 * ((A - 1) - (A + 1) * cw)
+                           : -2 * ((A - 1) + (A + 1) * cw));
+        *a2 = (float)((A + 1) + sgn * (A - 1) * cw - sqA2);
+        (void)alpha;
+    }
+    b0[0] /= (float)a0; b1[0] /= (float)a0; b2[0] /= (float)a0;
+    *a1 /= (float)a0;  *a2 /= (float)a0;
+}
+typedef struct { float x1, x2, y1, y2; } BqState;
+static float bq(float x, float b0, float b1, float b2, float a1, float a2, BqState *s)
+{
+    float y = b0 * x + b1 * s->x1 + b2 * s->x2 - a1 * s->y1 - a2 * s->y2;
+    s->x2 = s->x1; s->x1 = x; s->y2 = s->y1; s->y1 = y;
+    return y;
+}
+
+static int pick_next(const SoundDef *sd, int prev)
+{
+    int s = (int)(rnd() % (unsigned)sd->segments);
+    if (sd->segments > 1 && s == prev) s = (s + 1) % sd->segments;
+    return s;
+}
+static int layer_find(const char *id)
+{
+    int i;
+    for (i = 0; i < MAX_LAYERS; i++)
+        if (g_layer[i].used && !strcmp(g_layer[i].id, id)) return i;
+    return -1;
+}
+static int layer_free(void)
+{
+    int i;
+    for (i = 0; i < MAX_LAYERS; i++) if (!g_layer[i].used) return i;
+    return -1;
+}
+static void layer_setup(Layer *L, const SoundDef *sd, const VarDef *var, float vol)
+{
+    memset(L, 0, sizeof *L);
+    L->used = 1;
+    snprintf(L->id, sizeof L->id, "%s", sd->id);
+    L->sd = sd; L->var = var;
+    L->vol = L->vol_target = vol;
+    L->state = L_FADEIN;
+    L->fin_len = ms_to_frames(FADE_IN_MS);
+    L->fout_len = ms_to_frames(REMOVE_FADE_MS);
+    L->cur = pick_next(sd, -1);
+    L->cur_s = seg_get(sd, L->cur);
+}
+/* decode a batch of segments for a sound on the worker thread */
+static void decode_sound_segments(const SoundDef *sd, int except_seg)
+{
+    int s;
+    for (s = 0; s < sd->segments; s++) {
+        Seg *sg = seg_get(sd, s);
+        if (!sg || sg == seg_get(sd, except_seg)) continue;
+        if (!decode_segment(sd, s)) { sg->failed = 1; fprintf(stderr, "driftd: decode %s_%d failed\n", sd->id, s); }
+    }
+}
+
+static void cmd_add(const char *id, const char *variant, float vol)
+{
+    const SoundDef *sd = cat_find(id);
+    const VarDef *var = NULL;
+    Layer *L;
+    int li;
+    if (!sd) return;
+    if (vol < 0) vol = 0;
+    if (vol > 1) vol = 1;
+    if ((li = layer_find(id)) >= 0) {           /* re-add: update vol / variant */
+        g_layer[li].vol_target = vol;
+        if (variant && variant[0] && sd->nvars) {
+            int i;
+            for (i = 0; i < sd->nvars; i++)
+                if (!strcmp(sd->vars[i].id, variant)) g_layer[li].var = &sd->vars[i];
+        }
+        return;
+    }
+    if (sd->nvars) {
+        int i;
+        const char *want = variant && variant[0] ? variant : sd->def_var;
+        for (i = 0; i < sd->nvars; i++) if (!strcmp(sd->vars[i].id, want)) var = &sd->vars[i];
+        if (!var) var = &sd->vars[0];
+    }
+    if (layer_find("x") < 0 && layer_free() < 0) return;   /* full */
+    li = layer_free();
+    L = &g_layer[li];
+    layer_setup(L, sd, var, vol);
+    {
+        /* first segment must actually decode: random pick may hit a segment
+         * that is missing (partial audio set), so walk the sound's segments */
+        int try, pick = -1;
+        for (try = 0; try < sd->segments && pick < 0; try++) {
+            int cand = pick_next(sd, L->prev_seg);
+            Seg *sg = seg_get(sd, cand);
+            if (sg && sg->failed) continue;
+            if (decode_segment(sd, cand)) { pick = cand; break; }
+            if (sg) sg->failed = 1;
+        }
+        if (pick < 0) {
+            L->used = 0;
+            fprintf(stderr, "driftd: %s has no playable audio, layer rejected\n", sd->id);
+            return;
+        }
+        L->cur = pick; L->prev_seg = pick;
+        L->cur_s = seg_get(sd, pick);
+    }
+    decode_sound_segments(sd, L->cur);           /* rest on this thread post-start */
+}
+static void cmd_remove(const char *id)
+{
+    int li = layer_find(id);
+    if (li >= 0 && g_layer[li].state != L_FADEOUT) {
+        g_layer[li].state = L_FADEOUT;
+        g_layer[li].phase = 0;
+    }
+}
+static void cmd_preset(const char *name)
+{
+    int i, k;
+    for (i = 0; i < NPRESET; i++) {
+        if (strcmp(PRESETS[i].name, name)) continue;
+        for (k = 0; k < MAX_LAYERS; k++)
+            if (g_layer[k].used && g_layer[k].state != L_FADEOUT) { g_layer[k].state = L_FADEOUT; g_layer[k].phase = 0; }
+        cmd_add(PRESETS[i].l1, PRESETS[i].v1, PRESETS[i].vol1);
+        if (PRESETS[i].l2) cmd_add(PRESETS[i].l2, PRESETS[i].v2, PRESETS[i].vol2);
+        return;
+    }
+}
+
+/* ---- audio thread ---- */
+static snd_pcm_t *g_pcm;
+static volatile int g_run = 1;
+static BqState g_bq[3][2];
+static float g_bqc[3][5];
+
+static void eq_recalc(void)
+{
+    int b;
+    for (b = 0; b < 3; b++) {
+        float b0, b1, b2, a1, a2;
+        eq_coeffs(&b0, &b1, &b2, &a1, &a2, b);
+        g_bqc[b][0] = b0; g_bqc[b][1] = b1; g_bqc[b][2] = b2; g_bqc[b][3] = a1; g_bqc[b][4] = a2;
+        memset(&g_bq[b][0], 0, sizeof(BqState));
+        memset(&g_bq[b][1], 0, sizeof(BqState));
+    }
+}
+static float pre_gain(void)
+{
+    float m = g_eq[0];
+    if (g_eq[1] > m) m = g_eq[1];
+    if (g_eq[2] > m) m = g_eq[2];
+    return m > 0 ? (float)pow(10.0, -m / 20.0) : 1.0f;
+}
+static float soft_limit(float x)
+{
+    float m = fabsf(x);
+    if (m <= LIM_THRES) return x;
+    return (x < 0 ? -1.0f : 1.0f) * (LIM_THRES + LIM_KNEE * tanhf((m - LIM_THRES) / LIM_KNEE));
+}
+static int seg_frame(Seg *s, size_t pos, int16_t *l, int16_t *r)
+{
+    if (!s || !s->ready || pos >= s->frames) { *l = *r = 0; return 0; }
+    *l = s->pcm[2 * pos]; *r = s->pcm[2 * pos + 1];
+    return 1;
+}
+static void layer_step(Layer *L, long long n, float *acc, int gap_mode)
+{
+    /* Render n frames of this layer into acc[] (stereo float).  Advances the
+     * segment state machine; equal-power crossfade 4500 ms before the segment
+     * end (never before midpoint); FREQUENCY gaps sleep then pick anew. */
+    int i;
+    float g_step = n > 0 ? (L->vol_target - L->vol) / (float)n : 0;
+    for (i = 0; i < n; i++) {
+        float env = 1;
+        int16_t a_l, a_r, b_l, b_r;
+        if (L->state == L_FADEOUT) {
+            env = 1.0f - (float)L->phase / L->fout_len;
+            if (env < 0) env = 0;
+            seg_frame(L->cur_s, L->pos, &a_l, &a_r);
+            acc[2*i] += a_l * env * L->vol; acc[2*i+1] += a_r * env * L->vol;
+            L->pos++; L->phase++;
+            if ((long long)L->pos >= (long long)L->cur_s->frames || L->phase >= L->fout_len) {
+                if (L->cur_s) seg_unmap(L->cur_s);
+                if (L->respawn) {
+                    L->respawn = 0;
+                    L->state = L_GAP;   /* gap_left was set at fade-out start */
+                    L->pos = 0; L->phase = 0;
+                } else {
+                    L->used = 0;
+                    return;
+                }
+            }
+            continue;
+        }
+        if (L->state == L_GAP) {
+            L->gap_left -= 1;
+            if (L->gap_left <= 0) {
+                int cand, t = 0;
+                Seg *sg;
+                do {
+                    cand = pick_next(L->sd, L->prev_seg);
+                    sg = seg_get(L->sd, cand);
+                } while (sg && sg->failed && ++t < 4);
+                L->cur = cand; L->prev_seg = cand;
+                L->cur_s = sg;
+                L->pos = 0; L->state = L_FADEIN; L->phase = 0;
+            }
+            continue;
+        }
+        if (L->state == L_FADEIN) {
+            if (!seg_map(L->cur_s)) {
+                /* segment vanished (decode failed mid-flight): end the layer
+                 * rather than spin silently forever */
+                fprintf(stderr, "driftd: %s segment unavailable, dropping layer\n", L->id);
+                L->used = 0;
+                return;
+            }
+            env = (float)L->phase / L->fin_len;
+            if (env > 1) env = 1;
+            seg_frame(L->cur_s, L->pos, &a_l, &a_r);
+            acc[2*i] += a_l * env * L->vol; acc[2*i+1] += a_r * env * L->vol;
+            L->pos++; L->phase++;
+            if (L->phase >= L->fin_len) { L->state = L_PLAY; L->phase = 0; }
+            goto bounds;
+        }
+        /* L_PLAY / L_XFADE */
+        seg_frame(L->cur_s, L->pos, &a_l, &a_r);
+        if (L->state == L_XFADE) {
+            float t = (float)L->phase / L->xlen;         /* 0..1 */
+            float og = cosf(t * (float)M_PI * 0.5f), ig = sinf(t * (float)M_PI * 0.5f);
+            seg_frame(L->nxt_s, L->phase, &b_l, &b_r);
+            acc[2*i]   += (a_l * og + b_l * ig) * L->vol;
+            acc[2*i+1] += (a_r * og + b_r * ig) * L->vol;
+            L->phase++;
+            if ((long long)L->phase >= L->xlen) {
+                seg_unmap(L->cur_s);
+                L->cur = L->nxt; L->prev_seg = L->cur;
+                L->cur_s = L->nxt_s; L->nxt_s = NULL;
+                L->pos = L->phase; L->state = L_PLAY; L->phase = 0;
+            }
+        } else {
+            acc[2*i] += a_l * L->vol; acc[2*i+1] += a_r * L->vol;
+            L->pos++;
+        }
+bounds:
+        {
+            size_t len = L->cur_s ? L->cur_s->frames : 0;
+            size_t cf = (size_t)ms_to_frames(CROSSFADE_MS);
+            size_t start = len / 2 < len - cf ? len - cf : len / 2;
+            int gap = L->var && (L->var->gap_min || L->var->gap_max);
+            if (L->state == L_PLAY && len && L->pos >= start) {
+                if (gap) {
+                    /* FREQUENCY variant with a real gap: fade out, sleep, respawn */
+                    unsigned span = (unsigned)(L->var->gap_max - L->var->gap_min);
+                    L->gap_left = ms_to_frames(L->var->gap_min +
+                        (span ? (long)(rnd() % (span + 1)) : 0));
+                    L->fout_len = ms_to_frames(REMOVE_FADE_MS);
+                    L->phase = 0;
+                    L->state = L_FADEOUT;
+                    L->respawn = 1;
+                } else {
+                    L->nxt = pick_next(L->sd, L->prev_seg);
+                    L->nxt_s = seg_get(L->sd, L->nxt);
+                    if (!seg_map(L->nxt_s)) {
+                        /* incoming segment unavailable: fade out and respawn */
+                        unsigned span = (unsigned)(L->var && (L->var->gap_max - L->var->gap_min) > 0
+                            ? L->var->gap_max - L->var->gap_min : 0);
+                        L->gap_left = L->var ? ms_to_frames(L->var->gap_min +
+                            (span ? (long)(rnd() % (span + 1)) : 0)) : 0;
+                        L->fout_len = ms_to_frames(REMOVE_FADE_MS);
+                        L->phase = 0;
+                        L->state = L_FADEOUT;
+                        L->respawn = 1;
+                    } else {
+                        L->xlen = (long long)(len - start);
+                        L->xlen = L->xlen > ms_to_frames(CROSSFADE_MS) ? ms_to_frames(CROSSFADE_MS) : L->xlen;
+                        L->state = L_XFADE; L->phase = 0;
+                    }
+                }
+            }
+        }
+    }
+    L->vol += g_step * n;   /* linear ramp toward target over the block */
+    {
+        float s = 0;
+        for (i = 0; i < n; i++) s += acc[2*i] * acc[2*i];
+        L->rms_acc += s; L->rms_n += (unsigned)n;
+    }
+    (void)gap_mode;
+}
+
+static void *audio_thread(void *arg)
+{
+    int16_t out[PERIOD * 2];
+    float acc[PERIOD * 2];
+    (void)arg;
+    eq_recalc();
+    while (g_run) {
+        int i, li;
+        memset(acc, 0, sizeof acc);
+        for (li = 0; li < MAX_LAYERS; li++)
+            if (g_layer[li].used) layer_step(&g_layer[li], PERIOD, acc, 0);
+        {
+            float pg = pre_gain();
+            for (i = 0; i < PERIOD; i++) {
+                float l = acc[2*i] * pg, r = acc[2*i+1] * pg;
+                int b;
+                for (b = 0; b < 3; b++) {
+                    l = bq(l, g_bqc[b][0], g_bqc[b][1], g_bqc[b][2], g_bqc[b][3], g_bqc[b][4], &g_bq[b][0]);
+                    r = bq(r, g_bqc[b][0], g_bqc[b][1], g_bqc[b][2], g_bqc[b][3], g_bqc[b][4], &g_bq[b][1]);
+                }
+                if (g_output_speaker) { float m = (l + r) * 0.5f; l = r = m; }
+                l = soft_limit(l); r = soft_limit(r);
+                if (l > 32767) l = 32767; if (l < -32768) l = -32768;
+                if (r > 32767) r = 32767; if (r < -32768) r = -32768;
+                out[2*i] = g_muted ? 0 : (int16_t)l;
+                out[2*i+1] = g_muted ? 0 : (int16_t)r;
+            }
+        }
+        {
+            snd_pcm_sframes_t rc = snd_pcm_writei(g_pcm, out, PERIOD);
+            if (rc == -EPIPE) { g_xruns++; snd_pcm_prepare(g_pcm); }
+            else if (rc < 0 && rc != -EAGAIN) { g_xruns++; snd_pcm_recover(g_pcm, (int)rc, 1); }
+        }
+        /* apply queued commands between blocks (never mid-render) */
+        pthread_mutex_lock(&g_cmd_lock);
+        for (i = 0; i < g_ncmd; i++) {
+            char *c = g_cmds[i];
+            char a1[40] = "", a2[32] = "", a3[32] = "";
+            /* format: verb|arg1|arg2|arg3 */
+            {
+                char *p1 = strchr(c, '|'), *p2 = NULL, *p3 = NULL;
+                if (p1) { *p1 = 0; p2 = strchr(p1+1, '|'); if (p2) { *p2 = 0; p3 = strchr(p2+1, '|'); if (p3) *p3 = 0; } }
+                if (p1) snprintf(a1, sizeof a1, "%s", p1+1);
+                if (p2) snprintf(a2, sizeof a2, "%s", p2+1);
+                if (p3) snprintf(a3, sizeof a3, "%s", p3+1);
+            }
+            if (!strcmp(c, "add")) cmd_add(a1, a2, (float)atof(a3));
+            else if (!strcmp(c, "vol")) {
+                int li = layer_find(a1);
+                if (li >= 0) {
+                    float v = (float)atof(a2);
+                    if (v < 0) v = 0; if (v > 1) v = 1;
+                    g_layer[li].vol_target = v;
+                }
+            }
+            else if (!strcmp(c, "remove")) cmd_remove(a1);
+            else if (!strcmp(c, "eq")) {
+                float lo = (float)atof(a1), mi = (float)atof(a2), hi = (float)atof(a3);
+                if (lo < EQ_MIN_DB) lo = EQ_MIN_DB; if (lo > EQ_MAX_DB) lo = EQ_MAX_DB;
+                if (mi < EQ_MIN_DB) mi = EQ_MIN_DB; if (mi > EQ_MAX_DB) mi = EQ_MAX_DB;
+                if (hi < EQ_MIN_DB) hi = EQ_MIN_DB; if (hi > EQ_MAX_DB) hi = EQ_MAX_DB;
+                g_eq[0] = lo; g_eq[1] = mi; g_eq[2] = hi; eq_recalc();
+            }
+            else if (!strcmp(c, "output")) g_output_speaker = !strcmp(a1, "speaker");
+            else if (!strcmp(c, "mute")) g_muted = atoi(a1);
+            else if (!strcmp(c, "stop")) {
+                int k;
+                for (k = 0; k < MAX_LAYERS; k++)
+                    if (g_layer[k].used && g_layer[k].state != L_FADEOUT) { g_layer[k].state = L_FADEOUT; g_layer[k].phase = 0; }
+            }
+            else if (!strcmp(c, "preset")) cmd_preset(a1);
+            else if (!strcmp(c, "timer")) {
+                if (atoi(a1) > 0) {
+                    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+                    g_timer_end_ms = (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000
+                                   + (long long)atoi(a1) * 60000;
+                } else g_timer_end_ms = 0;
+            }
+            free(c);
+        }
+        g_ncmd = 0;
+        pthread_mutex_unlock(&g_cmd_lock);
+        if (g_timer_end_ms) {
+            struct timespec ts; long long now;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            now = (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+            if (now >= g_timer_end_ms) {
+                int k, any = 0;
+                for (k = 0; k < MAX_LAYERS; k++)
+                    if (g_layer[k].used && g_layer[k].state != L_FADEOUT) { g_layer[k].state = L_FADEOUT; g_layer[k].phase = 0; any = 1; }
+                if (!any) g_timer_end_ms = 0;
+            }
+        }
+    }
+    return NULL;
+}
+
+/* ---- command queue + status ---- */
+static void queue_cmd(const char *fmt, ...)
+{
+    char buf[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    pthread_mutex_lock(&g_cmd_lock);
+    if (g_ncmd < (int)(sizeof g_cmds / sizeof g_cmds[0]))
+        g_cmds[g_ncmd++] = strdup(buf);
+    pthread_mutex_unlock(&g_cmd_lock);
+    g_state_v++;
+}
+
+static void status_json(void)
+{
+    char *p = g_status_json, *end = g_status_json + sizeof g_status_json;
+    int i, n = 0, playing = 0;
+    long long rem = -1;
+    p += snprintf(p, (size_t)(end - p),
+        "{\"v\":%u,\"muted\":%d,\"output\":\"%s\",\"eq\":{\"low\":%d,\"mid\":%d,\"high\":%d},"
+        "\"xruns\":%u,\"cache_bytes\":%zu,\"layers\":[",
+        g_state_v, g_muted, g_output_speaker ? "speaker" : "phones",
+        (int)g_eq[0], (int)g_eq[1], (int)g_eq[2], g_xruns, g_cache_bytes);
+    if (g_timer_end_ms) {
+        struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+        rem = g_timer_end_ms - ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+        if (rem < 0) rem = 0;
+        rem = (rem + 999) / 1000;   /* report whole seconds, ceil */
+    }
+    for (i = 0; i < MAX_LAYERS; i++) {
+        Layer *L = &g_layer[i];
+        if (!L->used) continue;
+        playing++;
+        if (L->rms_n) {
+            L->rms = (float)sqrt(L->rms_acc / L->rms_n) / 32768.0f;
+            L->rms_acc = 0; L->rms_n = 0;
+        }
+        p += snprintf(p, (size_t)(end - p),
+            "%s{\"id\":\"%s\",\"variant\":\"%s\",\"vol\":%.2f,\"rms\":%.3f}",
+            n ? "," : "", L->id, L->var ? L->var->id : "", L->vol, L->rms);
+        n++;
+    }
+    p += snprintf(p, (size_t)(end - p), "],\"playing\":%d,\"timer_remaining_s\":%lld}",
+        playing, rem);
+    pthread_mutex_lock(&g_ui_lock);
+    /* g_status_json published in place */
+    pthread_mutex_unlock(&g_ui_lock);
+}
+
+/* ---- minimal HTTP server (rfm-style) ---- */
+static char g_token[64];
+static char g_web_dir[512];
+
+static int write_all(int fd, const char *p, size_t n)
+{
+    while (n > 0) {
+        ssize_t w = write(fd, p, n);
+        if (w < 0) { if (errno == EINTR) continue; return -1; }
+        if (w == 0) return -1;
+        p += w; n -= (size_t)w;
+    }
+    return 0;
+}
+static int has_token(const char *req)
+{
+    char qtok[80] = "", ck[80] = "";
+    const char *p = strstr(req, "token=");
+    if (p) { size_t n = 0; p += 6;
+        while (*p && *p != '&' && *p != ' ' && *p != '\r' && n < sizeof qtok - 1) qtok[n++] = *p++;
+        qtok[n] = 0; }
+    p = strcasestr(req, "Cookie:");
+    if (p) { const char *c = strstr(p, "e1tok=");
+        if (c) { size_t n = 0; c += 6;
+            while (*c && *c != ';' && *c != '\r' && n < sizeof ck - 1) ck[n++] = *c++;
+            ck[n] = 0; } }
+    if (!qtok[0] && !ck[0]) return 0;   /* direct-exposure: token is mandatory */
+    return g_token[0] && (!strcmp(qtok, g_token) || !strcmp(ck, g_token));
+}
+static const char *ctype(const char *n)
+{
+    if (strstr(n, ".json")) return "application/json; charset=utf-8";
+    if (strstr(n, ".css"))  return "text/css; charset=utf-8";
+    return "text/html; charset=utf-8";
+}
+static int serve_file(int fd, const char *name)
+{
+    char path[1024];
+    FILE *f;
+    struct stat st;
+    char hdr[256];
+    int hn;
+    if (strstr(name, "..")) return -1;
+    snprintf(path, sizeof path, "%s/%s", g_web_dir, name);
+    f = fopen(path, "rb");
+    if (!f) return -1;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > 4*1024*1024) { fclose(f); return -1; }
+    hn = snprintf(hdr, sizeof hdr,
+        "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %lld\r\n"
+        "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        ctype(name), (long long)st.st_size);
+    if (write_all(fd, hdr, (size_t)hn)) { fclose(f); return -1; }
+    { char buf[8192]; size_t r;
+      while ((r = fread(buf, 1, sizeof buf, f)) > 0)
+          if (write_all(fd, buf, r)) { fclose(f); return -1; } }
+    fclose(f);
+    return 0;
+}
+static int write_resp(int fd, int code, const char *ct, const char *body)
+{
+    char hdr[256];
+    int n = snprintf(hdr, sizeof hdr,
+        "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
+        "Cache-Control: no-store\r\nConnection: close\r\n\r\n",
+        code, code == 200 ? "OK" : (code == 403 ? "Forbidden" : "Not Found"),
+        ct, strlen(body));
+    if (write_all(fd, hdr, (size_t)n)) return -1;
+    return write_all(fd, body, strlen(body));
+}
+static void note_activity(int fd)
+{
+    struct sockaddr_storage sa; socklen_t sl = sizeof sa;
+    if (getpeername(fd, (struct sockaddr *)&sa, &sl) < 0) return;
+    if (sa.ss_family == AF_INET) {
+        uint32_t a = ntohl(((struct sockaddr_in *)&sa)->sin_addr.s_addr);
+        if ((a >> 24) == 127u) return;
+    }
+    { FILE *f = fopen("/tmp/e1-activity", "w");
+      if (f) { fprintf(f, "%ld\n", time(NULL)); fclose(f); } }
+}
+static void url_decode(char *s)
+{
+    char *o = s;
+    while (*s) {
+        if (*s == '%' && isxdigit((unsigned char)s[1]) && isxdigit((unsigned char)s[2])) {
+            char h[3] = {s[1], s[2], 0};
+            *o++ = (char)strtol(h, NULL, 16); s += 3;
+        } else if (*s == '+') { *o++ = ' '; s++; }
+        else *o++ = *s++;
+    }
+    *o = 0;
+}
+static void handle_client(int fd)
+{
+    char buf[4096], method[8] = "", path[128] = "", body[1024] = "";
+    size_t len = 0;
+    ssize_t r;
+    int is_post;
+    buf[0] = 0;
+    note_activity(fd);
+    while (len < sizeof buf - 1 && (r = read(fd, buf + len, sizeof buf - 1 - len)) > 0) {
+        len += (size_t)r; buf[len] = 0;
+        if (strstr(buf, "\r\n\r\n")) break;
+    }
+    if (!len) { close(fd); return; }
+    sscanf(buf, "%7s %127s", method, path);
+    is_post = !strcmp(method, "POST");
+    {
+        char *cl = strcasestr(buf, "Content-Length:");
+        size_t want = cl ? (size_t)atoi(cl + 15) : 0, got = len - (size_t)(strstr(buf, "\r\n\r\n") - buf + 4);
+        if (want > sizeof body - 1) want = sizeof body - 1;
+        while (got < want && (r = read(fd, buf + len, want - got)) > 0) { len += (size_t)r; buf[len] = 0; got += (size_t)r; }
+    }
+    if (!has_token(buf)) { write_resp(fd, 401, "text/plain", "bad token\n"); close(fd); return; }
+    if (is_post && !strcasestr(buf, "X-E1-Request: 1")) {
+        /* same-origin write gate: cross-site form posts cannot set this header */
+        write_resp(fd, 403, "text/plain", "bad request origin\n"); close(fd); return;
+    }
+    if (is_post) {
+        char *b = strstr(buf, "\r\n\r\n");
+        char body_copy[1024];
+        if (!b) { write_resp(fd, 400, "text/plain", "no body\n"); close(fd); return; }
+        snprintf(body_copy, sizeof body_copy, "%s", b + 4);
+        url_decode(body_copy);
+        {
+            char kv[8][80]; int nkv = 0;
+            char *save = NULL, *tok;
+            for (tok = strtok_r(body_copy, "&", &save); tok && nkv < 8; tok = strtok_r(NULL, "&", &save)) {
+                snprintf(kv[nkv], sizeof kv[0], "%s", tok); nkv++;
+            }
+            if (!strncmp(kv[0], "add=", 4)) {
+                char variant[32] = ""; float vol = 0.5f;
+                int i;
+                for (i = 1; i < nkv; i++) {
+                    if (!strncmp(kv[i], "variant=", 8)) snprintf(variant, sizeof variant, "%s", kv[i] + 8);
+                    if (!strncmp(kv[i], "vol=", 4)) vol = strtof(kv[i] + 4, NULL);
+                }
+                queue_cmd("add|%s|%s|%g", kv[0] + 4, variant, vol);
+            }
+            else if (!strncmp(kv[0], "vol=", 4)) {
+                float v = nkv > 1 ? strtof(kv[1] + 2, NULL) : 0.5f;
+                queue_cmd("vol|%s|%g", kv[0] + 4, v);
+            }
+            else if (!strncmp(kv[0], "remove=", 7)) queue_cmd("remove|%s", kv[0] + 7);
+            else if (!strncmp(kv[0], "eq=", 3)) {
+                float lo, mi, hi;
+                if (sscanf(kv[0] + 3, "%f,%f,%f", &lo, &mi, &hi) == 3)
+                    queue_cmd("eq|%g|%g|%g", lo, mi, hi);
+            }
+            else if (!strncmp(kv[0], "output=", 7)) queue_cmd("output|%s", kv[0] + 7);
+            else if (!strncmp(kv[0], "mute=", 5)) queue_cmd("mute|%s", kv[0] + 5);
+            else if (!strncmp(kv[0], "stop=", 5)) queue_cmd("stop|1");
+            else if (!strncmp(kv[0], "timer=", 6)) queue_cmd("timer|%s", kv[0] + 6);
+            else if (!strncmp(kv[0], "preset=", 7)) queue_cmd("preset|%s", kv[0] + 7);
+        }
+        write_resp(fd, 200, "application/json", "{\"ok\":true}\n");
+        close(fd);
+        return;
+    }
+    if (!strncmp(path, "/status", 7)) {
+        status_json();
+        pthread_mutex_lock(&g_ui_lock);
+        write_resp(fd, 200, "application/json", g_status_json);
+        pthread_mutex_unlock(&g_ui_lock);
+        close(fd);
+        return;
+    }
+    if (!strncmp(path, "/catalog.json", 13)) { if (serve_file(fd, "catalog.json") == 0) { close(fd); return; } }
+    if (!strncmp(path, "/ ", 2) || !strncmp(path, "/?", 2)) {
+        if (serve_file(fd, "index.html") == 0) { close(fd); return; }
+    }
+    write_resp(fd, 404, "text/plain", "not found\n");
+    close(fd);
+}
+
+static volatile sig_atomic_t g_running = 1;
+static void on_sig(int s) { (void)s; g_running = 0; }
+
+int main(void)
+{
+    int port = 18099, srv, opt = 1;
+    struct sockaddr_in addr;
+    FILE *tf;
+    const char *pe = getenv("E1_DRIFT_PORT");
+    const char *pcm_dev = getenv("E1_DRIFT_PCM");
+    const char *cache_env = getenv("E1_DRIFT_CACHE");
+    const char *audio_env = getenv("E1_DRIFT_AUDIO");
+    const char *web_env = getenv("E1_DRIFT_WEB");
+    const char *tok_env = getenv("E1_DRIFT_TOKEN");
+    if (pe && *pe) port = atoi(pe);
+    if (cache_env && *cache_env) snprintf(g_cache_dir_env, sizeof g_cache_dir_env, "%s", cache_env);
+    if (audio_env && *audio_env) snprintf(g_audio_dir_env, sizeof g_audio_dir_env, "%s", audio_env);
+    if (web_env && *web_env) snprintf(g_web_dir, sizeof g_web_dir, "%s", web_env);
+    signal(SIGTERM, on_sig); signal(SIGINT, on_sig); signal(SIGPIPE, SIG_IGN);
+    if (tok_env && *tok_env) snprintf(g_token, sizeof g_token, "%s", tok_env);
+    else {
+        tf = fopen(TOKEN_FILE, "r");
+        if (tf) {
+            if (fgets(g_token, sizeof g_token, tf)) {
+                size_t l = strlen(g_token);
+                while (l && (g_token[l-1] == '\n' || g_token[l-1] == '\r')) g_token[--l] = 0;
+            }
+            fclose(tf);
+        }
+    }
+    if (!g_token[0]) { fprintf(stderr, "driftd: no token\n"); return 1; }
+    mkdir(cache_dir(), 0755);
+    g_eq[0] = 4; g_eq[2] = -3;   /* SPEAKER factory curve */
+    {
+        int i;
+        for (i = 0; i < NCAT; i++) {
+            char raw[640];
+            snprintf(raw, sizeof raw, "%s/%s_0.s16", cache_dir(), CATALOG[i].id);
+            if (cache_frame_count(raw) > 0) decode_segment(&CATALOG[i], 0);
+        }
+    }
+    if (snd_pcm_open(&g_pcm, pcm_dev && *pcm_dev ? pcm_dev : "hw:7,0,0",
+                     SND_PCM_STREAM_PLAYBACK, 0) < 0) {
+        fprintf(stderr, "driftd: cannot open %s (is e1-remotefm1 running?)\n",
+                pcm_dev && *pcm_dev ? pcm_dev : "hw:7,0,0");
+        return 1;
+    }
+    if (snd_pcm_set_params(g_pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
+                           CH, SR, 1, 200000) != 0) {
+        fprintf(stderr, "driftd: set_params failed\n");
+        return 1;
+    }
+    {
+        pthread_t t;
+        if (pthread_create(&t, NULL, audio_thread, NULL) != 0) return 1;
+        pthread_detach(t);
+    }
+    srv = socket(AF_INET, SOCK_STREAM, 0);
+    if (srv < 0 || setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof opt) < 0) return 1;
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons((uint16_t)port);
+    if (bind(srv, (struct sockaddr *)&addr, sizeof addr) < 0 || listen(srv, 8) < 0) {
+        fprintf(stderr, "driftd: bind failed\n");
+        return 1;
+    }
+    fprintf(stderr, "driftd: listening on 0.0.0.0:%d\n", port);
+    while (g_running) {
+        int fd = accept(srv, NULL, NULL);
+        if (fd >= 0) handle_client(fd);
+    }
+    snd_pcm_close(g_pcm);
+    return 0;
+}

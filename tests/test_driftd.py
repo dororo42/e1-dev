@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""End-to-end protocol tests for driftd (drift/): compile for the host,
+boot against the ALSA null device with a tiny sine fixture, and exercise the
+HTTP surface: auth gates, CSRF gate, catalog contract, layer lifecycle and
+the status JSON shape.  Needs gcc + libasound2-dev + the fixture MP3."""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PORT = 18099
+TOKEN = "testtok"
+
+
+def req(path, data=None, headers=None, method=None):
+    r = urllib.request.Request("http://127.0.0.1:%d%s" % (PORT, path),
+                               data=data, headers=headers or {}, method=method)
+    try:
+        with urllib.request.urlopen(r, timeout=5) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        body = e.read()
+        e.close()
+        return e.code, body
+
+
+class TestDriftd(unittest.TestCase):
+    proc = None
+    work = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.work = tempfile.mkdtemp(prefix="driftd-test.")
+        binp = os.path.join(cls.work, "driftd")
+        subprocess.run(
+            ["gcc", "-O1", "-std=gnu11", "-I", os.path.join(ROOT, "drift/vendor"),
+             "-o", binp, os.path.join(ROOT, "drift/driftd.c"),
+             "-lasound", "-lm", "-lpthread"],
+            check=True, cwd=ROOT)
+        cache = os.path.join(cls.work, "pcm")
+        env = dict(os.environ)
+        env.update({
+            "E1_DRIFT_PCM": "null", "E1_DRIFT_TOKEN": TOKEN,
+            "E1_DRIFT_PORT": str(PORT),
+            "E1_DRIFT_CACHE": cache,
+            "E1_DRIFT_AUDIO": os.path.join(ROOT, "tests/fixtures/drift-audio"),
+            "E1_DRIFT_WEB": os.path.join(ROOT, "drift/web"),
+        })
+        cls.log = open(os.path.join(cls.work, "log"), "wb")
+        cls.proc = subprocess.Popen([binp], env=env, stdout=cls.log, stderr=cls.log)
+        for _ in range(50):
+            try:
+                req("/status?token=" + TOKEN)
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            cls.proc.terminate()
+            with open(os.path.join(cls.work, "log"), "rb") as f:
+                tail = f.read()[-800:].decode(errors="replace")
+            raise AssertionError("driftd did not come up (port %d busy?)\nlog tail:\n%s" % (PORT, tail))
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.proc:
+            cls.proc.terminate()
+            try:
+                cls.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                cls.proc.kill()
+        cls.log and cls.log.close()
+        shutil.rmtree(cls.work, ignore_errors=True)
+
+    def post(self, body, csrf=True, token=True):
+        h = {"Content-Type": "application/x-www-form-urlencoded"}
+        if csrf:
+            h["X-E1-Request"] = "1"
+        url = ("/event" + ("?token=" + TOKEN if token else ""))
+        return req(url, data=body.encode(), headers=h, method="POST")
+
+    def status(self):
+        st, body = req("/status?token=" + TOKEN)
+        self.assertEqual(st, 200)
+        return json.loads(body)
+
+    def test_auth_gates(self):
+        st, _ = req("/status")
+        self.assertEqual(st, 401)                       # no token
+        st, _ = req("/status?token=wrong")
+        self.assertEqual(st, 401)                       # bad token
+        st, _ = req("/status?token=" + TOKEN)
+        self.assertEqual(st, 200)
+
+    def test_csrf_gate(self):
+        st, _ = self.post("stop=1", csrf=False)
+        self.assertEqual(st, 403)                       # missing X-E1-Request
+        st, _ = self.post("stop=1")
+        self.assertEqual(st, 200)
+
+    def test_catalog_contract(self):
+        st, body = req("/catalog.json?token=" + TOKEN)
+        self.assertEqual(st, 200)
+        cat = json.loads(body)
+        self.assertEqual(len(cat["sounds"]), 11)
+        self.assertEqual(len(cat["presets"]), 7)
+        ids = {s["id"] for s in cat["sounds"]}
+        self.assertIn("spaceWhale", ids)
+        for s in cat["sounds"]:
+            self.assertIn("gainTrim", s)
+            for v in s.get("variants", []):
+                self.assertIn("label", v)
+        for p in cat["presets"]:
+            self.assertEqual(len(p["layers"]), 2)
+
+    def test_index_served(self):
+        st, body = req("/?token=" + TOKEN)
+        self.assertEqual(st, 200)
+        self.assertIn(b"DRIFT", body[:200])
+
+    def test_add_rejects_missing_audio(self):
+        # fixture has rain only; fire has no MP3 -> layer must be refused
+        st, _ = self.post("add=fire&vol=0.5")
+        self.assertEqual(st, 200)
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            if not self.status()["layers"]:
+                break
+            time.sleep(0.2)
+        self.assertEqual(self.status()["layers"], [])
+
+    def test_layer_lifecycle(self):
+        st, _ = self.post("add=rain&vol=0.5")
+        self.assertEqual(st, 200)
+        deadline = time.time() + 5
+        layers = []
+        while time.time() < deadline:
+            layers = self.status()["layers"]
+            if layers and layers[0].get("rms", 0) > 0:
+                break
+            time.sleep(0.2)
+        self.assertEqual(len(layers), 1)
+        self.assertEqual(layers[0]["id"], "rain")
+        self.assertGreater(layers[0]["rms"], 0)         # sine fixture is audible
+
+        st, _ = self.post("vol=rain&v=0.9")
+        self.assertEqual(st, 200)
+        deadline = time.time() + 2
+        while time.time() < deadline:
+            if self.status()["layers"][0]["vol"] > 0.85:
+                break
+            time.sleep(0.2)
+        self.assertGreater(self.status()["layers"][0]["vol"], 0.85)
+
+        st, _ = self.post("remove=rain")
+        self.assertEqual(st, 200)
+        deadline = time.time() + 4
+        while time.time() < deadline:
+            if not self.status()["layers"]:
+                break
+            time.sleep(0.2)
+        self.assertEqual(self.status()["layers"], [])
+
+    def test_status_shape(self):
+        d = self.status()
+        for k in ("v", "muted", "output", "eq", "xruns", "cache_bytes",
+                  "layers", "playing", "timer_remaining_s"):
+            self.assertIn(k, d)
+        self.assertEqual(set(d["eq"]), {"low", "mid", "high"})
+        self.assertIn(d["output"], ("speaker", "phones"))
+
+
+if __name__ == "__main__":
+    unittest.main()

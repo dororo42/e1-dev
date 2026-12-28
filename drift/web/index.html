@@ -1,0 +1,120 @@
+<!doctype html><html lang=zh><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>DRIFT · E1</title>
+<style>
+:root{--bg:#060A07;--card:rgba(22,42,26,.16);--line:rgba(64,132,80,.22);--bright:#2FE04A;--mid:#3F9A52;--dim:#357A44;--faint:#2C5436;--text:#5A8A64;--vu-off:#173A22;--amber:#D9A82E;--red:#E0532F}
+*{box-sizing:border-box}
+body{font-family:ui-monospace,Consolas,monospace;background:var(--bg);color:var(--text);margin:0;padding:14px}
+main{max-width:640px;margin:0 auto}
+h1{font-size:15px;letter-spacing:6px;color:var(--bright);margin:0 0 2px}
+.st{font-size:11px;letter-spacing:2px;color:var(--dim)}
+.st.on{color:var(--bright)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+button{font-family:inherit;background:transparent;color:var(--mid);border:1px solid var(--line);padding:7px 11px;font-size:12px;letter-spacing:1px;cursor:pointer}
+button:hover{color:var(--bright);border-color:var(--dim)}
+button.on{color:var(--ink,#060A07);background:var(--bright);border-color:var(--bright)}
+.card{border:1px solid var(--line);background:var(--card);padding:10px;margin:8px 0}
+.card h3{margin:0;font-size:13px;color:var(--bright);letter-spacing:2px}
+.card small{color:var(--dim)}
+.vu{display:flex;gap:2px;margin:6px 0}
+.vu i{width:9px;height:12px;background:var(--vu-off)}
+.vu i.on{background:var(--bright)}
+input[type=range]{width:110px;accent-color:var(--bright)}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+.eq{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.eq label{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--dim);align-items:center}
+.chips{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
+.chips button{padding:3px 8px;font-size:10px}
+pre{font-size:10px;color:var(--faint);margin:4px 0}
+</style>
+<h1>DRIFT <span id=st class=st>·</span></h1>
+<div class=row>
+<button id=mute>MUTE</button>
+<button id=stopall>STOP ALL</button>
+<span style="font-size:11px;color:var(--dim)">SLEEP</span>
+<button data-t=15>15</button><button data-t=30>30</button><button data-t=60>60</button><button data-t=90>90</button>
+<button id=out>SPK</button>
+</div>
+<div class=row>
+<span style="font-size:11px;color:var(--dim)">EQ dB</span>
+<span>LO <input id=elo type=number min=-12 max=6 value=4 style="width:52px;background:var(--bg);color:var(--bright);border:1px solid var(--line)"></span>
+<span>MID <input id=emi type=number min=-12 max=6 value=0 style="width:52px;background:var(--bg);color:var(--bright);border:1px solid var(--line)"></span>
+<span>HI <input id=ehi type=number min=-12 max=6 value=-3 style="width:52px;background:var(--bg);color:var(--bright);border:1px solid var(--line)"></span>
+<button id=eqap>APPLY</button>
+</div>
+<h2 style="font-size:10px;letter-spacing:3px;color:var(--dim)">PRESETS</h2>
+<div class=row id=presets></div>
+<h2 style="font-size:10px;letter-spacing:3px;color:var(--dim)">SOUNDS</h2>
+<div class=grid id=sounds></div>
+<pre id=msg></pre>
+<script>
+const $=i=>document.getElementById(i);
+/* first visit: http://<e1>:18099/?token=<tok> — stash into a cookie, strip the URL */
+{const m=location.search.match(/[?&]token=([^&]+)/);
+ if(m){document.cookie='e1tok='+decodeURIComponent(m[1])+';path=/;max-age=31536000;SameSite=Lax';
+       history.replaceState(null,'',location.pathname);}}
+const post=(b)=>fetch('/event',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-E1-Request':'1'},body:b});
+function mk(s,v){return document.createElement(s)&&Object.assign(document.createElement(s),v||{})}
+let CAT=null;
+function card(s){
+  const d=document.createElement('div');d.className='card';d.dataset.id=s.id;
+  const h=document.createElement('h3');h.textContent=s.name.toUpperCase();
+  const sm=document.createElement('small');sm.textContent=s.desc;
+  const vu=document.createElement('div');vu.className='vu';
+  for(let i=0;i<12;i++)vu.appendChild(document.createElement('i'));
+  const row=document.createElement('div');row.className='row';
+  const on=document.createElement('button');on.textContent='ADD';
+  const rg=document.createElement('input');rg.type='range';rg.min=0;rg.max=100;rg.value=50;rg.style.width='80px';
+  on.onclick=()=>{
+    const v=(s.variants&&s.variants.length)?(d.dataset.v||s.defaultVariant):null;
+    post('add='+s.id+(v?'&variant='+v:'')+'&vol='+(rg.value/100)).then(()=>on.textContent='ON',on.classList.add('on'));
+    on.classList.add('on');on.textContent='ON';
+  };
+  rg.onchange=()=>post('vol='+s.id+'&v='+(rg.value/100));
+  row.appendChild(on);row.appendChild(rg);
+  d.appendChild(h);d.appendChild(sm);d.appendChild(vu);d.appendChild(row);
+  if(s.variants&&s.variants.length){
+    const ch=document.createElement('div');ch.className='chips';
+    s.variants.forEach(v=>{
+      const b=document.createElement('button');b.textContent=v.label;
+      b.onclick=()=>{d.dataset.v=v.id;ch.querySelectorAll('button').forEach(x=>x.classList.remove('on'));b.classList.add('on');
+        if(on.classList.contains('on'))post('add='+s.id+'&variant='+v.id+'&vol='+(rg.value/100));};
+      if(v.id===s.defaultVariant)b.classList.add('on');
+      ch.appendChild(b);
+    });
+    d.appendChild(ch);
+  }
+  const rm=document.createElement('button');rm.textContent='REMOVE';rm.style.marginTop='6px';
+  rm.onclick=()=>{post('remove='+s.id);on.classList.remove('on');on.textContent='ADD';};
+  d.appendChild(rm);
+  return d;
+}
+fetch('/catalog.json').then(r=>r.json()).then(j=>{
+  CAT=j;const box=$('sounds');
+  j.sounds.forEach(s=>box.appendChild(card(s)));
+  const pb=$('presets');
+  j.presets.forEach(p=>{
+    const b=document.createElement('button');b.textContent=p.name.toUpperCase();b.title=p.blurb;
+    b.onclick=()=>post('preset='+p.name);pb.appendChild(b);
+  });
+});
+$('mute').onclick=()=>{$('mute').classList.toggle('on');post('mute='+($('mute').classList.contains('on')?1:0))};
+$('stopall').onclick=()=>post('stop=1');
+$('out').onclick=()=>{const s=$('out').textContent==='SPK'?'phones':'speaker';$('out').textContent=s==='speaker'?'SPK':'PHN';post('output='+s)};
+document.querySelectorAll('button[data-t]').forEach(b=>b.onclick=()=>post('timer='+b.dataset.t));
+$('eqap').onclick=()=>post('eq='+$('elo').value+','+$('emi').value+','+$('ehi').value);
+setInterval(()=>fetch('/status').then(r=>r.json()).then(d=>{
+  $('st').textContent=d.playing?('PLAYING '+d.playing):'IDLE';
+  $('st').className='st'+(d.playing?' on':'');
+  if(d.timer_remaining_s>=0)$('st').textContent+=' · SLEEP '+Math.ceil(d.timer_remaining_s/60)+'m';
+  document.querySelectorAll('.card').forEach(c=>{
+    const L=(d.layers||[]).find(x=>x.id===c.dataset.id);
+    const bars=c.querySelectorAll('.vu i');
+    const lvl=L?Math.min(12,Math.round(L.rms*40)):0;
+    bars.forEach((b,i)=>b.classList.toggle('on',i<lvl));
+    const on=L?true:false;
+    const ob=c.querySelector('.row button');
+    ob.classList.toggle('on',on);ob.textContent=on?'ON':'ADD';
+  });
+}).catch(()=>{$('st').textContent='OFFLINE'}),1000);
+</script>
+</html>
