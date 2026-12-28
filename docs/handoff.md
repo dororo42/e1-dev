@@ -2782,3 +2782,10 @@ sh: write error: Device or resource busy
   - 去掉重复 `static uint64_t res_k;` 声明，`alsa_thread` 增加 `rc == 0` 防御避免忙等。
 - 修复过程中发现并解决：C 关键字 `short` 命名冲突、`while read` 缺 `< modules.txt`、生成步骤仍用 `$id` 而非 `$stem`、短名 sidecar 未进 artifact（导致 AOT 回退 wasm3）。
 - 真机验证：`amb` 以 `AOT` 加载，`step_us=386`、`silence=0`、`sil_frames=0`、`xruns=0`、`drops=0`；CI `52217556126` 全绿，设备 `e1-remotefm1=7486fca2`。
+
+## 2026-12-28 · 网页预览改为只读（方案 A）
+
+- 核实：`index.html` 240×240 画布显示的是 E1 核心渲染的完整模拟面板图，网页端唯一交互是 `keyAt()` 16 键区 `pointerdown/up/cancel` → `POST /event`；无旋钮/按钮点击控件。
+- 按用户选择方案 A：移除 `sendEvent`/`keyAt`/`downKey` 与三处 `pointer*` 监听，网页预览只读、不再因点击发声；保留 TILES/SSE 预览显示与 E1 侧 `POST /event`（真机 MIDI/调试仍可用，真机 `events` 计数已验证）。
+- 性能评估：裁剪控制本身几乎无 CPU 收益（仅点击时偶发 HTTP）；真正成本是 TILES/SSE 编码（已由 headless/无客户端/页面隐藏门控）。
+- 真机 `index.html=4bb787f7`，CI `52235716139` 全绿。
