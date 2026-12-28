@@ -2842,7 +2842,7 @@ $lrest"
         case "$daction" in start|stop) ;; *) daction=status ;; esac
         [ "$daction" = start ] && wait_launch_ip >/dev/null
         dout=$(sh "$BASE/driftctl.sh" "$daction" 2>&1) || dstat=$?
-        dget() { printf '%s\n' "$dout" | sed -n "s/^$1=//p" | head -1 | tr -d '\r'; }
+        dget() { printf '%s\n' "$dout" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -1 | tr -d '\r'; }
         drun=false
         [ "$(dget running)" = 1 ] && drun=true
         dpid=$(dget pid)
