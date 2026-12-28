@@ -246,7 +246,7 @@ jobs:
             prefix=$(grep -m1 '^typedef struct w2c_' "$GITHUB_WORKSPACE/aot/$stem.h" | sed -E 's/^typedef struct (w2c_[A-Za-z0-9_]+).*/\1/')
             initprefix=$(echo "$prefix" | sed "s/^w2c_/wasm2c_/")
             echo "$stem $prefix $initprefix" >> "$GITHUB_WORKSPACE/aot/prefixes.txt"
-          done
+          done < "$GITHUB_WORKSPACE/aot/modules.txt"
           cat "$GITHUB_WORKSPACE/aot/prefixes.txt"
           cp /tmp/wabt/wasm2c/wasm-rt.h /tmp/wabt/wasm2c/wasm-rt-impl.c /tmp/wabt/wasm2c/wasm-rt-impl.h /tmp/wabt/wasm2c/wasm-rt-impl-tableops.inc /tmp/wabt/wasm2c/wasm-rt-mem-impl.c /tmp/wabt/wasm2c/wasm-rt-mem-impl-helper.inc "$GITHUB_WORKSPACE/aot/"
           ls -lh "$GITHUB_WORKSPACE/aot"
