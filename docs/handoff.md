@@ -2803,3 +2803,10 @@ sh: write error: Device or resource busy
 - Favorite：新增 `GET /favorites`、`POST /favorite`（`id=<id>&on=1|0`，原子写 `favorites.txt`）；网页「E1 面板状态」旁新增 `☆/★ Favorite` 按钮切换当前固件收藏；列表行显示 `★` 前缀，状态标签行新增 `Favorite (n)` 筛选；`loadLib()` 同步读取收藏。
 - 修正 `POST /favorite` 的 `on=` 解析需先跳过 `id=...&`（`strstr`），否则 `on` 恒为 0。
 - 真机验证：收藏开/关/列表一致（`['amb']`→`['amb','386dx']`→`['386dx']`），测试收藏已清除；CI `52301016868` 三 job 全绿，设备 `e1-remotefm1=84edad83`、`index.html=c516a4e0`。
+
+## 2026-12-28 · drift P3 复验 + P4 启动器集成完成（tree c688935）
+
+- **P3 xrun 修复复验通过**：CI `52298379347` `e1-drift-package` → 设备 `driftd=66c0c1d5` 重部署；清空 `/userdata/drift/pcm` 冷启动 `xruns=0`，`add=rain` 0.54s、`rms=0.041`、`xruns=0`；preset/eq/timer/mute/vol/stop 全链路通过；7 层并发混音压力后仍 `xruns=0`。
+- **P4 启动器入口**：`e1web/api.sh` 新增 `/api/drift`（鉴权门 + `driftctl.sh` status/start/stop；`dget` 按空格拆行解析单行输出，默认端口 18099）；`launcher/install/targets.conf` 增加 `driftctl.sh` 与 `drift/web/*`；`HomePage.qml` 新增 Drift 行（y=144，`:18099`）、`main.qml` 新增 `driftGet/driftToggle` 与 8s 轮询绑定。
+- 真机 `/api/drift` status/stop/start 均正确；双向互斥复验：start drift → rfm 停止，start rfm → drift 停止。设备已部署 `api.sh`、`remotefmctl.sh`、`driftctl.sh`、`driftd=66c0c1d5`。
+- QML 本地回归 `tst_swipe.qml` 28 passed（1 项既有 FTP 字体宽度断言失败，与 Drift 无关）；CI `52398555106` 三 job 全绿，Python 176 项 OK。
