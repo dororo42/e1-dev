@@ -88,6 +88,7 @@ pre{white-space:pre-wrap;background:var(--well);border:1px solid var(--border);b
         <div class="e1row">
           <button class="e1btn" id="stop">停止</button>
           <button class="e1btn" id="fwproj">固件项目</button>
+          <button class="e1btn" id="favbtn">☆ Favorite</button>
         </div>
         <p class="e1badge">选好固件后可关闭本页，E1 无头独立运行；面板操控为次要功能。</p>
       </div>
@@ -145,6 +146,7 @@ let CAT = {firmwares:[], tiles:{}, tile_cell:96, tile_cols:8};
 let ACTIVE = '';
 let CATEGORY = 'All';
 let STATE_FILTER = 'All';
+let FAVS = new Set();
 let QUERY = '';
 let g_cancel_update = false;
 
@@ -153,7 +155,8 @@ function filteredFws() {
   const q = QUERY.toLowerCase();
   return (CAT.firmwares || []).filter(f => {
     if (CATEGORY !== 'All' && (f.category || 'Other') !== CATEGORY) return false;
-    if (STATE_FILTER !== 'All' && fwState(f) !== STATE_FILTER) return false;
+    if (STATE_FILTER === 'Favorite' && !FAVS.has(f.id)) return false;
+    if (STATE_FILTER !== 'All' && STATE_FILTER !== 'Favorite' && fwState(f) !== STATE_FILTER) return false;
     if (q && !((f.name || '') + ' ' + f.id + ' ' + (f.author || '') + ' ' + (f.tag || '')).toLowerCase().includes(q)) return false;
     return true;
   });
@@ -179,12 +182,12 @@ function renderList() {
     b.onclick = () => { CATEGORY = c; renderList(); };
     $('cats').appendChild(b);
   }
-  const stateCats = ['All','Install','Installed','Update'];
+  const stateCats = ['All','Favorite','Install','Installed','Update'];
   $('statecats').innerHTML = '';
   for (const stc of stateCats) {
     const b = document.createElement('button');
     b.className = 'fb-chip' + (stc === STATE_FILTER ? ' on' : '');
-    b.textContent = stc === 'All' ? 'All' : stc + ' (' + (CAT.firmwares || []).filter(f => fwState(f) === stc).length + ')';
+    b.textContent = stc === 'All' ? 'All' : stc + ' (' + (CAT.firmwares || []).filter(f => stc === 'Favorite' ? FAVS.has(f.id) : fwState(f) === stc).length + ')';
     b.onclick = () => { STATE_FILTER = stc; renderList(); };
     $('statecats').appendChild(b);
   }
@@ -196,7 +199,7 @@ function renderList() {
     row.className = 'e1lrow' + (f.id === ACTIVE ? ' active' : '');
     row.title = f.what || f.tag || f.name || f.id;
     const nm = document.createElement('div'); nm.className = 'e1lname';
-    nm.textContent = (f.name || f.id) + ' · ' + (f.version || '') + ' · ' + (f.author || '');
+    nm.textContent = (FAVS.has(f.id) ? '★ ' : '') + (f.name || f.id) + ' · ' + (f.version || '') + ' · ' + (f.author || '');
     const badge = document.createElement('span');
     badge.className = 'e1lbadge' + (st === 'Installed' ? ' installed' : st === 'Update' ? ' update' : '');
     badge.textContent = f.id === ACTIVE ? '当前' : st;
@@ -257,11 +260,14 @@ function renderCurFw() {
     else if (st === 'Installed') extra = ' · 已安装';
   }
   $('curfw').textContent = '当前固件：' + name + ' · 版本：' + ver + extra;
+  $('favbtn').textContent = (FAVS.has(ACTIVE) ? '★' : '☆') + ' Favorite';
 }
 async function loadLib() {
   try {
-    const [j, st] = await Promise.all([fetch('/library').then(r=>r.json()),
-                                       fetch('/library/state').then(r=>r.json())]);
+    const [j, st, fv] = await Promise.all([fetch('/library').then(r=>r.json()),
+                                           fetch('/library/state').then(r=>r.json()),
+                                           fetch('/favorites').then(r=>r.json())]);
+    FAVS = new Set(fv.ids || []);
     INSTALLED = {};
     for (const it of (st.items || [])) INSTALLED[it.id] = it;
     $('libstat').textContent = '目录 ' + j.catalog_firmwares + ' 项 · 已安装 ' + (j.installed || 0) +
@@ -393,6 +399,13 @@ $('sync').onclick = async () => {
 };
 $('updtag').onclick = () => updateTag();
 $('stopupd').onclick = () => { g_cancel_update = true; $('libmsg').textContent = '已停止更新'; };
+$('favbtn').onclick = async () => {
+  if (!ACTIVE) return;
+  const on = !FAVS.has(ACTIVE);
+  const j = await post('/favorite', 'id=' + encodeURIComponent(ACTIVE) + '&on=' + (on ? 1 : 0),
+                       {'Content-Type':'application/x-www-form-urlencoded'});
+  if (j.ok) { FAVS = new Set(j.ids || []); renderList(); renderCurFw(); }
+};
 $('pathinstall').onclick = async () => {
   const p = $('fwpath').value.trim();
   if (!p) { $('libmsg').textContent = '请填写 E1 路径或下载 URL'; return; }

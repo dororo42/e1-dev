@@ -425,6 +425,83 @@ static int install_fw_bytes(const char *id, const char *fmt, const char *ver,
 }
 
 
+
+/* Persist last used firmware and favorites alongside the library files. */
+static void remember_last_fw(const char *id)
+{
+    char *path = join_path("last-fw.txt");
+    if (!path || !safe_id(id)) { free(path); return; }
+    {
+        char body[FW_ID_MAX + 8];
+        int n = snprintf(body, sizeof body, "%s\n", id);
+        (void)write_atomic("last-fw.txt", (const uint8_t *)body, (size_t)n);
+    }
+    free(path);
+}
+static void load_last_fw(char *out, size_t cap)
+{
+    char *path = join_path("last-fw.txt");
+    FILE *f;
+    out[0] = 0;
+    if (!path) return;
+    f = fopen(path, "rb");
+    free(path);
+    if (!f) return;
+    if (fgets(out, (int)cap, f)) {
+        size_t l = strlen(out);
+        while (l && (out[l - 1] == '\n' || out[l - 1] == '\r')) out[--l] = 0;
+    }
+    fclose(f);
+    if (!safe_id(out)) out[0] = 0;
+}
+static void favorites_json(char *out, size_t cap)
+{
+    char *path = join_path("favorites.txt");
+    FILE *tf = path ? fopen(path, "rb") : NULL;
+    size_t len = 0;
+    free(path);
+    out[0] = 0;
+    len += (size_t)snprintf(out + len, cap - len, "{\"ok\":true,\"ids\":[");
+    if (tf) {
+        char id[128];
+        int first = 1;
+        while (fgets(id, sizeof id, tf) && len + 200 < cap) {
+            size_t l = strlen(id);
+            while (l && (id[l - 1] == '\n' || id[l - 1] == '\r')) id[--l] = 0;
+            if (!safe_id(id)) continue;
+            len += (size_t)snprintf(out + len, cap - len, "%s\"%s\"", first ? "" : ",", id);
+            first = 0;
+        }
+        fclose(tf);
+    }
+    snprintf(out + len, cap - len, "]}\n");
+}
+static void favorite_set(const char *id, int on)
+{
+    char *path = join_path("favorites.txt");
+    FILE *f = path ? fopen(path, "rb") : NULL;
+    char keep[64][FW_ID_MAX + 1];
+    int n = 0, found = 0, i;
+    char body[4096];
+    size_t len = 0;
+    free(path);
+    if (!safe_id(id)) return;
+    if (f) {
+        char line[128];
+        while (fgets(line, sizeof line, f) && n < 64) {
+            size_t l = strlen(line);
+            while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
+            if (!safe_id(line)) continue;
+            if (strcmp(line, id) == 0) { found = 1; if (!on) continue; }
+            snprintf(keep[n++], sizeof keep[0], "%s", line);
+        }
+        fclose(f);
+    }
+    if (on && !found && n < 64) snprintf(keep[n++], sizeof keep[0], "%s", id);
+    for (i = 0; i < n && len + 80 < sizeof body; i++)
+        len += (size_t)snprintf(body + len, sizeof body - len, "%s\n", keep[i]);
+    (void)write_atomic("favorites.txt", (const uint8_t *)body, len);
+}
 static int fw_select(const char *id)
 {
     char path[640], err[256] = "";
@@ -442,6 +519,7 @@ static int fw_select(const char *id)
             snprintf(g_status, sizeof g_status, "FW %s", id);
             theme_for_fw(g_fw_id);
             rfm_screen_invalidate(g_enc);
+            remember_last_fw(g_fw_id);
             fprintf(stderr, "e1-remotefm1: firmware=%s core=%s\n", id, g_fw_id);
             return 1;
         }
@@ -452,6 +530,7 @@ static int fw_select(const char *id)
     snprintf(g_fw_id, sizeof g_fw_id, "%s", id);
     snprintf(g_status, sizeof g_status, "FW %s", id);
     theme_for_fw(g_fw_id);
+    remember_last_fw(g_fw_id);
     draw_panel();
     rfm_screen_invalidate(g_enc);
     fprintf(stderr, "e1-remotefm1: firmware=%s (demo panel)\n", id);
@@ -748,7 +827,7 @@ static void handle_client(client_t *c)
     char *hdr_end, *line;
     size_t body_off, cl = 0, n;
     int is_post, is_stream, is_status, is_stop, is_fw_post, is_fw_get, is_lib_get, is_preview;
-    int is_lib_cat, is_lib_tiles, is_lib_fw, is_lib_fw_path, is_bt_get, is_bt_dev_get, is_bt_post;
+    int is_lib_cat, is_lib_tiles, is_lib_fw, is_lib_fw_path, is_fav_get, is_fav_post, is_bt_get, is_bt_dev_get, is_bt_post;
     char host[128] = "", oh[128] = "", org_hdr[256] = "";
 
     if (c->len < 4) return;
@@ -769,6 +848,8 @@ static void handle_client(client_t *c)
     is_lib_tiles = strncmp(line, "POST /library/tiles", 19) == 0;
     is_lib_fw = strncmp(line, "POST /library/fw", 16) == 0 && line[16] != '/';
     is_lib_fw_path = strncmp(line, "POST /library/fw/path", 21) == 0;
+    is_fav_get = strncmp(line, "GET /favorites", 14) == 0;
+    is_fav_post = strncmp(line, "POST /favorite", 14) == 0;
     is_bt_get = strncmp(line, "GET /bt", 7) == 0;
     is_bt_dev_get = strncmp(line, "GET /bt/devices", 15) == 0;
     is_bt_post = strncmp(line, "POST /bt", 8) == 0;
@@ -959,7 +1040,19 @@ static void handle_client(client_t *c)
             }
             goto done;
         }
-        if (is_fw_post || is_lib_cat || is_lib_tiles || is_lib_fw || is_lib_fw_path) {
+        if (is_fav_post) {
+            char id[FW_ID_MAX + 32] = "", onv[16] = "";
+            (void)sscanf(c->buf + body_off, "id=%47[^&\r\n]", id);
+            (void)sscanf(c->buf + body_off, "on=%15[^&\r\n]", onv);
+            favorite_set(id, (atoi(onv) != 0 || strcmp(onv, "true") == 0));
+            {
+                char out[4096];
+                favorites_json(out, sizeof out);
+                write_resp(c->fd, 200, "application/json", out);
+            }
+            goto done;
+        }
+        if (is_fw_post || is_lib_cat || is_lib_tiles || is_lib_fw || is_lib_fw_path || is_fav_post) {
             write_resp(c->fd, 400, "application/json", "{\"ok\":false,\"error\":\"bad_request\"}\n");
             goto done;
         }
@@ -987,6 +1080,12 @@ static void handle_client(client_t *c)
         rfm_screen_invalidate(g_enc);
         g_dirty = 1;
         return;
+    }
+    if (is_fav_get) {
+        char out[4096];
+        favorites_json(out, sizeof out);
+        write_resp(c->fd, 200, "application/json", out);
+        goto done;
     }
     if (is_status) {
         char out[640];
@@ -1260,8 +1359,13 @@ int main(void)
     if (fw_env && *fw_env && catalog_has_id(fw_env))
         snprintf(g_fw_id, sizeof g_fw_id, "%s", fw_env);
     else {
+        char last[FW_ID_MAX + 1];
+        load_last_fw(last, sizeof last);
+        if (last[0] && catalog_has_id(last)) snprintf(g_fw_id, sizeof g_fw_id, "%s", last);
+        else {
         const char *p = strstr(g_catalog, "\"id\":");
         if (p) sscanf(p + 5, " \"%47[^ \",]", g_fw_id);
+        }
     }
     theme_for_fw(g_fw_id);
     snprintf(g_status, sizeof g_status, "FW %s", g_fw_id);
