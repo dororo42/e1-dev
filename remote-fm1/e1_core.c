@@ -314,11 +314,20 @@ static int aot_open(const char *path, const uint8_t *bytes, size_t n)
     }
     if (!g_aot_lib) return 0;
     get_vt = (const e1_aot_vtable_t *(*)(void))dlsym(g_aot_lib, "e1_aot_vtable");
-    if (!get_vt || !(g_aot_vt = get_vt()) || g_aot_vt->abi != 1) {
+    if (!get_vt) {
+        fprintf(stderr, "e1-core: AOT %s dlsym failed: %s\n", sp, dlerror());
+        aot_close(); return 0;
+    }
+    g_aot_vt = get_vt();
+    if (!g_aot_vt || g_aot_vt->abi != 1) {
+        fprintf(stderr, "e1-core: AOT %s bad vtable\n", sp);
         aot_close(); return 0;
     }
     g_aot_inst = g_aot_vt->instantiate(&g_wasi);
-    if (!g_aot_inst) { aot_close(); return 0; }
+    if (!g_aot_inst) {
+        fprintf(stderr, "e1-core: AOT %s instantiate failed\n", sp);
+        aot_close(); return 0;
+    }
     g_aot_on = 1;
     return 1;
 }
