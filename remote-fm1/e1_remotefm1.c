@@ -1134,6 +1134,7 @@ done:
     c->len = c->cap = 0;
 }
 
+static uint8_t g_midi_master_msb;
 static void read_midi_fifo(int *fd, time_t *next_open)
 {
     uint8_t buf[512];
@@ -1148,18 +1149,49 @@ static void read_midi_fifo(int *fd, time_t *next_open)
     }
     while ((n = read(*fd, buf, sizeof buf)) > 0) {
         for (i = 0; i + 4 < n; i++) {
-            uint8_t st;
+            uint8_t st, ch, d1, d2;
             if (buf[i] != 0x80u || buf[i + 1] != 0x80u) continue;
-            st = buf[i + 2];
-            if ((st & 0xF0) == 0x90 && buf[i + 3] >= 52 && buf[i + 3] < 80 && buf[i + 4] > 0) {
-                g_key_down[(buf[i + 3] - 52) % 16] = 1;
-                if (g_core_mode) e1_core_set_key(buf[i + 3] - 53, 1);
-                snprintf(g_status, sizeof g_status, "MIDI NOTE %d ON", buf[i + 3]);
+            st = buf[i + 2]; d1 = buf[i + 3]; d2 = buf[i + 4];
+            ch = st & 0x0Fu;
+            /* Upstream RemoteFM1 plain-MIDI panel mapping (proto/rfm1.h,
+             * docs/PROTOCOL.md section 4, host/src/panel.c):
+             * keys:   9F 53+k / 8F 53+k  (ch16, k=0..26)
+             * buttons:9E b / 8E b        (ch15, b=0..13)
+             * encs:   BE (16+e) (64+d)   (ch15, e=0..6)
+             * master: BE 07 msb, BE 27 lsb -> adc = (v14 = msb<<7|lsb) >> 4 */
+            if (ch == 15u && (st & 0xF0u) == 0x90u && d1 >= 53u && d1 < 53u + 27u) {
+                int k = (int)(d1 - 53u);
+                int down = d2 > 0;
+                g_key_down[k % 16] = down ? 1u : 0u;
+                if (g_core_mode) e1_core_set_key(k, down);
+                g_events++;
+                snprintf(g_status, sizeof g_status, "MIDI KEY %d %s", k, down ? "ON" : "OFF");
                 g_dirty = 1;
-            } else if ((st & 0xF0) == 0x80 && buf[i + 3] >= 52 && buf[i + 3] < 80) {
-                g_key_down[(buf[i + 3] - 52) % 16] = 0;
-                if (g_core_mode) e1_core_set_key(buf[i + 3] - 53, 0);
+            } else if (ch == 15u && (st & 0xF0u) == 0x80u && d1 >= 53u && d1 < 53u + 27u) {
+                int k = (int)(d1 - 53u);
+                g_key_down[k % 16] = 0;
+                if (g_core_mode) e1_core_set_key(k, 0);
+                g_events++;
                 g_dirty = 1;
+            } else if (ch == 14u && ((st & 0xF0u) == 0x90u || (st & 0xF0u) == 0x80u) && d1 < 14u) {
+                int down = (st & 0xF0u) == 0x90u && d2 > 0;
+                if (g_core_mode) e1_core_set_button((int)d1, down);
+                g_events++;
+                snprintf(g_status, sizeof g_status, "MIDI BTN %d %s", d1, down ? "ON" : "OFF");
+                g_dirty = 1;
+            } else if (ch == 14u && (st & 0xF0u) == 0xB0u) {
+                if (d1 >= 16u && d1 < 16u + 7u) {
+                    if (g_core_mode) e1_core_set_enc((int)(d1 - 16u), (int)d2 - 64);
+                    g_events++;
+                    g_dirty = 1;
+                } else if (d1 == 7u) {
+                    g_midi_master_msb = d2;
+                } else if (d1 == 39u) {
+                    int adc = (int)((((uint32_t)g_midi_master_msb << 7) | d2) >> 4);
+                    if (g_core_mode) e1_core_set_master(adc);
+                    g_events++;
+                    g_dirty = 1;
+                }
             }
             i += 4;
         }
