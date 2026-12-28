@@ -558,28 +558,8 @@ function applyTiles(b) {
     pos = p;
   }
 }
-function sendEvent(body) {
-  post('/event', body, {'Content-Type':'application/x-www-form-urlencoded'}).catch(e => { $('pstat').textContent = String(e); });
-}
-function keyAt(x, y) {
-  if (y < 144 || y > 224) return -1;
-  const oct = x < 120 ? 0 : 1, lx = x - 18 - oct * 104;
-  if (lx < 0 || lx >= 104) return -1;
-  const white = [0,13,26,39,52,65,78,91], black = [1,1,0,1,1,1,0,0];
-  for (let s = 0; s < 7; s++)
-    if (black[s] && lx >= white[s] + 10 && lx < white[s] + 18 && y < 192) return oct * 8 + s;
-  for (let s = 0; s < 8; s++) if (lx >= white[s] && lx < white[s] + 12) return oct * 8 + s;
-  return -1;
-}
-let downKey = -1;
-canvas.addEventListener('pointerdown', e => {
-  const r = canvas.getBoundingClientRect();
-  const x = (e.clientX - r.left) * 240 / r.width, y = (e.clientY - r.top) * 240 / r.height;
-  const k = keyAt(x, y);
-  if (k >= 0) { downKey = k; sendEvent('key=' + k + '&down=1'); }
-});
-canvas.addEventListener('pointerup', () => { if (downKey >= 0) { sendEvent('key=' + downKey + '&down=0'); downKey = -1; } });
-canvas.addEventListener('pointercancel', () => { if (downKey >= 0) { sendEvent('key=' + downKey + '&down=0'); downKey = -1; } });
+/* Web preview is read-only: pointer/keyboard events are not sent to E1.
+ * Performance control stays on the FM-1 hardware MIDI / /tmp/e1-drum-midi.fifo. */
 {
   const es = new EventSource('/stream');
   const HB = (() => { const t = new Int8Array(128).fill(-1);
