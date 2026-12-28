@@ -211,6 +211,8 @@ jobs:
             '
 
       - name: Generate wasm2c C for AOT cores
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
           git clone --depth 1 https://github.com/WebAssembly/wabt.git /tmp/wabt
@@ -218,13 +220,17 @@ jobs:
           cmake --build /tmp/wabt/build --target wasm2c -j4
           mkdir -p "$GITHUB_WORKSPACE/aot"
           for id in amb 386dx cs1 dinghyfw sloop3; do
-            url=$(curl -fsSL --retry 3 'https://api.github.com/repos/Quixotic7/RemoteFM1FW/releases/latest' \
-              | python3 -c 'import json,sys; a=json.load(sys.stdin)["assets"]; print(next((x["browser_download_url"] for x in a if x["name"].startswith(sys.argv[1]+"-") and x["name"].endswith(".rfm1")), ""))' "$id")
+            url=$(gh api repos/Quixotic7/RemoteFM1FW/releases/latest \
+              --jq '.assets[]|select(.name|startswith("'"$id"'-") and endswith(".rfm1"))|.browser_download_url' | head -1)
             [ -n "$url" ] || { echo "no asset for $id"; continue; }
-            curl -fsSL --retry 3 "$url" -o "$GITHUB_WORKSPACE/aot/$id.rfm1"
+            stem=$(basename "$url" .rfm1)
+            short=$(echo "$stem" | sed 's/-[^-]*$//')
+            curl -fsSL --retry 3 "$url" -o "$GITHUB_WORKSPACE/aot/$stem.rfm1"
             # AOT-06: the host refuses a module unless this digest matches the
             # loaded .rfm1, so a stale .so can never run newer firmware.
-            sha256sum "$GITHUB_WORKSPACE/aot/$id.rfm1" | awk '{print $1}' > "$GITHUB_WORKSPACE/aot/$id.rfm1.sha256"
+            sha256sum "$GITHUB_WORKSPACE/aot/$stem.rfm1" | awk '{print $1}' > "$GITHUB_WORKSPACE/aot/$stem.rfm1.sha256"
+            [ "$short" = "$stem" ] || cp "$GITHUB_WORKSPACE/aot/$stem.rfm1.sha256" "$GITHUB_WORKSPACE/aot/$short.rfm1.sha256"
+            echo "$id $stem $short" >> "$GITHUB_WORKSPACE/aot/modules.txt"
             /tmp/wabt/build/wasm2c --no-debug-names -o "$GITHUB_WORKSPACE/aot/$id.c" "$GITHUB_WORKSPACE/aot/$id.rfm1"
             sed -i \
               -e 's/^#define FUNC_TYPE_DECL_EXTERN_T(x) extern const char\* const x/#define FUNC_TYPE_DECL_EXTERN_T(x) extern const char x[]/' \
@@ -235,11 +241,11 @@ jobs:
               "$GITHUB_WORKSPACE/aot/$id.h" "$GITHUB_WORKSPACE/aot/$id.c"
           done
           : > "$GITHUB_WORKSPACE/aot/prefixes.txt"
-          for id in amb 386dx cs1 dinghyfw sloop3; do
-            [ -f "$GITHUB_WORKSPACE/aot/$id.h" ] || continue
-            prefix=$(grep -m1 '^typedef struct w2c_' "$GITHUB_WORKSPACE/aot/$id.h" | sed -E 's/^typedef struct (w2c_[A-Za-z0-9_]+).*/\1/')
+          while read -r id stem short; do
+            [ -f "$GITHUB_WORKSPACE/aot/$stem.h" ] || continue
+            prefix=$(grep -m1 '^typedef struct w2c_' "$GITHUB_WORKSPACE/aot/$stem.h" | sed -E 's/^typedef struct (w2c_[A-Za-z0-9_]+).*/\1/')
             initprefix=$(echo "$prefix" | sed "s/^w2c_/wasm2c_/")
-            echo "$id $prefix $initprefix" >> "$GITHUB_WORKSPACE/aot/prefixes.txt"
+            echo "$stem $prefix $initprefix" >> "$GITHUB_WORKSPACE/aot/prefixes.txt"
           done
           cat "$GITHUB_WORKSPACE/aot/prefixes.txt"
           cp /tmp/wabt/wasm2c/wasm-rt.h /tmp/wabt/wasm2c/wasm-rt-impl.c /tmp/wabt/wasm2c/wasm-rt-impl.h /tmp/wabt/wasm2c/wasm-rt-impl-tableops.inc /tmp/wabt/wasm2c/wasm-rt-mem-impl.c /tmp/wabt/wasm2c/wasm-rt-mem-impl-helper.inc "$GITHUB_WORKSPACE/aot/"
@@ -266,14 +272,16 @@ jobs:
                 gcc -O3 -flto -fomit-frame-pointer -fno-stack-check -fno-stack-protector -std=gnu11 -I"$W" -c "$W/m3_$f.c" -o "/tmp/w3/m3_$f.o"
               done
               mkdir -p /out/aot
-              while read -r id prefix initprefix; do
-                [ -f "/aot/$id.c" ] || continue
-                echo "AOT $id -> $prefix"
+              while read -r stem prefix initprefix; do
+                [ -f "/aot/$stem.c" ] || continue
+                short=$(echo "$stem" | sed "s/-[^-]*$//")
+                echo "AOT $stem -> $prefix (short=$short)"
                 gcc -O2 -std=gnu11 -w -fPIC -shared -I/aot -Iremote-fm1 \
-                  -DE1_AOT_HDR=\""$id.h"\" -DE1_AOT_TYPE=$prefix -DE1_AOT_PREFIX=$prefix -DE1_AOT_INIT=$initprefix \
-                  -o "/out/aot/$id.so" \
-                  "/aot/$id.c" remote-fm1/e1_aot_mod.c /aot/wasm-rt-impl.c /aot/wasm-rt-mem-impl.c -lm
-                cp "/aot/$id.rfm1.sha256" /out/aot/ 2>/dev/null || true
+                  -DE1_AOT_HDR=\""$stem.h"\" -DE1_AOT_TYPE=$prefix -DE1_AOT_PREFIX=$prefix -DE1_AOT_INIT=$initprefix \
+                  -o "/out/aot/$stem.so" \
+                  "/aot/$stem.c" remote-fm1/e1_aot_mod.c /aot/wasm-rt-impl.c /aot/wasm-rt-mem-impl.c -lm
+                [ "$short" = "$stem" ] || cp "/out/aot/$stem.so" "/out/aot/$short.so"
+                cp "/aot/$stem.rfm1.sha256" /out/aot/ 2>/dev/null || true
               done < /aot/prefixes.txt
               CFLAGS="-O3 -flto -fomit-frame-pointer -std=gnu11 -Wall -Wextra -D_GNU_SOURCE"
               gcc $CFLAGS -DE1_AOT -Iremote-fm1 -I/rfm/host/include -I/rfm/proto -I/rfm/firmware/src -I"$W" \

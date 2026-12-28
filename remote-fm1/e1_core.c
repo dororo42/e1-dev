@@ -272,35 +272,46 @@ static void aot_close(void)
 static int aot_open(const char *path, const uint8_t *bytes, size_t n)
 {
     const char *base = strrchr(path, '/');
-    char sp[512], id[128] = "", *dot;
+    char sp[512], full[128] = "", short[128] = "", want[80], got[65], line[96];
+    const char *cand[2];
     const e1_aot_vtable_t *(*get_vt)(void);
+    int ci;
     base = base ? base + 1 : path;
-    snprintf(id, sizeof id, "%s", base);
-    dot = strrchr(id, '.'); if (dot) *dot = 0;
-    dot = strrchr(id, '-'); if (dot) *dot = 0;  /* strip -<version> */
+    snprintf(full, sizeof full, "%s", base);
     {
-        /* AOT-06: only run a module built from exactly these firmware bytes. */
-        char side[512], want[80], got[65], line[96];
+        char *dot = strrchr(full, '.');
+        if (dot) *dot = 0;
+    }
+    snprintf(short, sizeof short, "%s", full);
+    {
+        char *dash = strrchr(short, '-');
+        if (dash) *dash = 0;   /* strip -<version> */
+    }
+    cand[0] = full; cand[1] = short;
+    /* AOT-06: only run a module built from exactly these firmware bytes.
+     * Try the full stem first, then the short id (CI emits both names). */
+    e1_sha256_hex(bytes, n, got);
+    for (ci = 0; ci < 2; ci++) {
+        char side[512];
         FILE *sf;
-        e1_sha256_hex(bytes, n, got);
+        if (ci == 1 && strcmp(full, short) == 0) break;
         snprintf(side, sizeof side,
-                 "/mnt/sdcard/e1-linux/e1web/remotefm1/aot/%s.rfm1.sha256", id);
+                 "/mnt/sdcard/e1-linux/e1web/remotefm1/aot/%s.rfm1.sha256", cand[ci]);
         sf = fopen(side, "r");
-        if (!sf) {
-            fprintf(stderr, "e1-core: AOT %s skipped (no %s)\n", id, side);
-            return 0;
-        }
+        if (!sf) continue;
         want[0] = 0;
         if (!fgets(line, sizeof line, sf)) line[0] = 0;
         fclose(sf);
         sscanf(line, "%79s", want);
         if (strcmp(want, got) != 0) {
-            fprintf(stderr, "e1-core: AOT %s refused (fw sha mismatch)\n", id);
+            fprintf(stderr, "e1-core: AOT %s refused (fw sha mismatch)\n", cand[ci]);
             return 0;
         }
+        snprintf(sp, sizeof sp, "/mnt/sdcard/e1-linux/e1web/remotefm1/aot/%s.so", cand[ci]);
+        g_aot_lib = dlopen(sp, RTLD_NOW);
+        if (g_aot_lib) break;
+        fprintf(stderr, "e1-core: AOT %s dlopen failed: %s\n", cand[ci], dlerror());
     }
-    snprintf(sp, sizeof sp, "/mnt/sdcard/e1-linux/e1web/remotefm1/aot/%s.so", id);
-    g_aot_lib = dlopen(sp, RTLD_NOW);
     if (!g_aot_lib) return 0;
     get_vt = (const e1_aot_vtable_t *(*)(void))dlsym(g_aot_lib, "e1_aot_vtable");
     if (!get_vt || !(g_aot_vt = get_vt()) || g_aot_vt->abi != 1) {
@@ -434,6 +445,11 @@ static void *alsa_thread(void *arg)
             else { pending_n = 0; pending_off = 0; }
             continue;
         }
+        if (rc == 0) {   /* defensive: zero-frame write must not busy-spin */
+            struct timespec sl = {0, 1000000};
+            nanosleep(&sl, NULL);
+            continue;
+        }
         if (rc == -EAGAIN) {
             g_alsa_eagain++;
             (void)snd_pcm_wait(g_pcm, 50);
@@ -488,7 +504,6 @@ static int16_t res_prev_l, res_prev_r;
  * Stateful (see the block comment at res_m/res_k): exact long-term 160/147
  * rate, continuous phase across blocks.  out_cap must be >= 141 for the
  * n_in == 128 caller (139.32 average + deferred tail). */
-static uint64_t res_k;   /* global input frames consumed */
 static int resample_44100_48000(const int16_t *in, int n_in, int16_t *out, int out_cap)
 {
     int o = 0;

@@ -80,6 +80,8 @@ static char g_fw_id[FW_ID_MAX] = "none";
 static char g_status[40] = "REMOTE FM1 / E1";
 static int g_core_mode = 0;
 static int g_headless = 0;   /* 1: skip TILES encoding entirely (headless / static thumbnail) */
+static time_t g_lib_stat_at;   /* /library stats TTL cache; invalidated on writes */
+static void invalidate_lib_stats(void) { g_lib_stat_at = 0; }
 static uint32_t g_core_writes = 0;
 
 static char *g_catalog;
@@ -408,6 +410,7 @@ static int install_fw_bytes(const char *id, const char *fmt, const char *ver,
     if (strcmp(fmt, "fwsc") != 0) fmt = "rfm1";
     snprintf(name, sizeof name, "fw/%s.%s", id, fmt);
     if (!write_atomic(name, buf, n)) return 0;
+    invalidate_lib_stats();   /* installed count must be fresh on next GET /library */
     if (out_name) snprintf(out_name, out_cap, "%s", name);
     if (ver && ver[0]) {
         snprintf(mp, sizeof mp, "fw/%s.meta", id);
@@ -829,6 +832,8 @@ static void handle_client(client_t *c)
                 && load_catalog()) {
                 if (!catalog_has_id(g_fw_id)) fw_select("none");
                 write_resp(c->fd, 200, "application/json", "{\"ok\":true,\"updated\":\"catalog.json\"}\n");
+
+                invalidate_lib_stats();
             } else {
                 write_resp(c->fd, 500, "application/json", "{\"ok\":false,\"error\":\"catalog_write\"}\n");
             }
@@ -1060,13 +1065,12 @@ static void handle_client(client_t *c)
         /* library_stats is O(files x catalog-scan) (~344 x 600 KB strstr on
          * the 679-entry catalog); the web re-reads it after every action, so
          * serve a 5 s cached result. */
-        static time_t stat_at;
         static uint32_t s_fc, s_inst, s_upd;
         static uint64_t s_fb;
         time_t now = time(NULL);
-        if (now - stat_at >= 5 || g_catalog_len == 0) {
+        if (g_lib_stat_at == 0 || now - g_lib_stat_at >= 5 || g_catalog_len == 0) {
             library_stats(&s_fc, &s_fb, &s_inst, &s_upd);
-            stat_at = now;
+            g_lib_stat_at = now ? now : 1;
         }
         fc = s_fc; fb = s_fb; installed = s_inst; updates = s_upd;
         for (p = g_catalog; p && *p; p++) if (strncmp(p, "\"id\"", 4) == 0) cat_n++;
