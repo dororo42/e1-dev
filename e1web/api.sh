@@ -1205,6 +1205,16 @@ case "$path" in
         lan_write_ok || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_origin_or_request"}'; exit 0; }
         has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
         ;;
+    /api/drift)
+        if [ "$method" = GET ]; then
+            is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
+        elif [ "$method" = POST ]; then
+            lan_write_ok || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_origin_or_request"}'; exit 0; }
+            has_csrf "$query" || has_csrf "$body_in" || { reply '403' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_csrf"}'; exit 0; }
+        else
+            reply '405' 'text/plain' 'method not allowed'; exit 0
+        fi
+        ;;
     /api/remotefm)
         if [ "$method" = GET ]; then
             is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
@@ -2826,6 +2836,31 @@ $lrest"
             "$(printf '{"ok":%s,"running":%s,"pid":%s,"port":%s,"url":"%s","error":"%s","activity":%s}' \
                 "$rok" "$rrun" "$rpid" "$rport" "$(json_escape "$rurl")" \
                 "$(json_escape "$rerr")" "$(activity_now)")"
+        ;;
+    /api/drift)
+        daction=$(printf '%s' "$body_in&$query" | tr '&' '\n' | sed -n 's/^action=//p' | head -1 | tr -d '\r')
+        case "$daction" in start|stop) ;; *) daction=status ;; esac
+        [ "$daction" = start ] && wait_launch_ip >/dev/null
+        dout=$(sh "$BASE/driftctl.sh" "$daction" 2>&1) || dstat=$?
+        dget() { printf '%s\n' "$dout" | sed -n "s/^$1=//p" | head -1 | tr -d '\r'; }
+        drun=false
+        [ "$(dget running)" = 1 ] && drun=true
+        dpid=$(dget pid)
+        case "$dpid" in ''|*[!0-9]*) dpid=0 ;; esac
+        dport=$(dget port)
+        case "$dport" in ''|*[!0-9]*) dport=18099 ;; esac
+        durl=$(dget url)
+        [ "$drun" = true ] || durl=
+        derr=$(dget error)
+        dok=true
+        if [ "${dstat:-0}" -ne 0 ]; then
+            dok=false
+            [ -n "$derr" ] || derr=drift_failed
+        fi
+        reply '200' 'application/json; charset=utf-8' \
+            "$(printf '{"ok":%s,"running":%s,"pid":%s,"port":%s,"url":"%s","error":"%s","activity":%s}' \
+                "$dok" "$drun" "$dpid" "$dport" "$(json_escape "$durl")" \
+                "$(json_escape "$derr")" "$(activity_now)")"
         ;;
     /api/poweroff)
         # Answer before anything goes down.  The stop+sync+poweroff helper runs

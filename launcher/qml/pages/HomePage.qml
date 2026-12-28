@@ -34,6 +34,10 @@ Item {
     property color remoteFmColor: "#8fa3b5"
     property string remoteFmAddr: ":18098"
     property color remoteFmAddrColor: "#6b8296"
+    property string driftStatus: "未启动"
+    property color driftColor: "#8fa3b5"
+    property string driftAddr: ":18099"
+    property color driftAddrColor: "#6b8296"
     property bool idleOn: false
     property string idleText: ""
 
@@ -42,6 +46,7 @@ Item {
     signal vmpcClicked()
     signal padwolfClicked()
     signal remoteFmClicked()
+    signal driftClicked()
     signal activity()
 
     TapArea {
@@ -180,6 +185,62 @@ Item {
             onActivity: homeRoot.activity()
             onContact: homeRoot.contact(down)
             onTapped: homeRoot.remoteFmClicked()
+        }
+    }
+
+    Rectangle {
+        x: 12; y: 144
+        width: 296; height: 44; radius: 8
+        color: maDrift.pressed ? "#1d2a36" : "#12181f"
+        border.width: 1
+        border.color: (driftStatus === "运行中"
+                       || driftStatus === "启动中…" || driftStatus === "停止中…")
+                      ? "#2e5d43" : "#22303d"
+
+        Text {
+            objectName: "driftName"
+            anchors.left: parent.left
+            anchors.leftMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Drift"
+            color: "#e6f0f6"
+            font.pixelSize: 19
+            font.bold: true
+        }
+        Column {
+            objectName: "driftRight"
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+            width: Math.min(Math.max(driftState.implicitWidth, driftPort.implicitWidth), 92)
+            Text {
+                id: driftState
+                width: parent.width
+                horizontalAlignment: Text.AlignRight
+                text: driftStatus
+                color: driftColor
+                font.pixelSize: 11
+                elide: Text.ElideRight
+            }
+            Text {
+                id: driftPort
+                width: parent.width
+                horizontalAlignment: Text.AlignRight
+                text: driftAddr
+                color: driftAddrColor
+                font.pixelSize: 15
+                font.bold: true
+                elide: Text.ElideRight
+            }
+        }
+        TapArea {
+            id: maDrift
+            anchors.fill: parent
+            tapAllowed: homeRoot.actionsEnabled
+            onActivity: homeRoot.activity()
+            onContact: homeRoot.contact(down)
+            onTapped: homeRoot.driftClicked()
         }
     }
 

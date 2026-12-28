@@ -235,6 +235,91 @@ Window {
         x.send("action=" + act);
     }
 
+    // ---- Drift ambient mixer (home row) ----
+    // E1 runs driftd (18099) headless, mutually exclusive with RemoteFM1.
+    property bool driftRunning: false
+    property bool driftBusy: false
+    property bool driftGetting: false
+    property string driftErr: ""
+    property string driftUrl: ""
+    property int driftPort: 18099
+
+    function driftLabel() {
+        if (win.driftBusy) return win.driftRunning ? "停止中…" : "启动中…";
+        if (win.driftRunning) return "运行中";
+        return win.driftErr !== "" ? "失败" : "未启动";
+    }
+    function driftColor() {
+        if (win.driftBusy) return "#ffd60a";
+        if (win.driftRunning) return "#35e07a";
+        if (win.driftErr !== "") return "#ff8888";
+        return "#8fa3b5";
+    }
+    function driftAddr() { return ":" + win.driftPort; }
+    function driftApply(j) {
+        if (!ApiGen.stateSchema(j)) return;
+        if (j.activity !== undefined) win.noteNet(j.activity);
+        if (j.running !== undefined) win.driftRunning = !!j.running;
+        if (j.url !== undefined) win.driftUrl = j.url || "";
+        if (j.ok === false && j.error) win.driftErr = j.error;
+        else if (j.ok !== undefined) win.driftErr = "";
+    }
+    function driftGet() {
+        if (driftGetting) return;
+        driftGetting = true;
+        var gen = ApiGen.getToken("drift");
+        var x = new XMLHttpRequest();
+        x.timeout = 8000;
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            driftGetting = false;
+            if (!ApiGen.getFresh("drift", gen)) return;
+            if (x.status !== 200) { win.driftErr = "无法连接本机服务"; return; }
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { win.driftErr = "响应格式错误"; return; }
+            driftApply(j);
+        };
+        x.open("GET", "http://127.0.0.1:18080/api/drift?token=" + T.TOK +
+               "&t=" + Date.now(), true);
+        x.send();
+    }
+    function driftToggle() {
+        win.resetIdle();
+        if (win.driftBusy || win.busy) return;
+        win.driftBusy = true;
+        var guard = ApiGen.startPost("drift");
+        win.driftErr = "";
+        var act = win.driftRunning ? "stop" : "start";
+        var x = new XMLHttpRequest();
+        x.timeout = 25000;
+        x.ontimeout = function () {
+            win.driftBusy = false;
+            if (!guard.finish()) return;
+            win.driftErr = "控制口 25 秒未响应，再点一次即可确认";
+            setStatus("状态：" + win.driftErr, "busy");
+        };
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            if (!win) return;
+            win.driftBusy = false;
+            if (!guard.finish()) return;
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { win.driftErr = "响应格式错误"; return; }
+            if (!ApiGen.stateSchema(j)) { win.driftErr = "响应格式错误"; return; }
+            driftApply(j);
+            if (!j.ok) {
+                setStatus("状态：Drift 操作失败：" + (j.error || "unknown"), "err");
+                return;
+            }
+            setStatus(win.driftRunning ? "状态：Drift 运行中" : "状态：Drift 已停止",
+                      win.driftRunning ? "ok" : "idle");
+        };
+        x.open("POST", "http://127.0.0.1:18080/api/drift?csrf=" + T.TOK, true);
+        x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        x.setRequestHeader("X-E1-Request", "1");
+        x.send("action=" + act);
+    }
+
     // ---- drum / synth launch state (home + tools rows) ----
     // launchAction/launchMode describe the request in flight so each row can
     // show its own 启动中/停止中 instead of a shared status line.  drumErr and
@@ -1437,6 +1522,7 @@ Window {
         if (page === 0 && !vmpcBusy) vmpcGet();
         if (page === 0 && !padwolfBusy) padwolfGet();
         if (page === 0 && !remoteFmBusy) remoteFmGet();
+        if (page === 0 && !driftBusy) driftGet();
     }
 
     // Poll FTP / Reader / ShuffleDrummer / VMPC / Padwolf status: besides the
@@ -1456,6 +1542,7 @@ Window {
             if (!win.vmpcBusy) win.vmpcGet()
             if (!win.padwolfBusy) win.padwolfGet()
             if (!win.remoteFmBusy) win.remoteFmGet()
+            if (!win.driftBusy) win.driftGet()
         }
     }
 
@@ -1677,10 +1764,15 @@ Window {
             onVmpcClicked: { win.resetIdle(); win.vmpcToggle() }
             onPadwolfClicked: { win.resetIdle(); win.padwolfToggle() }
             onRemoteFmClicked: win.remoteFmToggle()
+            onDriftClicked: win.driftToggle()
             remoteFmStatus: win.remoteFmLabel()
             remoteFmColor: win.remoteFmColor()
             remoteFmAddr: win.remoteFmAddr()
             remoteFmAddrColor: win.addrColorFromStatus(win.remoteFmColor())
+            driftStatus: win.driftLabel()
+            driftColor: win.driftColor()
+            driftAddr: win.driftAddr()
+            driftAddrColor: win.addrColorFromStatus(win.driftColor())
             onActivity: win.resetIdle()
         }
 
