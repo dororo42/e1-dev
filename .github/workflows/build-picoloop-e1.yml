@@ -231,14 +231,14 @@ jobs:
             sha256sum "$GITHUB_WORKSPACE/aot/$stem.rfm1" | awk '{print $1}' > "$GITHUB_WORKSPACE/aot/$stem.rfm1.sha256"
             [ "$short" = "$stem" ] || cp "$GITHUB_WORKSPACE/aot/$stem.rfm1.sha256" "$GITHUB_WORKSPACE/aot/$short.rfm1.sha256"
             echo "$id $stem $short" >> "$GITHUB_WORKSPACE/aot/modules.txt"
-            /tmp/wabt/build/wasm2c --no-debug-names -o "$GITHUB_WORKSPACE/aot/$id.c" "$GITHUB_WORKSPACE/aot/$id.rfm1"
+            /tmp/wabt/build/wasm2c --no-debug-names -o "$GITHUB_WORKSPACE/aot/$stem.c" "$GITHUB_WORKSPACE/aot/$stem.rfm1"
             sed -i \
               -e 's/^#define FUNC_TYPE_DECL_EXTERN_T(x) extern const char\* const x/#define FUNC_TYPE_DECL_EXTERN_T(x) extern const char x[]/' \
               -e 's/^#define FUNC_TYPE_EXTERN_T(x) const char\* const x/#define FUNC_TYPE_EXTERN_T(x) const char x[]/' \
               -e 's/^#define FUNC_TYPE_T(x) static const char\* const x/#define FUNC_TYPE_T(x) static const char x[]/' \
-              "$GITHUB_WORKSPACE/aot/$id.c"
+              "$GITHUB_WORKSPACE/aot/$stem.c"
             sed -i -E 's/^#(ifndef|define)[[:space:]]+([0-9][A-Za-z0-9_]*)/#\1 _\2/' \
-              "$GITHUB_WORKSPACE/aot/$id.h" "$GITHUB_WORKSPACE/aot/$id.c"
+              "$GITHUB_WORKSPACE/aot/$stem.h" "$GITHUB_WORKSPACE/aot/$stem.c"
           done
           : > "$GITHUB_WORKSPACE/aot/prefixes.txt"
           while read -r id stem short; do
