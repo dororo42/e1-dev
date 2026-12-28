@@ -143,6 +143,66 @@ static uint8_t *aot_memp(uint32_t *size)
 {
     return g_aot_vt ? g_aot_vt->mem(g_aot_inst, size) : NULL;
 }
+/* ---- AOT-06: bind an AOT .so to the exact firmware bytes it was built from.
+ * CI writes <id>.rfm1.sha256 next to each module; the host hashes the loaded
+ * .rfm1 and refuses the module on any mismatch (falling back to wasm3), so a
+ * stale .so can never run newer firmware.  SHA-256 here is only exercised on
+ * the one-shot load path, never in the RT thread. */
+static void e1_sha256_block(uint32_t h[8], const uint8_t p[64])
+{
+    static const uint32_t K[64] = {
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+    };
+    uint32_t w[64], a, b, c, d, e, f, g, hh, t1, t2;
+    int i;
+    for (i = 0; i < 16; i++)
+        w[i] = ((uint32_t)p[i*4] << 24) | ((uint32_t)p[i*4+1] << 16) |
+               ((uint32_t)p[i*4+2] << 8) | p[i*4+3];
+    for (i = 16; i < 64; i++) {
+        uint32_t s0 = ((w[i-15] >> 7) | (w[i-15] << 25)) ^ ((w[i-15] >> 18) | (w[i-15] << 14)) ^ (w[i-15] >> 3);
+        uint32_t s1 = ((w[i-2] >> 17) | (w[i-2] << 15)) ^ ((w[i-2] >> 19) | (w[i-2] << 13)) ^ (w[i-2] >> 10);
+        w[i] = w[i-16] + s0 + w[i-7] + s1;
+    }
+    a = h[0]; b = h[1]; c = h[2]; d = h[3]; e = h[4]; f = h[5]; g = h[6]; hh = h[7];
+    for (i = 0; i < 64; i++) {
+        uint32_t S1 = ((e >> 6) | (e << 26)) ^ ((e >> 11) | (e << 21)) ^ ((e >> 25) | (e << 7));
+        uint32_t ch = (e & f) ^ ((~e) & g);
+        uint32_t S0 = ((a >> 2) | (a << 30)) ^ ((a >> 13) | (a << 19)) ^ ((a >> 22) | (a << 10));
+        uint32_t mj = (a & b) ^ (a & c) ^ (b & c);
+        t1 = hh + S1 + ch + K[i] + w[i];
+        t2 = S0 + mj;
+        hh = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+    h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+}
+static void e1_sha256_hex(const uint8_t *data, size_t len, char hex[65])
+{
+    uint32_t h[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+                     0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
+    uint8_t tail[128];
+    size_t off, rem = len % 64, tl;
+    uint64_t bits = (uint64_t)len * 8u;
+    int i;
+    for (off = 0; off + 64 <= len; off += 64) e1_sha256_block(h, data + off);
+    memset(tail, 0, sizeof tail);
+    memcpy(tail, data + off, rem);
+    tail[rem] = 0x80;
+    tl = (rem < 56) ? 64 : 128;
+    for (i = 0; i < 8; i++) tail[tl - 1 - i] = (uint8_t)(bits >> (8 * i));
+    e1_sha256_block(h, tail);
+    if (tl == 128) e1_sha256_block(h, tail + 64);
+    for (i = 0; i < 8; i++) sprintf(hex + i * 8, "%08x", h[i]);
+    hex[64] = 0;
+}
 /* Host WASI imports exported via -rdynamic for wasm2c AOT .so modules. */
 uint32_t w2c_wasi__snapshot__preview1_clock_time_get(struct w2c_wasi__snapshot__preview1 *inst,
                                                     uint32_t id, uint64_t precision, uint32_t out)
@@ -209,7 +269,7 @@ static void aot_close(void)
     g_aot_on = 0;
     if (g_aot_lib) { dlclose(g_aot_lib); g_aot_lib = NULL; }
 }
-static int aot_open(const char *path)
+static int aot_open(const char *path, const uint8_t *bytes, size_t n)
 {
     const char *base = strrchr(path, '/');
     char sp[512], id[128] = "", *dot;
@@ -218,6 +278,27 @@ static int aot_open(const char *path)
     snprintf(id, sizeof id, "%s", base);
     dot = strrchr(id, '.'); if (dot) *dot = 0;
     dot = strrchr(id, '-'); if (dot) *dot = 0;  /* strip -<version> */
+    {
+        /* AOT-06: only run a module built from exactly these firmware bytes. */
+        char side[512], want[80], got[65], line[96];
+        FILE *sf;
+        e1_sha256_hex(bytes, n, got);
+        snprintf(side, sizeof side,
+                 "/mnt/sdcard/e1-linux/e1web/remotefm1/aot/%s.rfm1.sha256", id);
+        sf = fopen(side, "r");
+        if (!sf) {
+            fprintf(stderr, "e1-core: AOT %s skipped (no %s)\n", id, side);
+            return 0;
+        }
+        want[0] = 0;
+        if (!fgets(line, sizeof line, sf)) line[0] = 0;
+        fclose(sf);
+        sscanf(line, "%79s", want);
+        if (strcmp(want, got) != 0) {
+            fprintf(stderr, "e1-core: AOT %s refused (fw sha mismatch)\n", id);
+            return 0;
+        }
+    }
     snprintf(sp, sizeof sp, "/mnt/sdcard/e1-linux/e1web/remotefm1/aot/%s.so", id);
     g_aot_lib = dlopen(sp, RTLD_NOW);
     if (!g_aot_lib) return 0;
@@ -812,7 +893,7 @@ static int core_load_impl(const char *path, char *err, size_t errn, int allow_ao
     if (memcmp(bytes, "\0asm", 4) != 0) { free(bytes); snprintf(err, errn, "not wasm"); return 0; }
 
 #ifdef E1_AOT
-    if (allow_aot && !g_aot_disable && aot_open(path)) { free(bytes); goto common_boot; }
+    if (allow_aot && !g_aot_disable && aot_open(path, bytes, (size_t)n)) { free(bytes); goto common_boot; }
 #endif
     g_env = m3_NewEnvironment();
     g_rt = m3_NewRuntime(g_env, 1024 * 1024, NULL);
@@ -950,13 +1031,18 @@ common_boot:
         g_run = 0; snprintf(err, errn, "pthread_create failed"); goto fail;
     }
     g_thread_on = 1;
-    /* Pre-render ~85 ms before starting the ALSA consumer to avoid initial starvation. */
-    for (int spin = 0; spin < 200; spin++) {
+    /* Pre-render before starting the ALSA consumer.  The consumer must also
+     * fill the 16384-frame hardware buffer (pacing only lets it run ahead to
+     * delay<=4096), and steady-state production exactly equals consumption,
+     * so that fill comes out of the ring: 8192 prefill covers the 4096 hw
+     * fill + margin without a startup burst of silence (measured 725 silence
+     * frames at 4096 prefill, all before steady state). */
+    for (int spin = 0; spin < 400; spin++) {
         uint32_t used;
         pthread_mutex_lock(&g_rb_lock);
         used = (g_rb_head + RB_FRAMES - g_rb_tail) % RB_FRAMES;
         pthread_mutex_unlock(&g_rb_lock);
-        if (used >= 4096) break;
+        if (used >= 8192) break;
         struct timespec sl = {0, 1000000};
         nanosleep(&sl, NULL);
     }

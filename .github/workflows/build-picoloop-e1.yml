@@ -222,6 +222,9 @@ jobs:
               | python3 -c 'import json,sys; a=json.load(sys.stdin)["assets"]; print(next((x["browser_download_url"] for x in a if x["name"].startswith(sys.argv[1]+"-") and x["name"].endswith(".rfm1")), ""))' "$id")
             [ -n "$url" ] || { echo "no asset for $id"; continue; }
             curl -fsSL --retry 3 "$url" -o "$GITHUB_WORKSPACE/aot/$id.rfm1"
+            # AOT-06: the host refuses a module unless this digest matches the
+            # loaded .rfm1, so a stale .so can never run newer firmware.
+            sha256sum "$GITHUB_WORKSPACE/aot/$id.rfm1" | awk '{print $1}' > "$GITHUB_WORKSPACE/aot/$id.rfm1.sha256"
             /tmp/wabt/build/wasm2c --no-debug-names -o "$GITHUB_WORKSPACE/aot/$id.c" "$GITHUB_WORKSPACE/aot/$id.rfm1"
             sed -i \
               -e 's/^#define FUNC_TYPE_DECL_EXTERN_T(x) extern const char\* const x/#define FUNC_TYPE_DECL_EXTERN_T(x) extern const char x[]/' \
@@ -270,6 +273,7 @@ jobs:
                   -DE1_AOT_HDR=\""$id.h"\" -DE1_AOT_TYPE=$prefix -DE1_AOT_PREFIX=$prefix -DE1_AOT_INIT=$initprefix \
                   -o "/out/aot/$id.so" \
                   "/aot/$id.c" remote-fm1/e1_aot_mod.c /aot/wasm-rt-impl.c /aot/wasm-rt-mem-impl.c -lm
+                cp "/aot/$id.rfm1.sha256" /out/aot/ 2>/dev/null || true
               done < /aot/prefixes.txt
               CFLAGS="-O3 -flto -fomit-frame-pointer -std=gnu11 -Wall -Wextra -D_GNU_SOURCE"
               gcc $CFLAGS -DE1_AOT -Iremote-fm1 -I/rfm/host/include -I/rfm/proto -I/rfm/firmware/src -I"$W" \
@@ -320,7 +324,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: e1-aot-so
-          path: artifact/aot/*.so
+          path: |
+            artifact/aot/*.so
+            artifact/aot/*.rfm1.sha256
           if-no-files-found: error
 
       - name: Upload aarch64 binaries
