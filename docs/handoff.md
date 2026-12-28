@@ -2772,3 +2772,13 @@ sh: write error: Device or resource busy
 - **优化 2（AOT 扩展）**：`e1_aot_api.h` + `e1_aot_mod.c` 通用模块模板；`e1_core.c` 用 `dlopen("/mnt/sdcard/e1-linux/e1web/remotefm1/aot/<id>.so")` 加载任意 AOT 模块，失败自动回退 wasm3；宿主以 `-rdynamic` 导出 WASI 导入（clock_time_get/fd_write 等）。CI 用 wasm2c 生成并编译 5 个 arm64 `.so`（amb/386dx/cs1/dinghyfw/sloop3，总 2.9MB）到 `e1-aot-so` artifact。修复了 digit-leading include guard（386dx）、`wasm2c_<id>_instantiate` 符号名与提取前缀。
 - 真机 5 核心全部以 `AOT` 加载：10s 稳态 AMB-1 `waudio_us=38µs`（wasm3 约 1616µs，≈42× 提速）、`silence=34/10s`、`xruns=0`、`drops=0`；cs1 `waudio_us=39µs`、`silence=53/10s`、`xruns=0`。
 - CI `52111008142` 全绿，设备 `e1-remotefm1=c18020e7`、`aot/*.so` 5 个。后续可按同一模板扩展更多核心。
+
+## 2026-12-28 · 代码审查修复与 handoff 收口（tree c68d4a9）
+
+- 按 code-review-skill / eagle-eye-senior-dev 审查结果收掉全部 3 项 🟡 + 2 项 🟢：
+  - `/library` 5s 统计缓存新增 `invalidate_lib_stats()`，在 `install_fw_bytes()` 与 catalog 写入成功后立即失效（真机 `before=341 → t+0=342` 即时生效）；
+  - CI 生成步骤补 `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` 并改用 `gh api`，消除匿名 403 限流（此前 `52205338820` 失败）；
+  - AOT 模块 ID 规范化：CI 同时输出 `<stem>.so/.sha256` 与 `<short>.so/.sha256`，宿主 `aot_open()` 依次尝试两者，兼容带连字符 ID；补 `dlsym/vtable/instantiate` 失败日志；
+  - 去掉重复 `static uint64_t res_k;` 声明，`alsa_thread` 增加 `rc == 0` 防御避免忙等。
+- 修复过程中发现并解决：C 关键字 `short` 命名冲突、`while read` 缺 `< modules.txt`、生成步骤仍用 `$id` 而非 `$stem`、短名 sidecar 未进 artifact（导致 AOT 回退 wasm3）。
+- 真机验证：`amb` 以 `AOT` 加载，`step_us=386`、`silence=0`、`sil_frames=0`、`xruns=0`、`drops=0`；CI `52217556126` 全绿，设备 `e1-remotefm1=7486fca2`。
