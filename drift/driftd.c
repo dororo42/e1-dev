@@ -370,14 +370,16 @@ static void layer_setup(Layer *L, const SoundDef *sd, const VarDef *var, float v
     L->cur = pick_next(sd, -1);
     L->cur_s = seg_get(sd, L->cur);
 }
-/* decode a batch of segments for a sound on the worker thread */
-static void decode_sound_segments(const SoundDef *sd, int except_seg)
+/* Decode every missing segment of a sound.  Called from the HTTP thread
+ * before an add/preset is queued: the audio thread must never block on MP3
+ * decoding (it would drain the ALSA buffer and underrun). */
+static void decode_sound_segments(const SoundDef *sd)
 {
     int s;
     for (s = 0; s < sd->segments; s++) {
         Seg *sg = seg_get(sd, s);
-        if (!sg || sg == seg_get(sd, except_seg)) continue;
-        if (!decode_segment(sd, s)) { sg->failed = 1; fprintf(stderr, "driftd: decode %s_%d failed\n", sd->id, s); }
+        if (sg && sg->failed) continue;
+        decode_segment(sd, s);
     }
 }
 
@@ -410,8 +412,8 @@ static void cmd_add(const char *id, const char *variant, float vol)
     L = &g_layer[li];
     layer_setup(L, sd, var, vol);
     {
-        /* first segment must actually decode: random pick may hit a segment
-         * that is missing (partial audio set), so walk the sound's segments */
+        /* first segment must actually be playable: random pick may hit a
+         * segment whose decode failed (partial audio set) */
         int try, pick = -1;
         for (try = 0; try < sd->segments && pick < 0; try++) {
             int cand = pick_next(sd, L->prev_seg);
@@ -428,7 +430,6 @@ static void cmd_add(const char *id, const char *variant, float vol)
         L->cur = pick; L->prev_seg = pick;
         L->cur_s = seg_get(sd, pick);
     }
-    decode_sound_segments(sd, L->cur);           /* rest on this thread post-start */
 }
 static void cmd_remove(const char *id)
 {
@@ -894,10 +895,14 @@ static void handle_client(int fd)
             if (!strncmp(kv[0], "add=", 4)) {
                 char variant[32] = ""; float vol = 0.5f;
                 int i;
+                const SoundDef *psd = cat_find(kv[0] + 4);
                 for (i = 1; i < nkv; i++) {
                     if (!strncmp(kv[i], "variant=", 8)) snprintf(variant, sizeof variant, "%s", kv[i] + 8);
                     if (!strncmp(kv[i], "vol=", 4)) vol = strtof(kv[i] + 4, NULL);
                 }
+                /* decode on this (non-RT) thread so the audio thread never
+                 * blocks: an add must not underrun the playing mix */
+                if (psd) decode_sound_segments(psd);
                 queue_cmd("add|%s|%s|%g", kv[0] + 4, variant, vol);
             }
             else if (!strncmp(kv[0], "vol=", 4)) {
@@ -914,7 +919,18 @@ static void handle_client(int fd)
             else if (!strncmp(kv[0], "mute=", 5)) queue_cmd("mute|%s", kv[0] + 5);
             else if (!strncmp(kv[0], "stop=", 5)) queue_cmd("stop|1");
             else if (!strncmp(kv[0], "timer=", 6)) queue_cmd("timer|%s", kv[0] + 6);
-            else if (!strncmp(kv[0], "preset=", 7)) queue_cmd("preset|%s", kv[0] + 7);
+            else if (!strncmp(kv[0], "preset=", 7)) {
+                int i;
+                for (i = 0; i < NPRESET; i++)
+                    if (!strcmp(PRESETS[i].name, kv[0] + 7)) {
+                        const SoundDef *p1 = cat_find(PRESETS[i].l1);
+                        const SoundDef *p2 = cat_find(PRESETS[i].l2);
+                        if (p1) decode_sound_segments(p1);
+                        if (p2) decode_sound_segments(p2);
+                        break;
+                    }
+                queue_cmd("preset|%s", kv[0] + 7);
+            }
         }
         write_resp(fd, 200, "application/json", "{\"ok\":true}\n");
         close(fd);
@@ -969,14 +985,6 @@ int main(void)
     if (!g_token[0]) { fprintf(stderr, "driftd: no token\n"); return 1; }
     mkdir(cache_dir(), 0755);
     g_eq[0] = 4; g_eq[2] = -3;   /* SPEAKER factory curve */
-    {
-        int i;
-        for (i = 0; i < NCAT; i++) {
-            char raw[640];
-            snprintf(raw, sizeof raw, "%s/%s_0.s16", cache_dir(), CATALOG[i].id);
-            if (cache_frame_count(raw) > 0) decode_segment(&CATALOG[i], 0);
-        }
-    }
     if (snd_pcm_open(&g_pcm, pcm_dev && *pcm_dev ? pcm_dev : "hw:7,0,0",
                      SND_PCM_STREAM_PLAYBACK, 0) < 0) {
         fprintf(stderr, "driftd: cannot open %s (is e1-remotefm1 running?)\n",
@@ -987,6 +995,15 @@ int main(void)
                            CH, SR, 1, 200000) != 0) {
         fprintf(stderr, "driftd: set_params failed\n");
         return 1;
+    }
+    {
+        /* prefill so the first rendered block never starts against an
+         * empty ALSA buffer */
+        int16_t sil[PERIOD * CH];
+        int k;
+        memset(sil, 0, sizeof sil);
+        for (k = 0; k < NPERIODS; k++)
+            if (snd_pcm_writei(g_pcm, sil, PERIOD) < 0) break;
     }
     {
         pthread_t t;

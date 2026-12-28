@@ -61,7 +61,11 @@ jobs:
           path: picoloop
 
       - name: Run local regression tests
-        run: python3 -m unittest discover -s e1-dev/tests -v
+        run: |
+          set -eu
+          # test_driftd.py compiles drift/driftd.c for the host, needs ALSA headers
+          sudo apt-get install -y libasound2-dev
+          python3 -m unittest discover -s e1-dev/tests -v
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
