@@ -2789,3 +2789,10 @@ sh: write error: Device or resource busy
 - 按用户选择方案 A：移除 `sendEvent`/`keyAt`/`downKey` 与三处 `pointer*` 监听，网页预览只读、不再因点击发声；保留 TILES/SSE 预览显示与 E1 侧 `POST /event`（真机 MIDI/调试仍可用，真机 `events` 计数已验证）。
 - 性能评估：裁剪控制本身几乎无 CPU 收益（仅点击时偶发 HTTP）；真正成本是 TILES/SSE 编码（已由 headless/无客户端/页面隐藏门控）。
 - 真机 `index.html=4bb787f7`，CI `52235716139` 全绿。
+
+## 2026-12-28 · FM-1 实体按键映射对齐上游（tree 3ea7228）
+
+- 核实上游 `Quixotic7/RemoteFM1` `proto/rfm1.h:172-202`、`docs/PROTOCOL.md` §4、`host/src/panel.c`、`web/site/js/use-fm1.js`：RemoteFM1 固件以标准 plain MIDI 发送全面板事件（琴键 `9F 53+k`、按钮 `9E b`、编码器 `BE (16+e) 64+d`（十进制 CC16..22）、MASTER 14-bit `BE 07/27`）；此前误将 `16+e` 读成十六进制 CC22..28，已更正。
+- 按上游表补齐 `e1_remotefm1.c:read_midi_fifo()`：ch16 琴键 53..79→`e1_core_set_key(0..26)`、ch15 按钮 0..13→`e1_core_set_button`、ch15 CC16..22→`e1_core_set_enc(e, val-64)`、ch15 CC7/39→`e1_core_set_master(adc=(msb<<7|lsb)>>4)`。
+- 真机整块 FIFO 注入 7 帧（key on/off + btn on/off + enc + master msb/lsb）：`events` +6（master msb 仅缓存、lsb 提交，与预期一致），无崩溃；CI `52287404838` 全绿，设备 `e1-remotefm1=b2c5f617`。
+- 连接前提：BLE MIDI UUID 与上游一致；普通 0.2 版免握手直接发面板事件，standalone 版需 SESSION SysEx 握手（E1 桥目前只读 MIDI，未发握手）。
