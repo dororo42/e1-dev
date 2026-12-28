@@ -272,7 +272,7 @@ static void aot_close(void)
 static int aot_open(const char *path, const uint8_t *bytes, size_t n)
 {
     const char *base = strrchr(path, '/');
-    char sp[512], full[128] = "", short[128] = "", want[80], got[65], line[96];
+    char sp[512], full[128] = "", short_id[128] = "", want[80], got[65], line[96];
     const char *cand[2];
     const e1_aot_vtable_t *(*get_vt)(void);
     int ci;
@@ -282,19 +282,19 @@ static int aot_open(const char *path, const uint8_t *bytes, size_t n)
         char *dot = strrchr(full, '.');
         if (dot) *dot = 0;
     }
-    snprintf(short, sizeof short, "%s", full);
+    snprintf(short_id, sizeof short_id, "%s", full);
     {
-        char *dash = strrchr(short, '-');
+        char *dash = strrchr(short_id, '-');
         if (dash) *dash = 0;   /* strip -<version> */
     }
-    cand[0] = full; cand[1] = short;
+    cand[0] = full; cand[1] = short_id;
     /* AOT-06: only run a module built from exactly these firmware bytes.
-     * Try the full stem first, then the short id (CI emits both names). */
+     * Try the full stem first, then the short_id id (CI emits both names). */
     e1_sha256_hex(bytes, n, got);
     for (ci = 0; ci < 2; ci++) {
         char side[512];
         FILE *sf;
-        if (ci == 1 && strcmp(full, short) == 0) break;
+        if (ci == 1 && strcmp(full, short_id) == 0) break;
         snprintf(side, sizeof side,
                  "/mnt/sdcard/e1-linux/e1web/remotefm1/aot/%s.rfm1.sha256", cand[ci]);
         sf = fopen(side, "r");
