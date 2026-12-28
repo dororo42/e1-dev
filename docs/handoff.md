@@ -2796,3 +2796,10 @@ sh: write error: Device or resource busy
 - 按上游表补齐 `e1_remotefm1.c:read_midi_fifo()`：ch16 琴键 53..79→`e1_core_set_key(0..26)`、ch15 按钮 0..13→`e1_core_set_button`、ch15 CC16..22→`e1_core_set_enc(e, val-64)`、ch15 CC7/39→`e1_core_set_master(adc=(msb<<7|lsb)>>4)`。
 - 真机整块 FIFO 注入 7 帧（key on/off + btn on/off + enc + master msb/lsb）：`events` +6（master msb 仅缓存、lsb 提交，与预期一致），无崩溃；CI `52287404838` 全绿，设备 `e1-remotefm1=b2c5f617`。
 - 连接前提：BLE MIDI UUID 与上游一致；普通 0.2 版免握手直接发面板事件，standalone 版需 SESSION SysEx 握手（E1 桥目前只读 MIDI，未发握手）。
+
+## 2026-12-28 · 记住上次固件 + Favorite 收藏（tree 26100ab）
+
+- 记住上次固件：`fw_select()` 成功后原子写 `last-fw.txt`（核心 ID），启动时优先级 `E1_RFM_FW` 环境变量 > `last-fw.txt` > 目录首项；真机重启后固件仍为 `amb`。
+- Favorite：新增 `GET /favorites`、`POST /favorite`（`id=<id>&on=1|0`，原子写 `favorites.txt`）；网页「E1 面板状态」旁新增 `☆/★ Favorite` 按钮切换当前固件收藏；列表行显示 `★` 前缀，状态标签行新增 `Favorite (n)` 筛选；`loadLib()` 同步读取收藏。
+- 修正 `POST /favorite` 的 `on=` 解析需先跳过 `id=...&`（`strstr`），否则 `on` 恒为 0。
+- 真机验证：收藏开/关/列表一致（`['amb']`→`['amb','386dx']`→`['386dx']`），测试收藏已清除；CI `52301016868` 三 job 全绿，设备 `e1-remotefm1=84edad83`、`index.html=c516a4e0`。
