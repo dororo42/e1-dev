@@ -316,6 +316,41 @@ Item {
             app.shuffleRunning = false
             compare(app.shuffleAddrColor(), "#6b8296")
         }
+        function test_home_drift_row() {
+            var c = Qt.createComponent("qml/pages/HomePage.qml")
+            compare(c.status, Component.Ready, c.errorString())
+            var hp = c.createObject(null, {width:320, height:320,
+                remoteFmStatus:"运行中", remoteFmAddr:":18098",
+                driftStatus:"运行中", driftAddr:":18099"})
+            verify(hp !== null)
+            wait(150)
+            var rn = findChild(hp, "remoteFmName"), rr = findChild(hp, "remoteFmRight")
+            var dn = findChild(hp, "driftName"), dr = findChild(hp, "driftRight")
+            var sn = findChild(hp, "shName")
+            verify(rn && rr && dn && dr && sn, "Drift row must exist")
+            // Same geometry and typography as the RemoteFM1 row.
+            compare(dn.parent.x, rn.parent.x)
+            compare(dn.parent.width, rn.parent.width)
+            compare(dn.parent.height, rn.parent.height)
+            compare(dn.parent.radius, rn.parent.radius)
+            compare(dn.font.pixelSize, rn.font.pixelSize)
+            compare(dn.font.bold, rn.font.bold)
+            compare(dr.x, rr.x)
+            compare(dr.width, rr.width)
+            var dst = dr.children[0], dad = dr.children[1]
+            var rst = rr.children[0], rad = rr.children[1]
+            compare(dst.font.pixelSize, rst.font.pixelSize)
+            compare(dad.font.pixelSize, rad.font.pixelSize)
+            verify(dad.font.bold && dad.implicitWidth <= dad.width + 0.5,
+                   "Drift address must be bold and unelided")
+            verify(dr.x + dr.width <= 280.5, "Drift right block overflows row")
+            verify(dn.x + dn.width <= dr.x + 0.5, "Drift name overlaps address")
+            verify(rn.parent.y < dn.parent.y && dn.parent.y < sn.parent.y,
+                   "Drift must be the third row, between RemoteFM1 and ShuffleDrummer")
+            compare(dad.text, ":18099")
+            hp.destroy(); wait(30)
+        }
+
         function test_addr_font_hierarchy() {
             var c = Qt.createComponent("qml/pages/HomePage.qml")
             compare(c.status, Component.Ready, c.errorString())

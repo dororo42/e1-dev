@@ -76,10 +76,12 @@ class TestDriftd(unittest.TestCase):
         cls.log and cls.log.close()
         shutil.rmtree(cls.work, ignore_errors=True)
 
-    def post(self, body, csrf=True, token=True):
+    def post(self, body, csrf=True, token=True, headers=None):
         h = {"Content-Type": "application/x-www-form-urlencoded"}
         if csrf:
             h["X-E1-Request"] = "1"
+        if headers:
+            h.update(headers)
         url = ("/event" + ("?token=" + TOKEN if token else ""))
         return req(url, data=body.encode(), headers=h, method="POST")
 
@@ -88,17 +90,22 @@ class TestDriftd(unittest.TestCase):
         self.assertEqual(st, 200)
         return json.loads(body)
 
-    def test_auth_gates(self):
+    def test_lan_read_no_token(self):
         st, _ = req("/status")
-        self.assertEqual(st, 401)                       # no token
-        st, _ = req("/status?token=wrong")
-        self.assertEqual(st, 401)                       # bad token
-        st, _ = req("/status?token=" + TOKEN)
+        self.assertEqual(st, 200)                       # LAN read needs no token / QR
+        st, body = req("/catalog.json")
         self.assertEqual(st, 200)
+        st, body = req("/")
+        self.assertEqual(st, 200)
+        self.assertNotIn(b"e1tok=", body)                # no URL token stashing
 
     def test_csrf_gate(self):
         st, _ = self.post("stop=1", csrf=False)
         self.assertEqual(st, 403)                       # missing X-E1-Request
+        st, _ = self.post("stop=1", headers={"Origin": "http://evil.example"})
+        self.assertEqual(st, 403)                       # foreign origin
+        st, _ = self.post("stop=1", headers={"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual(st, 403)                       # cross-site fetch
         st, _ = self.post("stop=1")
         self.assertEqual(st, 200)
 

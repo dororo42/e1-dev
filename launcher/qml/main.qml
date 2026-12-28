@@ -180,14 +180,14 @@ Window {
         else if (j.ok !== undefined) win.remoteFmErr = "";
     }
     function remoteFmGet() {
-        if (remoteFmGetting) return;
-        remoteFmGetting = true;
+        if (win.remoteFmGetting) return;
+        win.remoteFmGetting = true;
         var gen = ApiGen.getToken("remotefm");
         var x = new XMLHttpRequest();
         x.timeout = 8000;
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
-            remoteFmGetting = false;
+            win.remoteFmGetting = false;
             if (!ApiGen.getFresh("remotefm", gen)) return;
             if (x.status !== 200) { win.remoteFmErr = "无法连接本机服务"; return; }
             var j;
@@ -265,14 +265,14 @@ Window {
         else if (j.ok !== undefined) win.driftErr = "";
     }
     function driftGet() {
-        if (driftGetting) return;
-        driftGetting = true;
+        if (win.driftGetting) return;
+        win.driftGetting = true;
         var gen = ApiGen.getToken("drift");
         var x = new XMLHttpRequest();
         x.timeout = 8000;
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
-            driftGetting = false;
+            win.driftGetting = false;
             if (!ApiGen.getFresh("drift", gen)) return;
             if (x.status !== 200) { win.driftErr = "无法连接本机服务"; return; }
             var j;

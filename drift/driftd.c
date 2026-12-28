@@ -21,6 +21,8 @@
 #include <fcntl.h>
 #include <math.h>
 #include <netinet/in.h>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <pthread.h>
 #include <poll.h>
 #include <signal.h>
@@ -776,20 +778,53 @@ static int write_all(int fd, const char *p, size_t n)
     }
     return 0;
 }
-static int has_token(const char *req)
+/* Drummed-style LAN trust: GET is read-only on the local network, POST is
+ * gated by the same-origin header + Host/Origin check (no token or QR needed). */
+static int g_port = 18099;
+static int local_ipv4(const char *ip)
 {
-    char qtok[80] = "", ck[80] = "";
-    const char *p = strstr(req, "token=");
-    if (p) { size_t n = 0; p += 6;
-        while (*p && *p != '&' && *p != ' ' && *p != '\r' && n < sizeof qtok - 1) qtok[n++] = *p++;
-        qtok[n] = 0; }
-    p = strcasestr(req, "Cookie:");
-    if (p) { const char *c = strstr(p, "e1tok=");
-        if (c) { size_t n = 0; c += 6;
-            while (*c && *c != ';' && *c != '\r' && n < sizeof ck - 1) ck[n++] = *c++;
-            ck[n] = 0; } }
-    if (!qtok[0] && !ck[0]) return 0;   /* direct-exposure: token is mandatory */
-    return g_token[0] && (!strcmp(qtok, g_token) || !strcmp(ck, g_token));
+    struct ifaddrs *ifa = NULL, *p;
+    int ok = 0;
+    if (getifaddrs(&ifa) != 0) return 0;
+    for (p = ifa; p; p = p->ifa_next) {
+        char buf[INET_ADDRSTRLEN];
+        struct sockaddr_in *sin;
+        if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET) continue;
+        sin = (struct sockaddr_in *)p->ifa_addr;
+        if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof buf) &&
+            !strcmp(buf, ip)) { ok = 1; break; }
+    }
+    freeifaddrs(ifa);
+    return ok;
+}
+static int header_val(const char *req, const char *name, char *out, size_t cap)
+{
+    const char *p = strcasestr(req, name);
+    size_t n = 0;
+    if (!p) return 0;
+    p += strlen(name);
+    while (*p == ' ' || *p == '\t') p++;
+    while (*p && *p != '\r' && *p != '\n' && n + 1 < cap) out[n++] = *p++;
+    out[n] = 0;
+    return (int)n;
+}
+static int lan_write_ok(const char *req)
+{
+    char host[160] = "", origin[256] = "", sfs[64] = "", want_port[16], expect[320];
+    size_t hl, pl;
+    if (!strcasestr(req, "X-E1-Request: 1")) return 0;
+    if (header_val(req, "Sec-Fetch-Site:", sfs, sizeof sfs) && !strcmp(sfs, "cross-site")) return 0;
+    snprintf(want_port, sizeof want_port, ":%d", g_port);
+    if (!header_val(req, "Host:", host, sizeof host)) return 0;
+    hl = strlen(host); pl = strlen(want_port);
+    if (hl <= pl || strcmp(host + hl - pl, want_port)) return 0;
+    host[hl - pl] = 0;
+    if (strcmp(host, "127.0.0.1") && strcmp(host, "localhost") && !local_ipv4(host)) return 0;
+    if (header_val(req, "Origin:", origin, sizeof origin)) {
+        snprintf(expect, sizeof expect, "http://%s%s", host, want_port);
+        if (strcmp(origin, expect)) return 0;
+    }
+    return 1;
 }
 static const char *ctype(const char *n)
 {
@@ -875,8 +910,7 @@ static void handle_client(int fd)
         if (want > sizeof body - 1) want = sizeof body - 1;
         while (got < want && (r = read(fd, buf + len, want - got)) > 0) { len += (size_t)r; buf[len] = 0; got += (size_t)r; }
     }
-    if (!has_token(buf)) { write_resp(fd, 401, "text/plain", "bad token\n"); close(fd); return; }
-    if (is_post && !strcasestr(buf, "X-E1-Request: 1")) {
+    if (is_post && !lan_write_ok(buf)) {
         /* same-origin write gate: cross-site form posts cannot set this header */
         write_resp(fd, 403, "text/plain", "bad request origin\n"); close(fd); return;
     }
@@ -945,7 +979,7 @@ static void handle_client(int fd)
         return;
     }
     if (!strncmp(path, "/catalog.json", 13)) { if (serve_file(fd, "catalog.json") == 0) { close(fd); return; } }
-    if (!strncmp(path, "/ ", 2) || !strncmp(path, "/?", 2)) {
+    if (!strcmp(path, "/") || !strncmp(path, "/?", 2) || !strncmp(path, "/index.html", 11)) {
         if (serve_file(fd, "index.html") == 0) { close(fd); return; }
     }
     write_resp(fd, 404, "text/plain", "not found\n");
@@ -967,6 +1001,7 @@ int main(void)
     const char *web_env = getenv("E1_DRIFT_WEB");
     const char *tok_env = getenv("E1_DRIFT_TOKEN");
     if (pe && *pe) port = atoi(pe);
+    g_port = port;
     if (cache_env && *cache_env) snprintf(g_cache_dir_env, sizeof g_cache_dir_env, "%s", cache_env);
     if (audio_env && *audio_env) snprintf(g_audio_dir_env, sizeof g_audio_dir_env, "%s", audio_env);
     if (web_env && *web_env) snprintf(g_web_dir, sizeof g_web_dir, "%s", web_env);

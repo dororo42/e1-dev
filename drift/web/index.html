@@ -48,10 +48,6 @@ pre{font-size:10px;color:var(--faint);margin:4px 0}
 <pre id=msg></pre>
 <script>
 const $=i=>document.getElementById(i);
-/* first visit: http://<e1>:18099/?token=<tok> — stash into a cookie, strip the URL */
-{const m=location.search.match(/[?&]token=([^&]+)/);
- if(m){document.cookie='e1tok='+decodeURIComponent(m[1])+';path=/;max-age=31536000;SameSite=Lax';
-       history.replaceState(null,'',location.pathname);}}
 const post=(b)=>fetch('/event',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-E1-Request':'1'},body:b});
 function mk(s,v){return document.createElement(s)&&Object.assign(document.createElement(s),v||{})}
 let CAT=null;
