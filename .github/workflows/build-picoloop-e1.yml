@@ -282,6 +282,7 @@ jobs:
                   "/aot/$stem.c" remote-fm1/e1_aot_mod.c /aot/wasm-rt-impl.c /aot/wasm-rt-mem-impl.c -lm
                 [ "$short" = "$stem" ] || cp "/out/aot/$stem.so" "/out/aot/$short.so"
                 cp "/aot/$stem.rfm1.sha256" /out/aot/ 2>/dev/null || true
+                cp "/aot/$short.rfm1.sha256" /out/aot/ 2>/dev/null || true
               done < /aot/prefixes.txt
               CFLAGS="-O3 -flto -fomit-frame-pointer -std=gnu11 -Wall -Wextra -D_GNU_SOURCE"
               gcc $CFLAGS -DE1_AOT -Iremote-fm1 -I/rfm/host/include -I/rfm/proto -I/rfm/firmware/src -I"$W" \
