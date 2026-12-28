@@ -1042,8 +1042,10 @@ static void handle_client(client_t *c)
         }
         if (is_fav_post) {
             char id[FW_ID_MAX + 32] = "", onv[16] = "";
+            const char *onp;
             (void)sscanf(c->buf + body_off, "id=%47[^&\r\n]", id);
-            (void)sscanf(c->buf + body_off, "on=%15[^&\r\n]", onv);
+            onp = strstr(c->buf + body_off, "on=");
+            if (onp) (void)sscanf(onp + 3, "%15[^&\r\n]", onv);
             favorite_set(id, (atoi(onv) != 0 || strcmp(onv, "true") == 0));
             {
                 char out[4096];
