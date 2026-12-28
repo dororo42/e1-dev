@@ -1005,6 +1005,7 @@ int main(void)
     if (cache_env && *cache_env) snprintf(g_cache_dir_env, sizeof g_cache_dir_env, "%s", cache_env);
     if (audio_env && *audio_env) snprintf(g_audio_dir_env, sizeof g_audio_dir_env, "%s", audio_env);
     if (web_env && *web_env) snprintf(g_web_dir, sizeof g_web_dir, "%s", web_env);
+    else snprintf(g_web_dir, sizeof g_web_dir, "%s", "/mnt/sdcard/e1-linux/drift/web");
     signal(SIGTERM, on_sig); signal(SIGINT, on_sig); signal(SIGPIPE, SIG_IGN);
     if (tok_env && *tok_env) snprintf(g_token, sizeof g_token, "%s", tok_env);
     else {

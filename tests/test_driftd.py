@@ -97,6 +97,7 @@ class TestDriftd(unittest.TestCase):
         self.assertEqual(st, 200)
         st, body = req("/")
         self.assertEqual(st, 200)
+        self.assertIn(b"CAT", body)                     # index.html served from default web dir
         self.assertNotIn(b"e1tok=", body)                # no URL token stashing
 
     def test_csrf_gate(self):
