@@ -2829,3 +2829,13 @@ sh: write error: Device or resource busy
 - 核实发现 Drift 行 `y=144` 与 VMPC 行 `y=144` 重叠；重排 6 行：Drummer(44) → RemoteFM1(86) → **Drift(128)** → Shuffle(170) → VMPC(212) → Padwolf(254)，统一 `height:40 / radius:8 / x:12 / width:296`，行间 2px 不重叠，提示文字上移至 `topMargin:32`。
 - QML 回归更新：`test_home_drift_row` 校验 Drift 紧接 RemoteFM1 下方且 6 行几何/边框/不重叠；`test_home_vmpc_row` 与新行序一致；`test_home_padwolf_row` 行高 44→40。**30 passed, 0 failed**。设备 `/userdata/system/launcher/qml/pages/HomePage.qml=1d98f514`。
 - 收尾：P0–P4 + LAN 免 token + S20 selfcheck 均完成；后续计划：P5 8h soak/发热与真机听感（用户参与）、AOT 扩展至全部 341 核心、336 目录项下载补全、FM-1 standalone SESSION 握手可选、三引擎互斥交互方式待用户拍板。
+
+## 2026-12-29 · 报告 c95e9c65 代码审查核实与修复（tree f65ce613）
+
+- 报告 `/home/doro/reports/e1-dev_c95e9c65_代码审查与优化建议_2026-12-29.md` 逐条核实，按 ub-mode TDD 先写失败测试再修：
+- **P0-01**：`rs_next()` 输出帧容量与 `out[2048]` int16 元素容量混淆（越界 360B）→ `RS_OUT_FRAMES=1152` 帧常量 + 写入/关闭校验。
+- **P0-02**：HTTP 长头+body 无界追加 `buf[4096]` → 头/体分离、严格 Content-Length、413/431、仅 header 参与鉴权、5s 接收超时。
+- **P1-01**：XFADE 旧片段读 `L->pos + L->phase` 连续前进；**P1-02**：`layer_begin_fadeout` 统一清 respawn、`cmd_add` 复活淡出/GAP 层；**P1-04**：魔数 + 64-hex SHA-256 校验 + staging + 备份 + `fw_select_core()` 严格重载失败回滚。
+- **P1-03**：核实为规范歧义（报告样例与既有合法 fixture 字节结构同构），回退改动，留待真机抓包。
+- **P2-02/03/04/06/07/08/09/10**：缓存原子写、SO_RCVTIMEO、driftctl PID 归属校验、SSE `client_close`、无条件 `fclose`、header-only 鉴权、meta JSON 转义、flash 原子替换；**OPT-04**：`tests/test_driftd.py` 启用 ASan/UBSan 门禁。
+- 验证：ASan 9/9、Python 178 项 OK；CI `52436715922` 全绿；设备 `driftd=111fcd33`、`e1-remotefm1=8c016870`、`driftctl.sh=0fd1ab6c`，`GET / 200`、`add=rain rms=0.030 xruns=0`、`S20 PASS`。新交接 `handoffs/2026-12-29-111842-review-fixes-20261229/HANDOFF.md` READY。
