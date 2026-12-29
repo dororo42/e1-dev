@@ -2859,3 +2859,9 @@ sh: write error: Device or resource busy
 - 对齐 `drift/driftd.c`：补遗漏的 `sd->gain_trim`（rain 0.750、fire 1.076）、移除我方臆加的单声道下混与 5kHz 低通+0.65 衰减、淡入/淡出改等功率余弦；保留 RBJ shelf 修正与 E1 实时 ALSA 基线。
 - **界面回滚**：按用户要求撤销 `drift/web/index.html` 方形控件改动，恢复 `fb5f1a0` 原样；后续用户将重新要求修改。
 - 真机：`eq_drc_process` 从 adb 会话守护化启动会触发 ALSA dshare 冲突，已重启由 init 恢复 pid 633；`driftd=859a4a47` rain+fire `vol=0.38/0.54`（gainTrim 生效）、`rms=0.028/0.044`、`xruns=0/slow=0`、`card0/pcm0p RUNNING`；CI `52524809972` 全绿、Python 183 项 OK。
+
+## 2026-12-29 · Drift 直出 hw:0,0 绕过原生 LADSPA EQ/DRC 失真（tree 496e78bf）
+
+- 客观波形核实：driftd 环回 PCM 干净（peak 9924、无削波、100ms RMS 稳定 765–1458），但高频能量 38.5% >6kHz（RemoteFM1 AOT 仅 1.4%、peak 4150）；失真发生在下游原生 `eq_drc_process` 的 `ladspa eq_drc_stereo`（`EQ_LOW_POWERMODE=TRUE`）。
+- 结合 E1 硬件修改：`e1web/driftctl.sh` 启动 driftd 时默认 `E1_DRIFT_PCM=hw:0,0`，直出真实扬声器 codec，完全绕开 `hw:7,1,0→hw:0,0` 的原生 LADSPA EQ/DRC；保留上游 SPEAKER EQ 曲线（+4/-3）与 gainTrim；与 RemoteFM1 互斥实测双向通过。
+- 验证：CI `52529095778` 全绿、Python 183 项 OK；真机 driftd pid 30781 独占 `pcmC0D0p`、`xruns=0/slow=0`、rain+fire `rms=0.025/0.041`、`S20/S21 PASS`。
