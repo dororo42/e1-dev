@@ -2823,3 +2823,9 @@ sh: write error: Device or resource busy
 - `test_tools_ftp_address_fits` 失败根因：ToolsPage `rowRight` 宽度上限 190px，而宿主字体下粗体 17px `192.168.2.194:2121` 实际宽 191.75px；将上限调至 200px（`rr.x+rr.width=280≤280.5` 仍满足不溢出），QML 回归 **30 passed, 0 failed**。
 - `e1web/selfcheck.sh` 新增 **S20 drift_stack**（只读）：校验 driftd 可执行、web index/catalog、driftctl.sh、api.sh `/api/drift)`、31 段 `aud_*.mp3`、无 `e1tok=` token 残留、18099 `/status` 200（LAN 免 token，不打印 token）；真机 `S20:pass bin+web+ctl+api+audio=31+lan200`，JSON 与文本模式均正常（其余 4 项 FAIL 为已停的 e1rs 引擎，与 drift 无关）。
 - 设备 QML 运行目录 `/userdata/system/launcher/qml/` 已同步 `main.qml`、`HomePage.qml`、`ToolsPage.qml`；CI `52420923868` 全绿，Python 176 项 OK。
+
+## 2026-12-29 · 启动器六行重排与风格统一 + 后续计划收尾（tree 待提交）
+
+- 核实发现 Drift 行 `y=144` 与 VMPC 行 `y=144` 重叠；重排 6 行：Drummer(44) → RemoteFM1(86) → **Drift(128)** → Shuffle(170) → VMPC(212) → Padwolf(254)，统一 `height:40 / radius:8 / x:12 / width:296`，行间 2px 不重叠，提示文字上移至 `topMargin:32`。
+- QML 回归更新：`test_home_drift_row` 校验 Drift 紧接 RemoteFM1 下方且 6 行几何/边框/不重叠；`test_home_vmpc_row` 与新行序一致；`test_home_padwolf_row` 行高 44→40。**30 passed, 0 failed**。设备 `/userdata/system/launcher/qml/pages/HomePage.qml=1d98f514`。
+- 收尾：P0–P4 + LAN 免 token + S20 selfcheck 均完成；后续计划：P5 8h soak/发热与真机听感（用户参与）、AOT 扩展至全部 341 核心、336 目录项下载补全、FM-1 standalone SESSION 握手可选、三引擎互斥交互方式待用户拍板。

@@ -345,8 +345,23 @@ Item {
                    "Drift address must be bold and unelided")
             verify(dr.x + dr.width <= 280.5, "Drift right block overflows row")
             verify(dn.x + dn.width <= dr.x + 0.5, "Drift name overlaps address")
-            verify(rn.parent.y < dn.parent.y && dn.parent.y < sn.parent.y,
-                   "Drift must be the third row, between RemoteFM1 and ShuffleDrummer")
+            // Drift sits directly below RemoteFM1 with the same uniform gap.
+            compare(dn.parent.y, rn.parent.y + rn.parent.height + 2)
+            verify(dn.parent.y + dn.parent.height <= 320 - 24, "Drift row eats idle caption band")
+            // All six home rows share geometry and never overlap.
+            var names = ["drumName","remoteFmName","driftName","shName","vmpcName","padwolfName"]
+            var prev = null
+            for (var i = 0; i < names.length; i++) {
+                var row = findChild(hp, names[i]).parent
+                compare(row.x, 12)
+                compare(row.width, 296)
+                compare(row.height, 40)
+                compare(row.radius, 8)
+                compare(row.border.width, 1)
+                if (prev) verify(row.y >= prev.y + prev.height + 2,
+                                 "home rows overlap: " + names[i])
+                prev = row
+            }
             compare(dad.text, ":18099")
             hp.destroy(); wait(30)
         }
@@ -461,7 +476,7 @@ Item {
                    (pn.parent.y + pn.parent.height))
             // Same geometry as the other rows (5 rows share 320px now).
             compare(pn.parent.width, 296)
-            compare(pn.parent.height, 44)
+            compare(pn.parent.height, 40)
             verify(pr.x + pr.width <= 280.5, "padwolf right block overflows row")
             verify(pn.x + pn.width <= pr.x + 0.5, "padwolf name overlaps address")
             verify(pr.height > 20, "padwolf right block must stack two lines")
@@ -489,9 +504,9 @@ Item {
             var vn = findChild(hp, "vmpcName"), vr = findChild(hp, "vmpcRight")
             var dn = findChild(hp, "drumName"), sn = findChild(hp, "shName")
             verify(vn && vr && dn && sn, "vmpc row name/right-block must exist")
-            // VMPC sits directly below Drummer and above ShuffleDrummer.
+            // Six-row order: Drummer, RemoteFM1, Drift, ShuffleDrummer, VMPC, Padwolf.
             verify(dn.parent.y < vn.parent.y, "VMPC must be below Drummer")
-            verify(vn.parent.y < sn.parent.y, "VMPC must be above ShuffleDrummer")
+            verify(sn.parent.y < vn.parent.y, "VMPC must be below ShuffleDrummer")
             // Right block stays inside the 296px row; name must not collide.
             verify(vr.x + vr.width <= 280.5, "vmpc right block overflows row")
             verify(vn.x + vn.width <= vr.x + 0.5, "vmpc name overlaps address")

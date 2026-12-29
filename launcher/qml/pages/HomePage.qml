@@ -69,7 +69,7 @@ Item {
 
     Text {
         anchors.top: parent.top
-        anchors.topMargin: 36
+        anchors.topMargin: 32
         anchors.horizontalCenter: parent.horizontalCenter
         text: "点一项启用，再点停止"
         color: "#5c7484"
@@ -77,8 +77,8 @@ Item {
     }
 
     Rectangle {
-        x: 12; y: 48
-        width: 296; height: 44; radius: 8
+        x: 12; y: 44
+        width: 296; height: 40; radius: 8
         color: maD.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (drumStatus === "运行中"
@@ -133,8 +133,8 @@ Item {
     }
 
     Rectangle {
-        x: 12; y: 96
-        width: 296; height: 44; radius: 8
+        x: 12; y: 86
+        width: 296; height: 40; radius: 8
         color: maR.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (remoteFmStatus === "运行中"
@@ -189,8 +189,8 @@ Item {
     }
 
     Rectangle {
-        x: 12; y: 144
-        width: 296; height: 44; radius: 8
+        x: 12; y: 128
+        width: 296; height: 40; radius: 8
         color: maDrift.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (driftStatus === "运行中"
@@ -245,8 +245,8 @@ Item {
     }
 
     Rectangle {
-        x: 12; y: 192
-        width: 296; height: 44; radius: 8
+        x: 12; y: 170
+        width: 296; height: 40; radius: 8
         color: maSh.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (shuffleStatus === "运行中"
@@ -301,8 +301,8 @@ Item {
     }
 
     Rectangle {
-        x: 12; y: 144
-        width: 296; height: 44; radius: 8
+        x: 12; y: 212
+        width: 296; height: 40; radius: 8
         color: maV.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (vmpcStatus === "运行中"
@@ -357,8 +357,8 @@ Item {
     }
 
     Rectangle {
-        x: 12; y: 240
-        width: 296; height: 44; radius: 8
+        x: 12; y: 254
+        width: 296; height: 40; radius: 8
         color: maP.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (padwolfStatus === "运行中"
