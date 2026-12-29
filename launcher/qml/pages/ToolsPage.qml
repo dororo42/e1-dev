@@ -176,7 +176,7 @@ Item {
                 anchors.rightMargin: 16
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 2
-                width: Math.min(Math.max(rowState.implicitWidth, rowAddr.implicitWidth), 190)
+                width: Math.min(Math.max(rowState.implicitWidth, rowAddr.implicitWidth), 200)
                 Text {
                     id: rowState
                     objectName: "rowState"

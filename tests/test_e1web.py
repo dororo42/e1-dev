@@ -774,6 +774,9 @@ class CmdDeadlineContractTests(unittest.TestCase):
         self.assertIn("grep -cF", selfcheck)
         self.assertIn("grep -cF", install)
         self.assertNotIn("grep -qF 'e1-midi-shim.js'", selfcheck)
+        self.assertIn("S20 drift_stack", selfcheck)
+        self.assertIn("/api/drift)", selfcheck)
+        self.assertIn("aud_*.mp3", selfcheck)
 
     def test_deploy_webroot_is_gitbash_safe_in_both_modes(self):
         text = (REPO / "experiments" / "e1rs" / "deploy-webroot.sh").read_text()

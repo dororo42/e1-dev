@@ -19,6 +19,7 @@
 #   S08 drum_pads_conf      S18 pwa_files
 #   S09 midi_map_0_15       S19 webroot
 #   S10 launcher_running
+#   S20 drift_stack
 set -u
 PATH=/usr/sbin:/sbin:/usr/bin:/bin:${PATH:-}
 export PATH
@@ -467,6 +468,39 @@ else
         bad S19 webroot "files=$nf missing:$miss" \
             "从备份恢复 webroot；不要用单文件 index.html 覆盖整个目录；只补 shim 接线用 MODE=shim-only sh experiments/e1rs/deploy-webroot.sh"
     fi
+fi
+
+# ---- S20 drift stack ------------------------------------------------------
+# Read-only integrity of the parallel Drift ambient mixer: binary, web UI,
+# catalog, 31 upstream audio segments, control/API wiring and LAN read endpoint.
+DRIFT_DIR=${E1_DRIFT_DIR:-/mnt/sdcard/e1-linux/drift}
+DRIFT_WEB=${E1_DRIFT_WEB_DIR:-$DRIFT_DIR/web}
+DRIFT_AUDIO=${E1_DRIFT_AUDIO_DIR:-$DRIFT_DIR/audio}
+DRIFT_BIN=${E1_DRIFT_BIN:-$BASE/drift/driftd}
+PORT_DRIFT=${E1_DRIFT_PORT:-18099}
+miss=
+[ -x "$DRIFT_BIN" ]                   || miss="$miss bin"
+[ -s "$DRIFT_WEB/index.html" ]        || miss="$miss index.html"
+[ -s "$DRIFT_WEB/catalog.json" ]      || miss="$miss catalog.json"
+[ -x "$BASE/driftctl.sh" ]            || miss="$miss driftctl.sh"
+if [ -s "$BASE/api.sh" ]; then
+    grep -q '/api/drift)' "$BASE/api.sh" || miss="$miss api_drift"
+else
+    miss="$miss api.sh"
+fi
+na=$(find "$DRIFT_AUDIO" -name 'aud_*.mp3' 2>/dev/null | wc -l | tr -d ' ')
+[ "$na" -ge 31 ]                      || miss="$miss audio_lt_31"
+# LAN control must not reintroduce URL token stashing (no QR needed).
+if [ -s "$DRIFT_WEB/index.html" ] && grep -q 'e1tok=' "$DRIFT_WEB/index.html"; then
+    miss="$miss token_stash"
+fi
+dhdr=$(wget -q -T 3 -S -O /dev/null "http://127.0.0.1:$PORT_DRIFT/status" 2>&1 || :)
+printf '%s' "$dhdr" | grep -q 'HTTP/1.1 200' || miss="$miss http_status"
+if [ -z "$miss" ]; then
+    ok S20 drift_stack "bin+web+ctl+api+audio=$na+lan200"
+else
+    bad S20 drift_stack "missing:$miss" \
+        "sh $BASE/driftctl.sh start；从 CI e1-drift-package 重部署 driftd/web/audio"
 fi
 
 # ---- summary --------------------------------------------------------------
