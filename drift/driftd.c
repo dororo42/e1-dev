@@ -311,7 +311,7 @@ static int g_output_speaker = 1;
 static int g_muted;
 static long long g_timer_end_ms;     /* 0 = off; CLOCK_MONOTONIC based */
 static unsigned g_xruns;
-static unsigned g_slow, g_max_us, g_alsa_short, g_alsa_eagain, g_alsa_recov;
+static unsigned g_slow, g_max_us, g_alsa_short, g_alsa_eagain, g_alsa_recov, g_blocks;
 static size_t g_cache_bytes;
 static uint32_t g_state_v = 1;
 static pthread_mutex_t g_cmd_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -385,6 +385,20 @@ static int layer_free(void)
     for (i = 0; i < MAX_LAYERS; i++) if (!g_layer[i].used) return i;
     return -1;
 }
+/* Fade-in must finish no later than the segment's crossfade start; otherwise
+ * L->pos runs past seg->frames and seg_frame() returns silence for the rest of
+ * the fade-in (audible gaps/clicks on short segments). */
+static long fadein_len(Seg *s)
+{
+    long f = ms_to_frames(FADE_IN_MS);
+    if (s && s->frames > 0) {
+        size_t len = (size_t)s->frames;
+        size_t cf = (size_t)ms_to_frames(CROSSFADE_MS);
+        size_t start = len / 2 < len - cf ? len - cf : len / 2;
+        if ((size_t)f > start) f = (long)start;
+    }
+    return f > 0 ? f : 1;
+}
 static void layer_setup(Layer *L, const SoundDef *sd, const VarDef *var, float vol)
 {
     memset(L, 0, sizeof *L);
@@ -393,7 +407,7 @@ static void layer_setup(Layer *L, const SoundDef *sd, const VarDef *var, float v
     L->sd = sd; L->var = var;
     L->vol = L->vol_target = vol;
     L->state = L_FADEIN;
-    L->fin_len = ms_to_frames(FADE_IN_MS);
+    L->fin_len = fadein_len(L->cur_s);
     L->fout_len = ms_to_frames(REMOVE_FADE_MS);
     L->cur = pick_next(sd, -1);
     L->cur_s = seg_get(sd, L->cur);
@@ -575,7 +589,7 @@ static void layer_step(Layer *L, long long n, float *acc, int gap_mode)
                 } while (sg && sg->failed && ++t < 4);
                 L->cur = cand; L->prev_seg = cand;
                 L->cur_s = sg;
-                L->pos = 0; L->state = L_FADEIN; L->phase = 0;
+                L->pos = 0; L->fin_len = fadein_len(L->cur_s); L->state = L_FADEIN; L->phase = 0;
             }
             continue;
         }
@@ -608,7 +622,7 @@ static void layer_step(Layer *L, long long n, float *acc, int gap_mode)
                 seg_unmap(L->cur_s);
                 L->cur = L->nxt; L->prev_seg = L->cur;
                 L->cur_s = L->nxt_s; L->nxt_s = NULL;
-                L->pos = L->phase; L->state = L_PLAY; L->phase = 0;
+                L->pos = L->phase; L->fin_len = fadein_len(L->cur_s); L->state = L_PLAY; L->phase = 0;
             }
         } else {
             acc[2*i] += a_l * L->vol; acc[2*i+1] += a_r * L->vol;
@@ -669,6 +683,7 @@ static void *audio_thread(void *arg)
     eq_recalc();
     while (g_run) {
         struct timespec t0, t1;
+        g_blocks++;
         unsigned long long dt;
         int i, li;
         clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -693,13 +708,18 @@ static void *audio_thread(void *arg)
             }
         }
         clock_gettime(CLOCK_MONOTONIC, &t1);
-        dt = (unsigned long long)(t1.tv_sec - t0.tv_sec) * 1000000ULL
-           + (unsigned long long)(t1.tv_nsec - t0.tv_nsec) / 1000ULL;
+        {
+            long long ds = t1.tv_sec - t0.tv_sec, dns = t1.tv_nsec - t0.tv_nsec;
+            if (dns < 0) { ds--; dns += 1000000000LL; }
+            dt = ds > 0 ? (unsigned long long)ds * 1000000ULL
+                        + (unsigned long long)dns / 1000ULL : 0;
+        }
         if (dt > g_max_us) g_max_us = (unsigned)dt;
         if (dt > 20000) g_slow++;
         {
             snd_pcm_sframes_t rc;
-            if (snd_pcm_wait(g_pcm, 100) <= 0) g_alsa_short++;
+            if (snd_pcm_avail_update(g_pcm) < (snd_pcm_sframes_t)PERIOD &&
+                snd_pcm_wait(g_pcm, 100) <= 0) g_alsa_short++;
             rc = snd_pcm_writei(g_pcm, out, PERIOD);
             if (rc == -EAGAIN) { g_alsa_eagain++; }
             else if (rc == -EPIPE) { g_xruns++; snd_pcm_prepare(g_pcm); }
@@ -793,10 +813,10 @@ static void status_json(void)
     p += snprintf(p, (size_t)(end - p),
         "{\"v\":%u,\"muted\":%d,\"output\":\"%s\",\"eq\":{\"low\":%d,\"mid\":%d,\"high\":%d},"
         "\"xruns\":%u,\"cache_bytes\":%zu,\"max_us\":%u,\"slow\":%u,"
-        "\"alsa_short\":%u,\"alsa_eagain\":%u,\"alsa_recov\":%u,\"layers\":[",
+        "\"alsa_short\":%u,\"alsa_eagain\":%u,\"alsa_recov\":%u,\"blocks\":%u,\"layers\":[",
         g_state_v, g_muted, g_output_speaker ? "speaker" : "phones",
         (int)g_eq[0], (int)g_eq[1], (int)g_eq[2], g_xruns, g_cache_bytes,
-        g_max_us, g_slow, g_alsa_short, g_alsa_eagain, g_alsa_recov);
+        g_max_us, g_slow, g_alsa_short, g_alsa_eagain, g_alsa_recov, g_blocks);
     if (g_timer_end_ms) {
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
         rem = g_timer_end_ms - ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
@@ -808,7 +828,10 @@ static void status_json(void)
         if (!L->used) continue;
         playing++;
         if (L->rms_n) {
-            L->rms = (float)sqrt(L->rms_acc / L->rms_n) / 32768.0f;
+            /* Peak-hold VU with gentle decay so a poll landing in a brief gap
+             * does not read zero for an audible layer. */
+            float cur = (float)sqrt(L->rms_acc / L->rms_n) / 32768.0f;
+            L->rms = cur > L->rms ? cur : L->rms * 0.85f;
             L->rms_acc = 0; L->rms_n = 0;
         }
         p += snprintf(p, (size_t)(end - p),

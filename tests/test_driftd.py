@@ -172,7 +172,7 @@ class TestDriftd(unittest.TestCase):
             if layers and layers[0].get("rms", 0) > 0:
                 break
             time.sleep(0.2)
-        self.assertGreater(layers[0]["rms"], 0)         # sine fixture is audible
+        self.assertGreater(layers[0]["rms"], 0, "status=" + json.dumps(self.status()))
 
         st, _ = self.post("vol=rain&v=0.9")
         self.assertEqual(st, 200)
