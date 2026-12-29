@@ -165,6 +165,13 @@ class TestDriftd(unittest.TestCase):
             time.sleep(0.2)
         self.assertEqual(len(layers), 1)
         self.assertEqual(layers[0]["id"], "rain")
+        # rms is a per-poll window; poll until the sine fixture is audible.
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            layers = self.status()["layers"]
+            if layers and layers[0].get("rms", 0) > 0:
+                break
+            time.sleep(0.2)
         self.assertGreater(layers[0]["rms"], 0)         # sine fixture is audible
 
         st, _ = self.post("vol=rain&v=0.9")

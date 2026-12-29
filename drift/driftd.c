@@ -25,6 +25,7 @@
 #include <ifaddrs.h>
 #include <pthread.h>
 #include <poll.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -255,7 +256,7 @@ static Seg *seg_get(const SoundDef *sd, int seg)
     pthread_mutex_unlock(&g_seg_lock);
     return s;
 }
-/* mmap on demand; called from the RT thread only after ready is set. */
+/* mmap on demand; called from the HTTP thread after decode, or as fallback. */
 static int seg_map(Seg *s)
 {
     char raw[640];
@@ -310,6 +311,7 @@ static int g_output_speaker = 1;
 static int g_muted;
 static long long g_timer_end_ms;     /* 0 = off; CLOCK_MONOTONIC based */
 static unsigned g_xruns;
+static unsigned g_slow, g_max_us, g_alsa_short, g_alsa_eagain, g_alsa_recov;
 static size_t g_cache_bytes;
 static uint32_t g_state_v = 1;
 static pthread_mutex_t g_cmd_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -405,7 +407,11 @@ static void decode_sound_segments(const SoundDef *sd)
     for (s = 0; s < sd->segments; s++) {
         Seg *sg = seg_get(sd, s);
         if (sg && sg->failed) continue;
-        decode_segment(sd, s);
+        if (decode_segment(sd, s)) {
+            /* OPT-01: map segments on the HTTP thread so the RT audio thread
+             * never blocks on open/mmap/madvise during a segment switch. */
+            (void)seg_map(seg_get(sd, s));
+        }
     }
 }
 
@@ -662,7 +668,10 @@ static void *audio_thread(void *arg)
     (void)arg;
     eq_recalc();
     while (g_run) {
+        struct timespec t0, t1;
+        unsigned long long dt;
         int i, li;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
         memset(acc, 0, sizeof acc);
         for (li = 0; li < MAX_LAYERS; li++)
             if (g_layer[li].used) layer_step(&g_layer[li], PERIOD, acc, 0);
@@ -683,10 +692,18 @@ static void *audio_thread(void *arg)
                 out[2*i+1] = g_muted ? 0 : (int16_t)r;
             }
         }
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        dt = (unsigned long long)(t1.tv_sec - t0.tv_sec) * 1000000ULL
+           + (unsigned long long)(t1.tv_nsec - t0.tv_nsec) / 1000ULL;
+        if (dt > g_max_us) g_max_us = (unsigned)dt;
+        if (dt > 20000) g_slow++;
         {
-            snd_pcm_sframes_t rc = snd_pcm_writei(g_pcm, out, PERIOD);
-            if (rc == -EPIPE) { g_xruns++; snd_pcm_prepare(g_pcm); }
-            else if (rc < 0 && rc != -EAGAIN) { g_xruns++; snd_pcm_recover(g_pcm, (int)rc, 1); }
+            snd_pcm_sframes_t rc;
+            if (snd_pcm_wait(g_pcm, 100) <= 0) g_alsa_short++;
+            rc = snd_pcm_writei(g_pcm, out, PERIOD);
+            if (rc == -EAGAIN) { g_alsa_eagain++; }
+            else if (rc == -EPIPE) { g_xruns++; snd_pcm_prepare(g_pcm); }
+            else if (rc < 0) { g_xruns++; g_alsa_recov++; snd_pcm_recover(g_pcm, (int)rc, 1); }
         }
         /* apply queued commands between blocks (never mid-render) */
         pthread_mutex_lock(&g_cmd_lock);
@@ -775,9 +792,11 @@ static void status_json(void)
     long long rem = -1;
     p += snprintf(p, (size_t)(end - p),
         "{\"v\":%u,\"muted\":%d,\"output\":\"%s\",\"eq\":{\"low\":%d,\"mid\":%d,\"high\":%d},"
-        "\"xruns\":%u,\"cache_bytes\":%zu,\"layers\":[",
+        "\"xruns\":%u,\"cache_bytes\":%zu,\"max_us\":%u,\"slow\":%u,"
+        "\"alsa_short\":%u,\"alsa_eagain\":%u,\"alsa_recov\":%u,\"layers\":[",
         g_state_v, g_muted, g_output_speaker ? "speaker" : "phones",
-        (int)g_eq[0], (int)g_eq[1], (int)g_eq[2], g_xruns, g_cache_bytes);
+        (int)g_eq[0], (int)g_eq[1], (int)g_eq[2], g_xruns, g_cache_bytes,
+        g_max_us, g_slow, g_alsa_short, g_alsa_eagain, g_alsa_recov);
     if (g_timer_end_ms) {
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
         rem = g_timer_end_ms - ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
@@ -1086,16 +1105,41 @@ int main(void)
     if (!g_token[0]) { fprintf(stderr, "driftd: no token\n"); return 1; }
     mkdir(cache_dir(), 0755);
     g_eq[0] = 4; g_eq[2] = -3;   /* SPEAKER factory curve */
+    /* Match e1_core's proven loopback profile: non-blocking, 4096 period,
+     * 16384 frames (341 ms) buffer, SCHED_FIFO audio thread.  The old
+     * snd_pcm_set_params(200 ms, blocking) gave period=2400/buffer=9600 and
+     * caused audible stutter/distortion under CPU contention. */
     if (snd_pcm_open(&g_pcm, pcm_dev && *pcm_dev ? pcm_dev : "hw:7,0,0",
-                     SND_PCM_STREAM_PLAYBACK, 0) < 0) {
+                     SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) < 0) {
         fprintf(stderr, "driftd: cannot open %s (is e1-remotefm1 running?)\n",
                 pcm_dev && *pcm_dev ? pcm_dev : "hw:7,0,0");
         return 1;
     }
-    if (snd_pcm_set_params(g_pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
-                           CH, SR, 1, 200000) != 0) {
-        fprintf(stderr, "driftd: set_params failed\n");
-        return 1;
+    {
+        snd_pcm_hw_params_t *hw;
+        snd_pcm_sw_params_t *sw;
+        unsigned int rate = SR;
+        snd_pcm_uframes_t period = 4096, buffer = 16384;
+        snd_pcm_hw_params_alloca(&hw);
+        snd_pcm_sw_params_alloca(&sw);
+        if (snd_pcm_hw_params_any(g_pcm, hw) < 0 ||
+            snd_pcm_hw_params_set_access(g_pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED) < 0 ||
+            snd_pcm_hw_params_set_format(g_pcm, hw, SND_PCM_FORMAT_S16_LE) < 0 ||
+            snd_pcm_hw_params_set_channels(g_pcm, hw, CH) < 0 ||
+            snd_pcm_hw_params_set_rate_near(g_pcm, hw, &rate, 0) < 0 ||
+            snd_pcm_hw_params_set_period_size_near(g_pcm, hw, &period, 0) < 0 ||
+            snd_pcm_hw_params_set_buffer_size_near(g_pcm, hw, &buffer) < 0 ||
+            snd_pcm_hw_params(g_pcm, hw) < 0) {
+            fprintf(stderr, "driftd: hw_params failed\n");
+            return 1;
+        }
+        if (snd_pcm_sw_params_current(g_pcm, sw) == 0) {
+            snd_pcm_sw_params_set_avail_min(g_pcm, sw, PERIOD);
+            snd_pcm_sw_params_set_start_threshold(g_pcm, sw, period);
+            (void)snd_pcm_sw_params(g_pcm, sw);
+        }
+        fprintf(stderr, "driftd: alsa rate=%u period=%lu buffer=%lu\n",
+                rate, (unsigned long)period, (unsigned long)buffer);
     }
     {
         /* prefill so the first rendered block never starts against an
@@ -1104,11 +1148,24 @@ int main(void)
         int k;
         memset(sil, 0, sizeof sil);
         for (k = 0; k < NPERIODS; k++)
-            if (snd_pcm_writei(g_pcm, sil, PERIOD) < 0) break;
+            if (snd_pcm_writei(g_pcm, sil, PERIOD) < -1000) break;
     }
     {
         pthread_t t;
-        if (pthread_create(&t, NULL, audio_thread, NULL) != 0) return 1;
+        pthread_attr_t at;
+        struct sched_param sp;
+        pthread_attr_init(&at);
+        memset(&sp, 0, sizeof sp);
+        sp.sched_priority = 20;
+        if (pthread_attr_setschedpolicy(&at, SCHED_FIFO) == 0 &&
+            pthread_attr_setschedparam(&at, &sp) == 0) {
+            /* best effort: falls back to normal scheduling if unprivileged */
+        } else {
+            pthread_attr_destroy(&at);
+            pthread_attr_init(&at);
+        }
+        if (pthread_create(&t, &at, audio_thread, NULL) != 0) return 1;
+        pthread_attr_destroy(&at);
         pthread_detach(t);
     }
     srv = socket(AF_INET, SOCK_STREAM, 0);
