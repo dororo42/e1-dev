@@ -2810,3 +2810,10 @@ sh: write error: Device or resource busy
 - **P4 启动器入口**：`e1web/api.sh` 新增 `/api/drift`（鉴权门 + `driftctl.sh` status/start/stop；`dget` 按空格拆行解析单行输出，默认端口 18099）；`launcher/install/targets.conf` 增加 `driftctl.sh` 与 `drift/web/*`；`HomePage.qml` 新增 Drift 行（y=144，`:18099`）、`main.qml` 新增 `driftGet/driftToggle` 与 8s 轮询绑定。
 - 真机 `/api/drift` status/stop/start 均正确；双向互斥复验：start drift → rfm 停止，start rfm → drift 停止。设备已部署 `api.sh`、`remotefmctl.sh`、`driftctl.sh`、`driftd=66c0c1d5`。
 - QML 本地回归 `tst_swipe.qml` 28 passed（1 项既有 FTP 字体宽度断言失败，与 Drift 无关）；CI `52398555106` 三 job 全绿，Python 176 项 OK。
+
+## 2026-12-28 · drift LAN 操控对齐 drummed（免 token/二维码）+ 启动器样式校验（tree 82fb560）
+
+- 回答用户「为何需要二维码」：原设计 driftd 直连 18099 强制 token，手机必须带 `?token=` 才能打开，二维码仅为免手输 token 的便利手段；按用户要求改为与 drummed 一致——局域网免 token 网页操控，二维码不再需要（P5 该项关闭）。
+- `drift/driftd.c`：GET 免 token；POST 采用 drummed 同款同源写门 `lan_write_ok()`（`X-E1-Request: 1` + `Host` 端口/本机 IPv4 校验 + `Origin`/`Sec-Fetch-Site` 校验，使用 `getifaddrs()`）；顺手修复 `GET /` 404（路径判空格误判）与 `g_web_dir` 无默认值（设备侧 `index.html` 404）。`drift/web/index.html` 去掉 `?token=`→cookie 逻辑。
+- 校验：`tests/test_driftd.py` 更新 LAN 免 token 与 CSRF/Origin/跨站门；`launcher/tests/tst_swipe.qml` 新增 `test_home_drift_row()`（Drift 行与 RemoteFM1 行几何/字体/地址层级/顺序一致，`:18099`）；`main.qml` 的 `driftGetting`/`remoteFmGetting` 改显式 `win.*` 写入。本地 QML 回归 29 passed（1 项既有 FTP 字体宽度失败），协议测试 7/7。
+- 真机 `driftd=b422f04b`：无 token `GET /`,`/status`,`/catalog.json` 均 200；POST 缺 `X-E1-Request` 或跨站 Origin 均 403；同源 `add=rain` 200、`xruns=0`。CI `52407298613`、`52410638389` 全绿。
