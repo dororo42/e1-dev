@@ -2817,3 +2817,9 @@ sh: write error: Device or resource busy
 - `drift/driftd.c`：GET 免 token；POST 采用 drummed 同款同源写门 `lan_write_ok()`（`X-E1-Request: 1` + `Host` 端口/本机 IPv4 校验 + `Origin`/`Sec-Fetch-Site` 校验，使用 `getifaddrs()`）；顺手修复 `GET /` 404（路径判空格误判）与 `g_web_dir` 无默认值（设备侧 `index.html` 404）。`drift/web/index.html` 去掉 `?token=`→cookie 逻辑。
 - 校验：`tests/test_driftd.py` 更新 LAN 免 token 与 CSRF/Origin/跨站门；`launcher/tests/tst_swipe.qml` 新增 `test_home_drift_row()`（Drift 行与 RemoteFM1 行几何/字体/地址层级/顺序一致，`:18099`）；`main.qml` 的 `driftGetting`/`remoteFmGetting` 改显式 `win.*` 写入。本地 QML 回归 29 passed（1 项既有 FTP 字体宽度失败），协议测试 7/7。
 - 真机 `driftd=b422f04b`：无 token `GET /`,`/status`,`/catalog.json` 均 200；POST 缺 `X-E1-Request` 或跨站 Origin 均 403；同源 `add=rain` 200、`xruns=0`。CI `52407298613`、`52410638389` 全绿。
+
+## 2026-12-29 · FTP 字体宽度断言修复 + S20 drift_stack selfcheck（tree ef03556）
+
+- `test_tools_ftp_address_fits` 失败根因：ToolsPage `rowRight` 宽度上限 190px，而宿主字体下粗体 17px `192.168.2.194:2121` 实际宽 191.75px；将上限调至 200px（`rr.x+rr.width=280≤280.5` 仍满足不溢出），QML 回归 **30 passed, 0 failed**。
+- `e1web/selfcheck.sh` 新增 **S20 drift_stack**（只读）：校验 driftd 可执行、web index/catalog、driftctl.sh、api.sh `/api/drift)`、31 段 `aud_*.mp3`、无 `e1tok=` token 残留、18099 `/status` 200（LAN 免 token，不打印 token）；真机 `S20:pass bin+web+ctl+api+audio=31+lan200`，JSON 与文本模式均正常（其余 4 项 FAIL 为已停的 e1rs 引擎，与 drift 无关）。
+- 设备 QML 运行目录 `/userdata/system/launcher/qml/` 已同步 `main.qml`、`HomePage.qml`、`ToolsPage.qml`；CI `52420923868` 全绿，Python 176 项 OK。
