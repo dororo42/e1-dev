@@ -184,7 +184,7 @@ static void e1_sha256_block(uint32_t h[8], const uint8_t p[64])
     h[0] += a; h[1] += b; h[2] += c; h[3] += d;
     h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
 }
-static void e1_sha256_hex(const uint8_t *data, size_t len, char hex[65])
+void e1_sha256_hex(const uint8_t *data, size_t len, char hex[65])
 {
     uint32_t h[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
                      0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
@@ -750,11 +750,21 @@ static void save_flash_async(void)
 }
 static void save_flash(void)
 {
+    char tmp[640];
+    FILE *f;
+    int wok, cok;
     if (!g_flash_size || !g_flash_path[0]) return;
     uint32_t ptr = C0(F_FLASH);
     if (!ptr || !in_mem(ptr, g_flash_size)) return;
-    FILE *f = fopen(g_flash_path, "wb");
-    if (f) { (void)fwrite(memp(NULL) + ptr, 1, g_flash_size, f); fclose(f); }
+    /* P2-10: atomic replace so a short/failed write never truncates the
+     * persisted flash image (the old complete file stays intact). */
+    snprintf(tmp, sizeof tmp, "%s.tmp.%ld", g_flash_path, (long)getpid());
+    f = fopen(tmp, "wb");
+    if (!f) return;
+    wok = fwrite(memp(NULL) + ptr, 1, g_flash_size, f) == g_flash_size;
+    cok = fclose(f) == 0;
+    if (wok && cok && rename(tmp, g_flash_path) == 0) return;
+    unlink(tmp);
 }
 
 static void *core_thread(void *arg)

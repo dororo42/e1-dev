@@ -28,14 +28,18 @@ die() { printf 'error=%s\n' "$1"; exit 1; }
 pid() { sed -n '1p' "$PIDF" 2>/dev/null | tr -d ' \r\n'; }
 alive() {
     p=$(pid)
-    [ -n "$p" ] && kill -0 "$p" 2>/dev/null || return 1
+    # P2-04: numeric + /proc cmdline ownership check before signalling anything
+    case "$p" in ''|*[!0-9]*) return 1 ;; esac
+    kill -0 "$p" 2>/dev/null || return 1
     tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q driftd
 }
 
 case "${1:-status}" in
     stop)
         p=$(pid)
-        if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+        case "$p" in ''|*[!0-9]*) p= ;; esac
+        if [ -n "$p" ] && kill -0 "$p" 2>/dev/null \
+           && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q driftd; then
             kill -TERM "$p" 2>/dev/null || :
             i=0
             while kill -0 "$p" 2>/dev/null && [ $i -lt 30 ]; do sleep 0.2; i=$((i+1)); done

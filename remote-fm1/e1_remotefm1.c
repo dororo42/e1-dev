@@ -287,6 +287,17 @@ static int write_all(int fd, const char *p, size_t n)
     return 0;
 }
 
+/* P2-06: one owner for client fd + buffer teardown; prevents SSE buf leaks. */
+static void client_close(int i)
+{
+    client_t *c = &g_clients[i];
+    if (c->fd >= 0) close(c->fd);
+    c->fd = -1;
+    free(c->buf);
+    c->buf = NULL;
+    c->cap = c->len = 0;
+    c->sse = 0;
+}
 static void broadcast_tiles(void)
 {
     char hdr[64];
@@ -299,8 +310,7 @@ static void broadcast_tiles(void)
         if (write_all(g_clients[i].fd, hdr, hlen) ||
             write_all(g_clients[i].fd, g_tiles_hex, g_tiles_len) ||
             write_all(g_clients[i].fd, "\n\n", 2)) {
-            close(g_clients[i].fd);
-            g_clients[i].fd = -1;
+            client_close(i);
         }
     }
 }
@@ -390,8 +400,9 @@ static int write_atomic(const char *name, const uint8_t *data, size_t n)
     sprintf(tmp, "%s.%d", path, (int)getpid());
     f = fopen(tmp, "wb");
     if (f) {
-        ok = fwrite(data, 1, n, f) == n;
-        ok = ok && fclose(f) == 0;
+        int wok = fwrite(data, 1, n, f) == n;
+        int cok = fclose(f) == 0;              /* P2-07: never leak fd on short write */
+        ok = wok && cok;
         if (ok) ok = rename(tmp, path) == 0;
         if (!ok) unlink(tmp);
     }
@@ -400,27 +411,91 @@ static int write_atomic(const char *name, const uint8_t *data, size_t n)
     return ok;
 }
 static int fw_select(const char *id);
-/* Shared firmware install: atomic write + .meta + hot-reload if active. */
+static int fw_select_core(const char *id);
+void e1_sha256_hex(const uint8_t *data, size_t len, char hex[65]);
+/* P2-09: escape untrusted metadata before embedding in .meta JSON. */
+static void json_esc(const char *s, char *out, size_t cap)
+{
+    size_t o = 0;
+    if (!s) s = "";
+    for (; *s && o + 7 < cap; s++) {
+        unsigned char ch = (unsigned char)*s;
+        if (ch == '"' || ch == '\\') { out[o++] = '\\'; out[o++] = (char)ch; }
+        else if (ch < 32) o += (size_t)snprintf(out + o, cap - o, "\\u%04x", ch);
+        else out[o++] = (char)ch;
+    }
+    out[o] = 0;
+}
+/* Shared firmware install: staged write + SHA check + rollback on reload failure. */
 static int install_fw_bytes(const char *id, const char *fmt, const char *ver,
                             const char *sha, const uint8_t *buf, size_t n,
                             char *out_name, size_t out_cap)
 {
-    char name[320], mp[320], meta[320];
+    char name[320], mp[320], meta[640], got[65], vesc[128], shesc[160];
+    char *pname, *pbak, *pstage;
+    FILE *sf;
+    int active, have_bak = 0;
     if (!safe_id(id) || n <= 8 || n > 15u * 1024u * 1024u) return 0;
-    if (strcmp(fmt, "fwsc") != 0) fmt = "rfm1";
+    if (strcmp(fmt, "fwsc") != 0) {
+        fmt = "rfm1";
+        if (memcmp(buf, "\0asm", 4) != 0) return 0;   /* reject invalid wasm */
+    }
+    if (sha && sha[0]) {                              /* verify declared SHA-256 */
+        size_t i, sl = strlen(sha);
+        if (sl != 64) return 0;
+        for (i = 0; i < sl; i++) if (!isxdigit((unsigned char)sha[i])) return 0;
+        e1_sha256_hex(buf, n, got);
+        if (strcasecmp(sha, got) != 0) return 0;
+    }
     snprintf(name, sizeof name, "fw/%s.%s", id, fmt);
-    if (!write_atomic(name, buf, n)) return 0;
+    pname = join_path(name);
+    {
+        char bname[360], sname[360];
+        snprintf(bname, sizeof bname, "%s.bak", name);
+        snprintf(sname, sizeof sname, "%s.stage", name);
+        pbak = join_path(bname);
+        pstage = join_path(sname);
+    }
+    if (!pname || !pbak || !pstage) { free(pname); free(pbak); free(pstage); return 0; }
+    active = (strcmp(id, g_fw_id) == 0 && strcmp(fmt, "rfm1") == 0);
+    sf = fopen(pstage, "wb");
+    if (!sf) { free(pname); free(pbak); free(pstage); return 0; }
+    {
+        int wok = fwrite(buf, 1, n, sf) == n;
+        int cok = fclose(sf) == 0;
+        if (!wok || !cok) { unlink(pstage); free(pname); free(pbak); free(pstage); return 0; }
+    }
+    if (active) {
+        /* Keep the known-good core file so a failed reload can restore it. */
+        unlink(pbak);
+        if (access(pname, R_OK) == 0 && rename(pname, pbak) == 0) have_bak = 1;
+        if (!have_bak) { unlink(pstage); free(pname); free(pbak); free(pstage); return 0; }
+    }
+    if (rename(pstage, pname) != 0) {
+        if (have_bak) rename(pbak, pname);
+        unlink(pstage); free(pname); free(pbak); free(pstage); return 0;
+    }
+    if (active && !fw_select_core(id)) {
+        /* P1-04: bad update must not leave the active core broken. */
+        unlink(pname);
+        rename(pbak, pname);
+        (void)fw_select(id);
+        free(pname); free(pbak); free(pstage);
+        return 0;
+    }
+    if (have_bak) unlink(pbak);
+    free(pname); free(pbak); free(pstage);
     invalidate_lib_stats();   /* installed count must be fresh on next GET /library */
     if (out_name) snprintf(out_name, out_cap, "%s", name);
     if (ver && ver[0]) {
         snprintf(mp, sizeof mp, "fw/%s.meta", id);
+        json_esc(ver, vesc, sizeof vesc);
+        json_esc(sha ? sha : "", shesc, sizeof shesc);
         snprintf(meta, sizeof meta,
                  "{\"id\":\"%s\",\"version\":\"%s\",\"sha256\":\"%s\",\"bytes\":%zu}\n",
-                 id, ver, sha ? sha : "", n);
+                 id, vesc, shesc, n);
         (void)write_atomic(mp, (const uint8_t *)meta, strlen(meta));
     }
-    if (strcmp(id, g_fw_id) == 0 && strcmp(fmt, "rfm1") == 0)
-        (void)fw_select(id);
     return 1;
 }
 
@@ -502,7 +577,7 @@ static void favorite_set(const char *id, int on)
         len += (size_t)snprintf(body + len, sizeof body - len, "%s\n", keep[i]);
     (void)write_atomic("favorites.txt", (const uint8_t *)body, len);
 }
-static int fw_select(const char *id)
+static int fw_select_core(const char *id)
 {
     char path[640], err[256] = "";
     if (!catalog_has_id(id)) return 0;
@@ -512,6 +587,16 @@ static int fw_select(const char *id)
             fprintf(stderr, "e1-remotefm1: core %s failed: %s (demo panel fallback)\n", id, err);
             g_core_mode = 0;
             e1_core_unload();
+            {
+                /* still populate demo panel state, but report failure to
+                 * install_fw_bytes() so a bad update rolls back (P1-04) */
+                snprintf(g_fw_id, sizeof g_fw_id, "%s", id);
+                snprintf(g_status, sizeof g_status, "FW %s", id);
+                theme_for_fw(g_fw_id);
+                draw_panel();
+                rfm_screen_invalidate(g_enc);
+                return 0;
+            }
         } else {
             g_core_mode = 1;
             g_core_writes = 0;
@@ -534,6 +619,13 @@ static int fw_select(const char *id)
     draw_panel();
     rfm_screen_invalidate(g_enc);
     fprintf(stderr, "e1-remotefm1: firmware=%s (demo panel)\n", id);
+    return 1;
+}
+static int fw_select(const char *id)
+{
+    /* Demo-panel fallback is allowed when the user picks a catalog-only core;
+     * install_fw_bytes() uses fw_select_core() to detect bad updates. */
+    (void)fw_select_core(id);
     return 1;
 }
 
@@ -1499,10 +1591,7 @@ int main(void)
     }
 
     if (midi_fd >= 0) close(midi_fd);
-    for (i = 0; i < MAX_CLIENTS; i++) {
-        if (g_clients[i].fd >= 0) close(g_clients[i].fd);
-        free(g_clients[i].buf);
-    }
+    for (i = 0; i < MAX_CLIENTS; i++) client_close(i);
     close(srv);
     e1_core_unload();
     free(g_catalog);

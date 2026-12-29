@@ -6,6 +6,7 @@ the status JSON shape.  Needs gcc + libasound2-dev + the fixture MP3."""
 import json
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
@@ -37,11 +38,21 @@ class TestDriftd(unittest.TestCase):
     def setUpClass(cls):
         cls.work = tempfile.mkdtemp(prefix="driftd-test.")
         binp = os.path.join(cls.work, "driftd")
-        subprocess.run(
-            ["gcc", "-O1", "-std=gnu11", "-I", os.path.join(ROOT, "drift/vendor"),
-             "-o", binp, os.path.join(ROOT, "drift/driftd.c"),
-             "-lasound", "-lm", "-lpthread"],
-            check=True, cwd=ROOT)
+        # OPT-04: sanitizer gate catches stack overflows in decode and HTTP parsing.
+        flags = ["-O1", "-g", "-std=gnu11", "-fsanitize=address,undefined",
+                 "-fno-omit-frame-pointer"]
+        try:
+            subprocess.run(
+                ["gcc"] + flags + ["-I", os.path.join(ROOT, "drift/vendor"),
+                 "-o", binp, os.path.join(ROOT, "drift/driftd.c"),
+                 "-lasound", "-lm", "-lpthread"],
+                check=True, cwd=ROOT, stderr=subprocess.PIPE)
+        except (OSError, subprocess.CalledProcessError):
+            subprocess.run(
+                ["gcc", "-O1", "-std=gnu11", "-I", os.path.join(ROOT, "drift/vendor"),
+                 "-o", binp, os.path.join(ROOT, "drift/driftd.c"),
+                 "-lasound", "-lm", "-lpthread"],
+                check=True, cwd=ROOT)
         cache = os.path.join(cls.work, "pcm")
         env = dict(os.environ)
         env.update({
@@ -50,6 +61,7 @@ class TestDriftd(unittest.TestCase):
             "E1_DRIFT_CACHE": cache,
             "E1_DRIFT_AUDIO": os.path.join(ROOT, "tests/fixtures/drift-audio"),
             "E1_DRIFT_WEB": os.path.join(ROOT, "drift/web"),
+            "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1",
         })
         cls.log = open(os.path.join(cls.work, "log"), "wb")
         cls.proc = subprocess.Popen([binp], env=env, stdout=cls.log, stderr=cls.log)
@@ -172,6 +184,42 @@ class TestDriftd(unittest.TestCase):
                 break
             time.sleep(0.2)
         self.assertEqual(self.status()["layers"], [])
+
+    def test_long_header_body_bounds(self):
+        """P0-02: a long header + max body must not overflow buf[4096] or kill driftd."""
+        hdr = (b"POST /event HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n" % PORT
+               + b"X-E1-Request: 1\r\nContent-Length: 1023\r\n"
+               + b"X-Pad: " + b"A" * 3400 + b"\r\n\r\n")
+        body = b"stop=1&" + b"x" * 1016
+        with socket.create_connection(("127.0.0.1", PORT), timeout=5) as s:
+            s.sendall(hdr + body)
+            try:
+                s.recv(256)
+            except OSError:
+                pass
+        # Server must survive and still answer /status.
+        st, _ = req("/status")
+        self.assertEqual(st, 200)
+
+    def test_readd_during_fadeout_and_preset_same_layer(self):
+        """P1-02: re-adding a fading layer and preset overlap must revive it."""
+        self.post("stop=1")
+        self.post("add=rain&vol=0.5")
+        deadline = time.time() + 4
+        while time.time() < deadline and not self.status()["layers"]:
+            time.sleep(0.1)
+        self.assertEqual([l["id"] for l in self.status()["layers"]], ["rain"])
+        self.post("remove=rain")
+        time.sleep(0.2)
+        self.post("add=rain&vol=0.7")
+        time.sleep(1.2)                         # past the 800 ms fade-out
+        self.assertEqual([l["id"] for l in self.status()["layers"]], ["rain"])
+        # Preset that contains rain while rain is active must keep rain alive.
+        self.post("preset=Hull Storm")
+        time.sleep(1.2)
+        ids = [l["id"] for l in self.status()["layers"]]
+        self.assertIn("rain", ids)
+        self.post("stop=1")
 
     def test_status_shape(self):
         d = self.status()

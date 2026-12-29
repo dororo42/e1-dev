@@ -189,8 +189,14 @@ static int decode_segment(const SoundDef *sd, int seg)
         return 0;
     }
     {
-        int16_t in[1024 * 2], out[2048];
+        /* rs_next() counts OUTPUT FRAMES: 1024 input frames at 160/147 can
+         * produce at most 1117 output frames, so 1152 frames (2304 int16)
+         * leaves headroom.  P0-01: the old out[2048] was 1024 frames while
+         * rs_next() was passed 2048 frames -> 360-byte stack overflow. */
+        enum { RS_IN_FRAMES = 1024, RS_OUT_FRAMES = 1152 };
+        int16_t in[RS_IN_FRAMES * 2], out[RS_OUT_FRAMES * 2];
         size_t n, got = 0;
+        int okout = 1;
         int passthrough = (mp.sampleRate == SR);
         if (!passthrough && mp.sampleRate != 44100) {
             /* 160/147 resampler only converts 44.1k; anything else would
@@ -202,17 +208,30 @@ static int decode_segment(const SoundDef *sd, int seg)
             unlink(tmp);
             return 0;
         }
-        while ((n = drmp3_read_pcm_frames_s16(&mp, 1024, in)) > 0) {
+        while ((n = drmp3_read_pcm_frames_s16(&mp, RS_IN_FRAMES, in)) > 0) {
             if (passthrough) {
-                if (fwrite(in, 4, n, f) != n) break;
+                if (fwrite(in, 4, n, f) != n) { okout = 0; break; }
             } else {
-                int no = rs_next(in, (int)n, out, 2048);
-                if (no > 0 && fwrite(out, 4, (size_t)no, f) != (size_t)no) break;
+                int no = rs_next(in, (int)n, out, RS_OUT_FRAMES);
+                if (no > 0 && fwrite(out, 4, (size_t)no, f) != (size_t)no) { okout = 0; break; }
             }
             got += n;
         }
-        fprintf(stderr, "driftd: decoded %zu/%zu pcm frames @%uHz -> %s\n",
-                got, total, mp.sampleRate, raw);
+        /* P2-02: never publish a truncated cache file on write/close failure. */
+        if (okout && fflush(f) == 0 && fclose(f) == 0) {
+            f = NULL;
+            if (rename(tmp, raw) == 0) {
+                fprintf(stderr, "driftd: decoded %zu/%zu pcm frames @%uHz -> %s\n",
+                        got, total, mp.sampleRate, raw);
+                drmp3_uninit(&mp);
+                rs_m = rs_k = 0; rs_pl = rs_pr = 0;
+                return cache_frame_count(raw) > 0;
+            }
+        }
+        if (f) fclose(f);
+        unlink(tmp);
+        drmp3_uninit(&mp);
+        return 0;
     }
     drmp3_uninit(&mp);
     fclose(f);
@@ -385,6 +404,15 @@ static void decode_sound_segments(const SoundDef *sd)
     }
 }
 
+/* P1-02: one transition into fade-out, always clearing respawn so stop /
+ * timer / preset really terminate FREQUENCY variants. */
+static void layer_begin_fadeout(Layer *L)
+{
+    if (!L->used || L->state == L_FADEOUT) return;
+    L->state = L_FADEOUT;
+    L->phase = 0;
+    L->respawn = 0;
+}
 static void cmd_add(const char *id, const char *variant, float vol)
 {
     const SoundDef *sd = cat_find(id);
@@ -394,12 +422,22 @@ static void cmd_add(const char *id, const char *variant, float vol)
     if (!sd) return;
     if (vol < 0) vol = 0;
     if (vol > 1) vol = 1;
-    if ((li = layer_find(id)) >= 0) {           /* re-add: update vol / variant */
-        g_layer[li].vol_target = vol;
+    if ((li = layer_find(id)) >= 0) {           /* re-add: update or revive */
+        Layer *L = &g_layer[li];
+        L->vol_target = vol;
         if (variant && variant[0] && sd->nvars) {
             int i;
             for (i = 0; i < sd->nvars; i++)
-                if (!strcmp(sd->vars[i].id, variant)) g_layer[li].var = &sd->vars[i];
+                if (!strcmp(sd->vars[i].id, variant)) L->var = &sd->vars[i];
+        }
+        if (L->state == L_FADEOUT || L->state == L_GAP) {
+            /* revive a layer that was fading out or waiting in a gap */
+            if (L->cur_s) seg_unmap(L->cur_s);
+            if (L->nxt_s) seg_unmap(L->nxt_s);
+            L->nxt_s = NULL;
+            L->respawn = 0; L->gap_left = 0;
+            L->state = L_FADEIN; L->phase = 0; L->pos = 0;
+            L->vol = 0;
         }
         return;
     }
@@ -436,18 +474,14 @@ static void cmd_add(const char *id, const char *variant, float vol)
 static void cmd_remove(const char *id)
 {
     int li = layer_find(id);
-    if (li >= 0 && g_layer[li].state != L_FADEOUT) {
-        g_layer[li].state = L_FADEOUT;
-        g_layer[li].phase = 0;
-    }
+    if (li >= 0) layer_begin_fadeout(&g_layer[li]);
 }
 static void cmd_preset(const char *name)
 {
     int i, k;
     for (i = 0; i < NPRESET; i++) {
         if (strcmp(PRESETS[i].name, name)) continue;
-        for (k = 0; k < MAX_LAYERS; k++)
-            if (g_layer[k].used && g_layer[k].state != L_FADEOUT) { g_layer[k].state = L_FADEOUT; g_layer[k].phase = 0; }
+        for (k = 0; k < MAX_LAYERS; k++) layer_begin_fadeout(&g_layer[k]);
         cmd_add(PRESETS[i].l1, PRESETS[i].v1, PRESETS[i].vol1);
         if (PRESETS[i].l2) cmd_add(PRESETS[i].l2, PRESETS[i].v2, PRESETS[i].vol2);
         return;
@@ -551,7 +585,7 @@ static void layer_step(Layer *L, long long n, float *acc, int gap_mode)
             goto bounds;
         }
         /* L_PLAY / L_XFADE */
-        seg_frame(L->cur_s, L->pos, &a_l, &a_r);
+        seg_frame(L->cur_s, L->pos + (L->state == L_XFADE ? L->phase : 0), &a_l, &a_r);
         if (L->state == L_XFADE) {
             float t = (float)L->phase / L->xlen;         /* 0..1 */
             float og = cosf(t * (float)M_PI * 0.5f), ig = sinf(t * (float)M_PI * 0.5f);
@@ -683,8 +717,7 @@ static void *audio_thread(void *arg)
             else if (!strcmp(c, "mute")) g_muted = atoi(a1);
             else if (!strcmp(c, "stop")) {
                 int k;
-                for (k = 0; k < MAX_LAYERS; k++)
-                    if (g_layer[k].used && g_layer[k].state != L_FADEOUT) { g_layer[k].state = L_FADEOUT; g_layer[k].phase = 0; }
+                for (k = 0; k < MAX_LAYERS; k++) layer_begin_fadeout(&g_layer[k]);
             }
             else if (!strcmp(c, "preset")) cmd_preset(a1);
             else if (!strcmp(c, "timer")) {
@@ -705,7 +738,9 @@ static void *audio_thread(void *arg)
             if (now >= g_timer_end_ms) {
                 int k, any = 0;
                 for (k = 0; k < MAX_LAYERS; k++)
-                    if (g_layer[k].used && g_layer[k].state != L_FADEOUT) { g_layer[k].state = L_FADEOUT; g_layer[k].phase = 0; any = 1; }
+                    if (g_layer[k].used && g_layer[k].state != L_FADEOUT) {
+                        layer_begin_fadeout(&g_layer[k]); any = 1;
+                    }
                 if (!any) g_timer_end_ms = 0;
             }
         }
@@ -892,9 +927,13 @@ static void url_decode(char *s)
 static void handle_client(int fd)
 {
     char buf[4096], method[8] = "", path[128] = "", body[1024] = "";
-    size_t len = 0;
+    size_t len = 0, hdr_len, body_len = 0, want = 0;
     ssize_t r;
     int is_post;
+    char *hend;
+    struct timeval tv = {5, 0};
+    /* P2-03: a stalled LAN client must not hold the single accept loop forever. */
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     buf[0] = 0;
     note_activity(fd);
     while (len < sizeof buf - 1 && (r = read(fd, buf + len, sizeof buf - 1 - len)) > 0) {
@@ -902,23 +941,44 @@ static void handle_client(int fd)
         if (strstr(buf, "\r\n\r\n")) break;
     }
     if (!len) { close(fd); return; }
+    hend = strstr(buf, "\r\n\r\n");
+    if (!hend) { write_resp(fd, 431, "text/plain", "headers too large\n"); close(fd); return; }
+    /* P2-08: header ends here; body never participates in auth parsing. */
+    *hend = 0;
+    hdr_len = (size_t)(hend - buf);
     sscanf(buf, "%7s %127s", method, path);
     is_post = !strcmp(method, "POST");
     {
         char *cl = strcasestr(buf, "Content-Length:");
-        size_t want = cl ? (size_t)atoi(cl + 15) : 0, got = len - (size_t)(strstr(buf, "\r\n\r\n") - buf + 4);
-        if (want > sizeof body - 1) want = sizeof body - 1;
-        while (got < want && (r = read(fd, buf + len, want - got)) > 0) { len += (size_t)r; buf[len] = 0; got += (size_t)r; }
+        if (cl) {
+            char *cp = cl + 15;
+            unsigned long v = 0;
+            while (*cp == ' ' || *cp == '\t') cp++;
+            if (!isdigit((unsigned char)*cp)) {
+                write_resp(fd, 400, "text/plain", "bad Content-Length\n"); close(fd); return;
+            }
+            while (isdigit((unsigned char)*cp)) {
+                v = v * 10 + (unsigned long)(*cp++ - '0');
+                if (v > sizeof body - 1) {
+                    write_resp(fd, 413, "text/plain", "body too large\n"); close(fd); return;
+                }
+            }
+            want = (size_t)v;
+        }
     }
+    body_len = len - hdr_len - 4;
+    if (body_len > want) body_len = want;
+    if (body_len) memcpy(body, hend + 4, body_len);
+    while (body_len < want && (r = read(fd, body + body_len, want - body_len)) > 0)
+        body_len += (size_t)r;
+    body[body_len] = 0;
     if (is_post && !lan_write_ok(buf)) {
         /* same-origin write gate: cross-site form posts cannot set this header */
         write_resp(fd, 403, "text/plain", "bad request origin\n"); close(fd); return;
     }
     if (is_post) {
-        char *b = strstr(buf, "\r\n\r\n");
         char body_copy[1024];
-        if (!b) { write_resp(fd, 400, "text/plain", "no body\n"); close(fd); return; }
-        snprintf(body_copy, sizeof body_copy, "%s", b + 4);
+        snprintf(body_copy, sizeof body_copy, "%s", body);
         url_decode(body_copy);
         {
             char kv[8][80]; int nkv = 0;
