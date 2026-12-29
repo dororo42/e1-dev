@@ -221,6 +221,21 @@ class TestDriftd(unittest.TestCase):
         self.assertIn("rain", ids)
         self.post("stop=1")
 
+    def test_eq_stability(self):
+        """No-sound root cause: shelf biquads diverged into NaN -> int16 zero."""
+        binp = os.path.join(self.work, "driftd_eq")
+        subprocess.run(
+            ["gcc", "-O1", "-std=gnu11", "-I", os.path.join(ROOT, "drift/vendor"),
+             "-I", os.path.join(ROOT, "drift"),
+             "-Dmain=driftd_main", "-o", binp,
+             os.path.join(ROOT, "tests/test_drift_eq.c"),
+             "-lasound", "-lm", "-lpthread"],
+            check=True, cwd=ROOT)
+        r = subprocess.run([binp], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           text=True, timeout=10)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("bad=0", r.stdout)
+
     def test_status_shape(self):
         d = self.status()
         for k in ("v", "muted", "output", "eq", "xruns", "cache_bytes",

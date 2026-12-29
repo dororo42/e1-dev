@@ -335,17 +335,22 @@ static void eq_coeffs(float *b0, float *b1, float *b2, float *a1, float *a2, int
         b2[0] = (float)(1 - alpha * A);
         a0 = 1 + alpha / A; *a1 = (float)(-2 * cw); *a2 = (float)(1 - alpha / A);
     } else {
-        double sqA2 = 2.0 * sqrt(A) * (sw / 2.0);
+        /* RBJ lowShelf / highShelf (S=1): alpha = sin(w0)/2 * sqrt(2),
+         * so 2*sqrt(A)*alpha = sqrt(A)*sin(w0)*sqrt(2).  The old formula
+         * omitted sqrt(2) and used the wrong sign for a0/a2 on highShelf,
+         * placing a pole outside the unit circle -> NaN -> int16 all zeros
+         * (no sound output). */
+        double t = sqrt(A) * sw * sqrt(2.0);
         int high = band == 2;
         double sgn = high ? 1.0 : -1.0;
-        b0[0] = (float)(A * ((A + 1) + sgn * (A - 1) * cw + sqA2));
+        b0[0] = (float)(A * ((A + 1) + sgn * (A - 1) * cw + t));
         b1[0] = (float)(high ? -2 * A * ((A - 1) + (A + 1) * cw)
-                             :  2 * A * ((A - 1) + (A + 1) * cw));
-        b2[0] = (float)(A * ((A + 1) + sgn * (A - 1) * cw - sqA2));
-        a0 = (A + 1) + sgn * (A - 1) * cw + sqA2;
+                             :  2 * A * ((A - 1) - (A + 1) * cw));
+        b2[0] = (float)(A * ((A + 1) + sgn * (A - 1) * cw - t));
+        a0 = (A + 1) - sgn * (A - 1) * cw + t;
         *a1 = (float)(high ? 2 * ((A - 1) - (A + 1) * cw)
                            : -2 * ((A - 1) + (A + 1) * cw));
-        *a2 = (float)((A + 1) + sgn * (A - 1) * cw - sqA2);
+        *a2 = (float)((A + 1) - sgn * (A - 1) * cw - t);
         (void)alpha;
     }
     b0[0] /= (float)a0; b1[0] /= (float)a0; b2[0] /= (float)a0;
