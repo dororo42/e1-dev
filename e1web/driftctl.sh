@@ -6,9 +6,11 @@
 #   driftctl.sh stop
 #
 # Runs driftd in the background: decodes the Drift MP3 segments once to a PCM
-# cache, mixes up to 8 layers with crossfades, and plays through the loopback
-# (hw:7,0,0) exactly like e1-remotefm1 — so it is mutually exclusive with the
-# RemoteFM1 panel host.  Prints key=value lines and never prints credentials:
+# cache, mixes up to 8 layers with crossfades, and plays directly to the E1
+# speaker codec hw:0,0 (E1_DRIFT_PCM override) — bypassing the vendor LADSPA
+# EQ/DRC on hw:7,1,0->hw:0,0 which distorts Drift's broadband ambient PCM.
+# Mutually exclusive with the RemoteFM1 panel host on the speaker path.
+# Prints key=value lines and never prints credentials:
 #   running=0|1 pid= port= url= error=
 set -u
 PATH=/usr/sbin:/sbin:/usr/bin:/bin:${PATH:-}
@@ -58,6 +60,7 @@ case "${1:-status}" in
         rm -f "$PIDF"
         (
             export E1_DRIFT_PORT="$PORT"
+            export E1_DRIFT_PCM="${E1_DRIFT_PCM:-hw:0,0}"
             nohup "$BIN" </dev/null >>"$LOG" 2>&1 &
             echo $! > "$PIDF"
         )
