@@ -4,36 +4,26 @@
 :root{--bg:#060A07;--card:rgba(22,42,26,.16);--line:rgba(64,132,80,.22);--bright:#2FE04A;--mid:#3F9A52;--dim:#357A44;--faint:#2C5436;--text:#5A8A64;--vu-off:#173A22;--amber:#D9A82E;--red:#E0532F}
 *{box-sizing:border-box}
 body{font-family:ui-monospace,Consolas,monospace;background:var(--bg);color:var(--text);margin:0;padding:14px}
-main{max-width:560px;margin:0 auto}
+main{max-width:640px;margin:0 auto}
 h1{font-size:15px;letter-spacing:6px;color:var(--bright);margin:0 0 2px}
 .st{font-size:11px;letter-spacing:2px;color:var(--dim)}
 .st.on{color:var(--bright)}
-.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:8px 0}
-/* Square controls: every button is width=height with no horizontal padding. */
-button{font-family:inherit;background:transparent;color:var(--mid);border:1px solid var(--line);
-  width:36px;height:36px;padding:0;display:inline-flex;align-items:center;justify-content:center;
-  text-align:center;font-size:10px;letter-spacing:0;line-height:1.05;cursor:pointer;
-  overflow:hidden;word-break:break-word}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+button{font-family:inherit;background:transparent;color:var(--mid);border:1px solid var(--line);padding:7px 11px;font-size:12px;letter-spacing:1px;cursor:pointer}
 button:hover{color:var(--bright);border-color:var(--dim)}
 button.on{color:var(--ink,#060A07);background:var(--bright);border-color:var(--bright)}
-.card{border:1px solid var(--line);background:var(--card);padding:10px;
-  aspect-ratio:1/1;display:flex;flex-direction:column;justify-content:space-between}
+.card{border:1px solid var(--line);background:var(--card);padding:10px;margin:8px 0}
 .card h3{margin:0;font-size:13px;color:var(--bright);letter-spacing:2px}
-.card small{color:var(--dim);font-size:9px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card small{color:var(--dim)}
 .vu{display:flex;gap:2px;margin:6px 0}
-.vu i{width:9px;height:9px;background:var(--vu-off)}
+.vu i{width:9px;height:12px;background:var(--vu-off)}
 .vu i.on{background:var(--bright)}
-input[type=range]{width:72px;accent-color:var(--bright)}
-input[type=number]{width:36px;height:36px;text-align:center;padding:0;box-sizing:border-box}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:10px}
-#presets button{width:52px;height:52px;font-size:8px;padding:2px}
+input[type=range]{width:110px;accent-color:var(--bright)}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
 .eq{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
 .eq label{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--dim);align-items:center}
-.chips{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}
-.chips button{width:28px;height:28px;font-size:8px}
-.card .row button{width:36px;height:36px}
-.card>button{width:36px;height:36px;align-self:flex-end}
-pre{font-size:10px;color:var(--faint);margin:4px 0}
+.chips{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
+.chips button{padding:3px 8px;font-size:10px}
 pre{font-size:10px;color:var(--faint);margin:4px 0}
 </style>
 <h1>DRIFT <span id=st class=st>·</span></h1>
@@ -46,9 +36,9 @@ pre{font-size:10px;color:var(--faint);margin:4px 0}
 </div>
 <div class=row>
 <span style="font-size:11px;color:var(--dim)">EQ dB</span>
-<span>LO <input id=elo type=number min=-12 max=6 value=4 style="background:var(--bg);color:var(--bright);border:1px solid var(--line)"></span>
-<span>MID <input id=emi type=number min=-12 max=6 value=0 style="background:var(--bg);color:var(--bright);border:1px solid var(--line)"></span>
-<span>HI <input id=ehi type=number min=-12 max=6 value=-3 style="background:var(--bg);color:var(--bright);border:1px solid var(--line)"></span>
+<span>LO <input id=elo type=number min=-12 max=6 value=4 style="width:52px;background:var(--bg);color:var(--bright);border:1px solid var(--line)"></span>
+<span>MID <input id=emi type=number min=-12 max=6 value=0 style="width:52px;background:var(--bg);color:var(--bright);border:1px solid var(--line)"></span>
+<span>HI <input id=ehi type=number min=-12 max=6 value=-3 style="width:52px;background:var(--bg);color:var(--bright);border:1px solid var(--line)"></span>
 <button id=eqap>APPLY</button>
 </div>
 <h2 style="font-size:10px;letter-spacing:3px;color:var(--dim)">PRESETS</h2>
@@ -69,7 +59,7 @@ function card(s){
   for(let i=0;i<12;i++)vu.appendChild(document.createElement('i'));
   const row=document.createElement('div');row.className='row';
   const on=document.createElement('button');on.textContent='ADD';
-  const rg=document.createElement('input');rg.type='range';rg.min=0;rg.max=100;rg.value=50;
+  const rg=document.createElement('input');rg.type='range';rg.min=0;rg.max=100;rg.value=50;rg.style.width='80px';
   on.onclick=()=>{
     const v=(s.variants&&s.variants.length)?(d.dataset.v||s.defaultVariant):null;
     post('add='+s.id+(v?'&variant='+v:'')+'&vol='+(rg.value/100)).then(()=>on.textContent='ON',on.classList.add('on'));
@@ -89,7 +79,7 @@ function card(s){
     });
     d.appendChild(ch);
   }
-  const rm=document.createElement('button');rm.textContent='RM';rm.title='REMOVE';
+  const rm=document.createElement('button');rm.textContent='REMOVE';rm.style.marginTop='6px';
   rm.onclick=()=>{post('remove='+s.id);on.classList.remove('on');on.textContent='ADD';};
   d.appendChild(rm);
   return d;
