@@ -2852,3 +2852,10 @@ sh: write error: Device or resource busy
 - **失真卡滞根因与修复**：对齐 `e1_core` 实时基线——非阻塞 `hw:7,0,0` `period=4096/buffer=16384` + `SCHED_FIFO` + `avail_update` 门控 `snd_pcm_wait` + HTTP 线程预 mmap（OPT-01）+ 短片段 `fadein_len()` 钳制到交叉淡化起点 + VU 峰值保持；`/status` 增 `max_us/slow/blocks/alsa_*` 诊断。
 - **网页控件改方形**：`drift/web/index.html` 按钮 36×36、数字输入 36×36、`.card` `aspect-ratio:1/1`、预设 52×52、chips 28×28、`REMOVE` 改方形 `RM`。
 - 验证：CI `52514122919` 全绿；Python 182 项（ASan/UBSan 10 项）连跑 5/5 OK；真机 `driftd=edd93cc6` `period=4096/buffer=16384`、`xruns=0/slow=0/alsa_short=0`、rain+fire `rms=0.038/0.049`、真实声卡 RUNNING、`S20/S21 PASS`、方形 UI 已上线。交接 `handoffs/2026-12-29-191336-drift-eq-nosound-fix/HANDOFF.md` READY。
+
+## 2026-12-29 · 上游播放链核实对齐 + 网页界面回滚（tree f89f2163）
+
+- 核实上游 `probably-oxy/drift-audio`：`Mixer.render()` 100ms 块（4800 帧）输出**立体声**（无下混、无固定低通），链为 `volume×gainTrim → preGain(-max boost) → lowShelf150/peaking1kQ0.7/highShelf6k → SoftLimiter(27000/5000)` → 单 `AudioTrack` 48kHz 立体声 S16 / 500ms 缓冲；淡变用等功率余弦 `cos/sin`；E1 参考 `e1_core` 同样直出立体声 `hw:7,0,0`。
+- 对齐 `drift/driftd.c`：补遗漏的 `sd->gain_trim`（rain 0.750、fire 1.076）、移除我方臆加的单声道下混与 5kHz 低通+0.65 衰减、淡入/淡出改等功率余弦；保留 RBJ shelf 修正与 E1 实时 ALSA 基线。
+- **界面回滚**：按用户要求撤销 `drift/web/index.html` 方形控件改动，恢复 `fb5f1a0` 原样；后续用户将重新要求修改。
+- 真机：`eq_drc_process` 从 adb 会话守护化启动会触发 ALSA dshare 冲突，已重启由 init 恢复 pid 633；`driftd=859a4a47` rain+fire `vol=0.38/0.54`（gainTrim 生效）、`rms=0.028/0.044`、`xruns=0/slow=0`、`card0/pcm0p RUNNING`；CI `52524809972` 全绿、Python 183 项 OK。
