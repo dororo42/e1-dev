@@ -20,6 +20,7 @@
 #   S09 midi_map_0_15       S19 webroot
 #   S10 launcher_running
 #   S20 drift_stack
+#   S21 ap_wiring
 set -u
 PATH=/usr/sbin:/sbin:/usr/bin:/bin:${PATH:-}
 export PATH
@@ -501,6 +502,23 @@ if [ -z "$miss" ]; then
 else
     bad S20 drift_stack "missing:$miss" \
         "sh $BASE/driftctl.sh start；从 CI e1-drift-package 重部署 driftd/web/audio"
+fi
+
+# ---- S21 ap wiring (read-only; no AP start) -------------------------------
+# Verifies the standalone AP control path is installed and wired; does not
+# touch p2p0 or start hostapd/dnsmasq (selfcheck is read-only by contract).
+amiss=
+[ -x "$BASE/apctl.sh" ]             || amiss="$amiss apctl.sh"
+[ -x "$BASE/tools/ap-start.sh" ]    || amiss="$amiss ap-start.sh"
+[ -x "$BASE/tools/ap-stop.sh" ]     || amiss="$amiss ap-stop.sh"
+[ -s "$BASE/api.sh" ] && grep -q '/api/ap)' "$BASE/api.sh" || amiss="$amiss api_ap"
+[ -s "$LAUNCHER_DIR/qml/main.qml" ] && grep -q 'toolKey: "ap"' "$LAUNCHER_DIR/qml/main.qml" \
+    || amiss="$amiss qml_ap"
+if [ -z "$amiss" ]; then
+    ok S21 ap_wiring "apctl+ap-start/ap-stop+api/ap+qml_ap"
+else
+    bad S21 ap_wiring "missing:$amiss" \
+        "从 launcher/install/targets.conf 重部署 apctl.sh 与 main.qml；勿手工改 /etc/hostapd.conf"
 fi
 
 # ---- summary --------------------------------------------------------------

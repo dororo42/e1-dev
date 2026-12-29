@@ -173,7 +173,8 @@ activity_now() {
     aa_af=$ACTIVITY_FILE
     aa_pad="$ACT_DIR/e1-act-padwolf"
     aa_vmpc="$ACT_DIR/e1-act-vmpc"
-    for aa_f in "$aa_af" "$aa_pad" "$aa_vmpc"; do
+    aa_ap="$ACT_DIR/e1-act-ap"
+    for aa_f in "$aa_af" "$aa_pad" "$aa_vmpc" "$aa_ap"; do
         aa_v=$(cat "$aa_f" 2>/dev/null || :)
         case "$aa_v" in ''|*[!0-9]*) continue ;; esac
         [ "$aa_v" -gt "$an" ] 2>/dev/null && an=$aa_v
@@ -1124,7 +1125,7 @@ case "$path" in
             reply '405' 'text/plain' 'method not allowed'; exit 0
         fi
         ;;
-    /api/ftp)
+    /api/ftp|/api/ap)
         if [ "$method" = GET ]; then
             is_authed "$query" || { reply '401' 'application/json; charset=utf-8' '{"ok":false,"status":"denied","error":"bad_token"}'; exit 0; }
         elif [ "$method" = POST ]; then
@@ -2037,6 +2038,27 @@ $lrest"
                 "$fok" "$frun" "$(json_escape "$fhost")" "$fport" "$fpid" \
                 "$(json_escape "$furl")" "$(json_escape "$froot")" "$frw" "$freleased" \
                 "$(json_escape "$ferr")" "$fdet" "$(activity_now)")"
+        ;;
+    /api/ap)
+        # GET = status, POST action=start|stop.  apctl.sh drives p2p0 AP via
+        # tools/ap-start.sh / ap-stop.sh; passphrase never enters this JSON.
+        aaction=$(printf '%s' "$body_in&$query" | tr '&' '\n' | sed -n 's/^action=//p' | head -1 | tr -d '\r')
+        case "$aaction" in start|stop) ;; *) aaction=status ;; esac
+        astat=0
+        aout=$(sh "$BASE/apctl.sh" "$aaction" 2>&1) || astat=$?
+        aget() { printf '%s\n' "$aout" | sed -n "s/^$1=//p" | head -1 | tr -d '\r'; }
+        arun=false
+        [ "$(aget running)" = 1 ] && arun=true
+        aerr=$(aget error)
+        aok=true
+        if [ "$astat" -ne 0 ]; then
+            aok=false
+            [ -n "$aerr" ] || aerr=ap_failed
+        fi
+        reply '200' 'application/json; charset=utf-8' \
+            "$(printf '{"ok":%s,"running":%s,"ssid":"%s","ip":"%s","port":%s,"url":"%s","clients":%s,"error":"%s","activity":%s}' \
+                "$aok" "$arun" "$(json_escape "$(aget ssid)")" "$(json_escape "$(aget ip)")" \
+                "$(aget port)" "$(json_escape "$(aget url)")" "$(aget clients)" "$(json_escape "$aerr")" "$(activity_now)")"
         ;;
     /api/reader)
         # GET = status, POST action=start|stop.  readerctl.sh owns a separate

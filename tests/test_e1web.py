@@ -1530,6 +1530,60 @@ class BridgeReconnectTests(unittest.TestCase):
             shutil.rmtree(work, ignore_errors=True)
 
 
+class ApApiTests(unittest.TestCase):
+    """Standalone AP control: /api/ap mirrors /api/ftp gates and never leaks passphrase."""
+
+    def setUp(self):
+        self.base = pathlib.Path(tempfile.mkdtemp(prefix="e1ap-"))
+        (self.base / "token").write_text(TOKEN + "\n")
+        (self.base / "apctl.sh").write_text(
+            "#!/bin/sh\n"
+            "case \"${1:-status}\" in\n"
+            "  start) echo running=1; echo ssid=E1-Audio; echo ip=172.31.240.1; "
+            "echo port=18080; echo url=http://172.31.240.1:18080/; echo clients=1; "
+            "echo error= ;;\n"
+            "  *) echo running=0; echo ssid=E1-Audio; echo ip=; echo port=18080; "
+            "echo url=; echo clients=0; echo error= ;;\n"
+            "esac\n")
+        (self.base / "apctl.sh").chmod(0o755)
+
+    def tearDown(self):
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def test_get_status_and_no_passphrase(self):
+        st, hdr, body = run_api(self.base, b"GET /api/ap?token=" + TOKEN.encode() + b" HTTP/1.1\r\n\r\n")
+        self.assertEqual(st, 200)
+        d = json.loads(body)
+        self.assertFalse(d["running"])
+        self.assertEqual(d["port"], 18080)
+        self.assertNotIn("pass", body)
+        self.assertNotIn("e1audio2026", body)
+
+    def test_post_csrf_and_start(self):
+        st, _, body = run_api(self.base, b"POST /api/ap HTTP/1.1\r\n" + PLAIN_HEADERS +
+                              b"Content-Length: 12\r\n\r\naction=start")
+        self.assertEqual(st, 403)
+        st, _, body = run_api(self.base, b"POST /api/ap?csrf=" + TOKEN.encode() + b" HTTP/1.1\r\n" +
+                              LAN_HEADERS + b"Content-Length: 12\r\n\r\naction=start")
+        self.assertEqual(st, 200)
+        d = json.loads(body)
+        self.assertTrue(d["ok"])
+        self.assertTrue(d["running"])
+        self.assertNotIn("e1audio2026", body)
+
+    def test_apctl_contract(self):
+        ctl = (REPO / "e1web" / "apctl.sh").read_text()
+        self.assertIn("preflight", ctl)
+        self.assertIn("umask 077", ctl)
+        self.assertIn("ap.conf", ctl)
+        self.assertIn("tools/ap-start.sh", ctl)
+        self.assertIn("tools/ap-stop.sh", ctl)
+        self.assertIn("e1-act-ap", ctl)
+        self.assertIn("toolKey: \"ap\"", (REPO / "launcher" / "qml" / "main.qml").read_text())
+        self.assertIn("S21 ap_wiring", (REPO / "e1web" / "selfcheck.sh").read_text())
+        self.assertIn("e1web/apctl.sh|", (REPO / "launcher" / "install" / "targets.conf").read_text())
+
+
 class BleMidiFilterTests(unittest.TestCase):
     """The bridge filter must demux BLE framing and drop aftertouch."""
 

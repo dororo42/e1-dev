@@ -66,6 +66,17 @@ Window {
     property string ftpUrl: ""
     property string ftpRoot: ""
     property string ftpErr: ""
+    // ---- AP state (page 2, same delegate as FTP) ----
+    property bool apRunning: false
+    property bool apBusy: false
+    property bool apGetting: false
+    property bool apWaiting: false
+    property string apSsid: ""
+    property string apIp: ""
+    property int apPort: 18080
+    property int apClients: 0
+    property string apUrl: ""
+    property string apErr: ""
     // The launcher is on screen long before wlan0 is up after a boot
     // (~90 s here), so a tap can precede the address.  Rather than dead-end
     // with "no LAN address", wait and retry; the action runs by itself as
@@ -352,6 +363,7 @@ Window {
     ListModel {
         id: toolModel
         ListElement { toolKey: "ftp"; toolName: "FTP" }
+        ListElement { toolKey: "ap"; toolName: "AP" }
         ListElement { toolKey: "webdav"; toolName: "WebDAV" }
         ListElement { toolKey: "reader"; toolName: "ReaderServer" }
         ListElement { toolKey: "picoloop"; toolName: "PicoLoop" }
@@ -689,6 +701,12 @@ Window {
     // address below).  The state line stays short; the address line carries
     // the port (FTP: real IP:port while running).
     function toolStatus(k) {
+        if (k === "ap") {
+            if (win.apWaiting) return "等待网络…";
+            if (win.apBusy) return win.apRunning ? "停止中…" : "启动中…";
+            if (win.apRunning) return "运行中";
+            return win.apErr !== "" ? "失败" : "未启动";
+        }
         if (k === "ftp") {
             if (win.ftpWaiting) return "等待网络…";
             if (win.ftpBusy) return win.ftpRunning ? "停止中…" : "启动中…";
@@ -716,6 +734,9 @@ Window {
         return "";
     }
     function toolStatusColor(k) {
+        if (k === "ap" && win.apBusy) return "#fbbf24";
+        if (k === "ap" && win.apRunning) return "#35e07a";
+        if (k === "ap" && win.apErr !== "") return "#ff8888";
         if (k === "ftp" && win.ftpWaiting) return "#fbbf24";
         if (k === "ftp" && win.ftpBusy) return "#fbbf24";
         if (k === "ftp" && win.ftpRunning) return "#35e07a";
@@ -734,6 +755,7 @@ Window {
         return "#8fa3b5";
     }
     function toolDo(k) {
+        if (k === "ap") win.apToggle();
         if (k === "ftp") win.ftpToggle();
         else if (k === "webdav") win.webdavToggle();
         else if (k === "reader") win.readerToggle();
@@ -746,6 +768,7 @@ Window {
         else win.post("start", "synth");
     }
     function toolActive(k) {
+        if (k === "ap") return win.apRunning;
         if (k === "ftp") return win.ftpRunning;
         if (k === "webdav") return win.webdavRunning;
         if (k === "reader") return win.readerRunning;
@@ -753,6 +776,7 @@ Window {
         return false;
     }
     function toolDim(k) {
+        if (k === "ap") return win.apBusy;
         if (k === "ftp") return win.ftpBusy;
         if (k === "webdav") return win.webdavBusy;
         if (k === "reader") return win.readerBusy;
@@ -793,6 +817,9 @@ Window {
         return ":" + (win.readerPort > 0 ? win.readerPort : 18095);
     }
     function toolAddr(k) {
+        if (k === "ap") return win.apRunning && win.apIp !== ""
+            ? (win.apIp + ":" + win.apPort + " · " + win.apClients + "台")
+            : ":18080";
         if (k === "ftp") return win.ftpAddr();
         if (k === "webdav") return win.webdavAddr();
         if (k === "reader") return win.readerAddr();
@@ -1044,6 +1071,77 @@ Window {
         x.setRequestHeader("X-E1-Request", "1");
         x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
         x.send("action=" + action + (m ? ("&mode=" + m) : ""));
+    }
+
+    function apErrText(c) {
+        var m = {
+            no_iface: "p2p0 网卡不存在", rfkill: "无线射频被屏蔽",
+            no_binary: "缺少 hostapd/dnsmasq", route_conflict: "172.31.240.0/24 路由冲突",
+            no_space: "存储不可写", no_token: "缺少设备 token",
+            ap_start_no_enable: "热点启动失败", ap_failed: "热点操作失败",
+            bad_csrf: "控制请求被拒绝", bad_token: "未授权"
+        };
+        return m[c] || String(c || "热点操作失败");
+    }
+    function apApply(j) {
+        if (!ApiGen.stateSchema(j)) return;
+        if (j.activity !== undefined) win.noteNet(j.activity);
+        if (j.running !== undefined) win.apRunning = !!j.running;
+        if (j.ssid !== undefined) win.apSsid = j.ssid || "";
+        if (j.ip !== undefined) win.apIp = j.ip || "";
+        if (j.port !== undefined) win.apPort = j.port || 18080;
+        if (j.clients !== undefined) win.apClients = j.clients || 0;
+        if (j.url !== undefined) win.apUrl = j.url || "";
+        if (j.ok === false && j.error) win.apErr = apErrText(j.error);
+        else if (j.ok !== undefined) win.apErr = "";
+    }
+    function apGet() {
+        if (apBusy || apGetting) return;
+        win.apGetting = true;
+        var gen = ApiGen.getToken("ap");
+        var x = new XMLHttpRequest();
+        x.timeout = 8000;
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            win.apGetting = false;
+            if (!ApiGen.getFresh("ap", gen)) return;
+            if (x.status !== 200) { win.apErr = "无法连接本机服务"; return; }
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { win.apErr = "响应格式错误"; return; }
+            apApply(j);
+        };
+        x.open("GET", "http://127.0.0.1:18080/api/ap?token=" + T.TOK +
+               "&t=" + Date.now(), true);
+        x.send();
+    }
+    function apToggle() {
+        win.resetIdle();
+        if (win.apBusy || win.busy) return;
+        win.apBusy = true;
+        var guard = ApiGen.startPost("ap");
+        win.apErr = "";
+        var act = win.apRunning ? "stop" : "start";
+        var x = new XMLHttpRequest();
+        x.timeout = 25000;
+        x.ontimeout = function () {
+            win.apBusy = false;
+            if (!guard.finish()) return;
+            win.apErr = "控制口 25 秒未响应，再点一次即可确认";
+            setStatus("状态：" + win.apErr, "busy");
+        };
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            win.apBusy = false;
+            if (!guard.finish()) return;
+            if (x.status === 0) return;
+            if (x.status !== 200) { win.apErr = "操作失败 HTTP " + x.status; return; }
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { win.apErr = "响应格式错误"; return; }
+            apApply(j);
+        };
+        x.open("POST", "http://127.0.0.1:18080/api/ap?csrf=" + T.TOK, true);
+        x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        x.send("action=" + act);
     }
 
     function ftpApply(j) {
@@ -1516,6 +1614,7 @@ Window {
 
     onPageChanged: {
         if (page === 1 && !ftpBusy && !ftpWaiting) ftpGet();
+        if (page === 1 && !apBusy && !apGetting) apGet();
         if (page === 1 && !webdavBusy && !webdavWaiting) webdavGet();
         if (page === 1 && !readerBusy && !readerWaiting) readerGet();
         if (page === 0 && !shuffleBusy && !shuffleWaiting) shuffleGet();
@@ -1536,6 +1635,7 @@ Window {
         running: win.idleOn
         onTriggered: {
             if (!win.ftpBusy) win.ftpGet()
+            if (!win.apBusy) win.apGet()
             if (!win.webdavBusy) win.webdavGet()
             if (!win.readerBusy) win.readerGet()
             if (!win.shuffleBusy) win.shuffleGet()
@@ -1790,7 +1890,7 @@ Window {
             addrColorFor: function(k) { return win.toolAddrColor(k) }
             activeFor: function(k) { return win.toolActive(k) }
             dimFor: function(k) { return win.toolDim(k) }
-            errorText: win.ftpErr !== "" ? win.ftpErr : win.webdavErr
+            errorText: win.ftpErr !== "" ? win.ftpErr : (win.apErr !== "" ? win.apErr : win.webdavErr)
             idleText: win.idleText()
             onToolActivated: win.toolDo(key)
             onNativeClicked: win.requestNative("button")

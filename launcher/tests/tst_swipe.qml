@@ -392,6 +392,44 @@ Item {
             verify(sr.x + sr.width <= 280.5, "shuffle right block overflows row")
             hp.destroy(); wait(30)
         }
+        function test_tools_ap_row_matches_ftp() {
+            var c = Qt.createComponent("qml/pages/ToolsPage.qml")
+            compare(c.status, Component.Ready, c.errorString())
+            function make(key, name, addr) {
+                var m = Qt.createQmlObject(
+                    'import QtQuick 2.9; ListModel { ListElement { toolKey: "' + key +
+                    '"; toolName: "' + name + '" } }', tests)
+                var tp = c.createObject(null, {
+                    width: 320, height: 320, visible: true, toolsModel: m,
+                    statusFor: function(k) { return "运行中" },
+                    colorFor: function(k) { return "#35e07a" },
+                    addrFor: function(k) { return addr },
+                    addrColorFor: function(k) { return "#ffd60a" },
+                    activeFor: function(k) { return true },
+                    dimFor: function(k) { return false }
+                })
+                wait(150)
+                return { tp: tp, m: m,
+                    n: findChild(tp, "rowName"), r: findChild(tp, "rowRight") }
+            }
+            var f = make("ftp", "FTP", ":2121")
+            var a = make("ap", "AP", "172.31.240.1:18080")
+            verify(f.n && f.r && a.n && a.r, "AP row must use the same delegate children")
+            compare(a.n.parent.height, f.n.parent.height)
+            compare(a.n.parent.width, f.n.parent.width)
+            compare(a.n.parent.radius, f.n.parent.radius)
+            compare(a.n.font.pixelSize, f.n.font.pixelSize)
+            compare(a.n.font.bold, f.n.font.bold)
+            compare(a.r.x + a.r.width, f.r.x + f.r.width)
+            verify(a.r.width <= 200.5, "AP right block exceeds shared 200px cap")
+            verify(a.r.children[1].implicitWidth <= a.r.width + 0.5, "AP address elided")
+            compare(a.r.children[0].font.pixelSize, f.r.children[0].font.pixelSize)
+            compare(a.r.children[1].font.pixelSize, f.r.children[1].font.pixelSize)
+            verify(a.r.x + a.r.width <= 280.5, "AP right block overflows row")
+            verify(a.n.x + a.n.width <= a.r.x + 0.5, "AP name overlaps address")
+            a.tp.destroy(); a.m.destroy(); f.tp.destroy(); f.m.destroy(); wait(30)
+        }
+
         function test_tools_ftp_address_fits() {
             var c = Qt.createComponent("qml/pages/ToolsPage.qml")
             compare(c.status, Component.Ready, c.errorString())
