@@ -243,6 +243,24 @@ class TestDriftd(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("bad=0", r.stdout)
 
+    def test_upstream_gain_trim_and_stereo(self):
+        """Upstream Mixer: layer gain = volume * gainTrim, stereo output (no downmix)."""
+        src = open(os.path.join(ROOT, "drift", "driftd.c")).read()
+        self.assertIn("vol *= sd->gain_trim", src)
+        self.assertNotIn("float m = (l + r) * 0.5f", src)
+        self.post("stop=1")
+        self.post("add=rain&vol=0.5")
+        deadline = time.time() + 4
+        layers = []
+        while time.time() < deadline:
+            layers = self.status()["layers"]
+            if layers: break
+            time.sleep(0.1)
+        self.assertEqual(len(layers), 1)
+        # catalog rain gainTrim = 0.750 -> 0.5 * 0.750 = 0.375 (0.38 in JSON)
+        self.assertAlmostEqual(layers[0]["vol"], 0.375, delta=0.01)
+        self.post("stop=1")
+
     def test_status_shape(self):
         d = self.status()
         for k in ("v", "muted", "output", "eq", "xruns", "cache_bytes",

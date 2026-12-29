@@ -447,6 +447,7 @@ static void cmd_add(const char *id, const char *variant, float vol)
     if (!sd) return;
     if (vol < 0) vol = 0;
     if (vol > 1) vol = 1;
+    vol *= sd->gain_trim;            /* upstream Mixer: volume * gainTrim */
     if ((li = layer_find(id)) >= 0) {           /* re-add: update or revive */
         Layer *L = &g_layer[li];
         L->vol_target = vol;
@@ -518,14 +519,6 @@ static snd_pcm_t *g_pcm;
 static volatile int g_run = 1;
 static BqState g_bq[3][2];
 static float g_bqc[3][5];
-/* Fixed 2nd-order Butterworth low-pass @ 5 kHz + output trim: native
- * eq_drc_process runs in EQ_LOW_POWERMODE and distorts Drift's 6-24 kHz
- * rain/fire hiss (38% of energy above 6 kHz vs 1.4% for RemoteFM1 AOT).
- * Shaping Drift's output to a speaker-friendly spectrum avoids upstream
- * DRC clipping/harshness without touching the vendor binary. */
-static float g_lpc[5];
-static BqState g_lp[2];
-#define OUT_TRIM 0.65f
 
 static void eq_recalc(void)
 {
@@ -537,18 +530,6 @@ static void eq_recalc(void)
         memset(&g_bq[b][0], 0, sizeof(BqState));
         memset(&g_bq[b][1], 0, sizeof(BqState));
     }
-}
-static void lp_recalc(void)
-{
-    double w0 = 2.0 * M_PI * 5000.0 / SR, cw = cos(w0);
-    double alpha = sin(w0) / (2.0 * 0.7071067811865475);
-    double a0 = 1.0 + alpha;
-    g_lpc[0] = (float)(((1.0 - cw) / 2.0) / a0);
-    g_lpc[1] = (float)((1.0 - cw) / a0);
-    g_lpc[2] = g_lpc[0];
-    g_lpc[3] = (float)(-2.0 * cw / a0);
-    g_lpc[4] = (float)((1.0 - alpha) / a0);
-    memset(&g_lp[0], 0, sizeof g_lp);
 }
 static float pre_gain(void)
 {
@@ -580,7 +561,7 @@ static void layer_step(Layer *L, long long n, float *acc, int gap_mode)
         float env = 1;
         int16_t a_l, a_r, b_l, b_r;
         if (L->state == L_FADEOUT) {
-            env = 1.0f - (float)L->phase / L->fout_len;
+            env = cosf((float)L->phase / L->fout_len * (float)M_PI * 0.5f);
             if (env < 0) env = 0;
             seg_frame(L->cur_s, L->pos, &a_l, &a_r);
             acc[2*i] += a_l * env * L->vol; acc[2*i+1] += a_r * env * L->vol;
@@ -621,7 +602,7 @@ static void layer_step(Layer *L, long long n, float *acc, int gap_mode)
                 L->used = 0;
                 return;
             }
-            env = (float)L->phase / L->fin_len;
+            env = sinf((float)L->phase / L->fin_len * (float)M_PI * 0.5f);
             if (env > 1) env = 1;
             seg_frame(L->cur_s, L->pos, &a_l, &a_r);
             acc[2*i] += a_l * env * L->vol; acc[2*i+1] += a_r * env * L->vol;
@@ -701,7 +682,6 @@ static void *audio_thread(void *arg)
     float acc[PERIOD * 2];
     (void)arg;
     eq_recalc();
-    lp_recalc();
     while (g_run) {
         struct timespec t0, t1;
         g_blocks++;
@@ -720,9 +700,6 @@ static void *audio_thread(void *arg)
                     l = bq(l, g_bqc[b][0], g_bqc[b][1], g_bqc[b][2], g_bqc[b][3], g_bqc[b][4], &g_bq[b][0]);
                     r = bq(r, g_bqc[b][0], g_bqc[b][1], g_bqc[b][2], g_bqc[b][3], g_bqc[b][4], &g_bq[b][1]);
                 }
-                l = bq(l, g_lpc[0], g_lpc[1], g_lpc[2], g_lpc[3], g_lpc[4], &g_lp[0]) * OUT_TRIM;
-                r = bq(r, g_lpc[0], g_lpc[1], g_lpc[2], g_lpc[3], g_lpc[4], &g_lp[1]) * OUT_TRIM;
-                if (g_output_speaker) { float m = (l + r) * 0.5f; l = r = m; }
                 l = soft_limit(l); r = soft_limit(r);
                 if (l > 32767) l = 32767; if (l < -32768) l = -32768;
                 if (r > 32767) r = 32767; if (r < -32768) r = -32768;
