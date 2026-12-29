@@ -2839,3 +2839,9 @@ sh: write error: Device or resource busy
 - **P1-03**：核实为规范歧义（报告样例与既有合法 fixture 字节结构同构），回退改动，留待真机抓包。
 - **P2-02/03/04/06/07/08/09/10**：缓存原子写、SO_RCVTIMEO、driftctl PID 归属校验、SSE `client_close`、无条件 `fclose`、header-only 鉴权、meta JSON 转义、flash 原子替换；**OPT-04**：`tests/test_driftd.py` 启用 ASan/UBSan 门禁。
 - 验证：ASan 9/9、Python 178 项 OK；CI `52436715922` 全绿；设备 `driftd=111fcd33`、`e1-remotefm1=8c016870`、`driftctl.sh=0fd1ab6c`，`GET / 200`、`add=rain rms=0.030 xruns=0`、`S20 PASS`。新交接 `handoffs/2026-12-29-111842-review-fixes-20261229/HANDOFF.md` READY。
+
+## 2026-12-29 · 独立 AP 启动 + 右滑页 AP 按钮（tree 22424a39）
+
+- 核实 GLM 方案报告后先出 plan 再实施：新增 `e1web/apctl.sh`（preflight/start/stop/status，失败回滚、密码只落本地 0600 ap.conf、HTTP 永不返回）、`api.sh` `/api/ap`（与 `/api/ftp` 同构 token/csrf 门，含 activity 与数值字段兜底）、`main.qml` `toolModel` 增 `AP` 条目（与 FTP 同一 delegate、样式一致，3s 轮询与行内错误）、`targets.conf`、只读 `S21 ap_wiring`、3 项 API + QML 样式测试。
+- 报告前提校正：§3.4 PID 缺陷已在当前 `ap-start.sh` 修复；§3.2 rfkill 判据反了（sysfs `0=soft blocked,1=unblocked,2=hard blocked`，真机已修）；§7 S20 改为 S21；§5 实际为 `toolModel` 单一 delegate。
+- 真机闭环：preflight `error=`；POST start → running=1 / 172.31.240.1/24 / AP-ENABLED / ap.conf 0600 / HTTP 无密码；POST stop → 地址/进程/ap.conf 清除，wlan0 192.168.2.194/24 不变；`S21 PASS`。CI `52476371061`、`52478800788` 全绿，Python 181 项、QML 31/31。新交接 `handoffs/2026-12-29-162655-ap-launch-and-tools-button/HANDOFF.md` READY。
