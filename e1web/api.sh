@@ -2050,6 +2050,10 @@ $lrest"
         arun=false
         [ "$(aget running)" = 1 ] && arun=true
         aerr=$(aget error)
+        aport=$(aget port)
+        case "$aport" in ''|*[!0-9]*) aport=18080 ;; esac
+        acli=$(aget clients)
+        case "$acli" in ''|*[!0-9]*) acli=0 ;; esac
         aok=true
         if [ "$astat" -ne 0 ]; then
             aok=false
@@ -2058,7 +2062,7 @@ $lrest"
         reply '200' 'application/json; charset=utf-8' \
             "$(printf '{"ok":%s,"running":%s,"ssid":"%s","ip":"%s","port":%s,"url":"%s","clients":%s,"error":"%s","activity":%s}' \
                 "$aok" "$arun" "$(json_escape "$(aget ssid)")" "$(json_escape "$(aget ip)")" \
-                "$(aget port)" "$(json_escape "$(aget url)")" "$(aget clients)" "$(json_escape "$aerr")" "$(activity_now)")"
+                "$aport" "$(json_escape "$(aget url)")" "$acli" "$(json_escape "$aerr")" "$(activity_now)")"
         ;;
     /api/reader)
         # GET = status, POST action=start|stop.  readerctl.sh owns a separate

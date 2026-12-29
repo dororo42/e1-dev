@@ -42,7 +42,8 @@ preflight() {
         t=$(cat "${f%state}type" 2>/dev/null || :)
         [ "$t" = wlan ] || continue
         s=$(cat "$f" 2>/dev/null || :)
-        case "$s" in 1|2) kv error rfkill; return 1 ;; esac
+        # Kernel rfkill sysfs: 0=soft blocked, 1=unblocked, 2=hard blocked.
+        case "$s" in 0|2) kv error rfkill; return 1 ;; esac
     done
     command -v hostapd >/dev/null 2>&1 || { kv error no_binary; return 1; }
     command -v dnsmasq >/dev/null 2>&1 || { kv error no_binary; return 1; }
@@ -72,7 +73,13 @@ status() {
         kv port "$PORT"
         kv url ''
         kv clients 0
-        kv error "$(tail -3 "$APDIR/hostapd.log" 2>/dev/null | tr '\n' ' ')"
+        # Only surface a log tail when a PID file lingers (failed start),
+        # not after a clean stop with no hostapd process.
+        if [ -f "$APDIR/hostapd.pid" ]; then
+            kv error "$(tail -3 "$APDIR/hostapd.log" 2>/dev/null | tr '\n' ' ')"
+        else
+            kv error ''
+        fi
     fi
     return 0
 }
@@ -107,7 +114,7 @@ stop() {
     sh "$BASE/tools/ap-stop.sh" >/dev/null 2>&1 || :
     rm -f "$APDIR/ap.conf"
     note_activity
-    kv running 0; kv changed 1
+    status; kv changed 1
     return 0
 }
 case "$ACTION" in
