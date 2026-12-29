@@ -2845,3 +2845,10 @@ sh: write error: Device or resource busy
 - 核实 GLM 方案报告后先出 plan 再实施：新增 `e1web/apctl.sh`（preflight/start/stop/status，失败回滚、密码只落本地 0600 ap.conf、HTTP 永不返回）、`api.sh` `/api/ap`（与 `/api/ftp` 同构 token/csrf 门，含 activity 与数值字段兜底）、`main.qml` `toolModel` 增 `AP` 条目（与 FTP 同一 delegate、样式一致，3s 轮询与行内错误）、`targets.conf`、只读 `S21 ap_wiring`、3 项 API + QML 样式测试。
 - 报告前提校正：§3.4 PID 缺陷已在当前 `ap-start.sh` 修复；§3.2 rfkill 判据反了（sysfs `0=soft blocked,1=unblocked,2=hard blocked`，真机已修）；§7 S20 改为 S21；§5 实际为 `toolModel` 单一 delegate。
 - 真机闭环：preflight `error=`；POST start → running=1 / 172.31.240.1/24 / AP-ENABLED / ap.conf 0600 / HTTP 无密码；POST stop → 地址/进程/ap.conf 清除，wlan0 192.168.2.194/24 不变；`S21 PASS`。CI `52476371061`、`52478800788` 全绿，Python 181 项、QML 31/31。新交接 `handoffs/2026-12-29-162655-ap-launch-and-tools-button/HANDOFF.md` READY。
+
+## 2026-12-29 · Drift 无声/失真卡滞根因修复 + 网页方形控件（tree 48a53cf5）
+
+- **无声根因**：`eq_coeffs()` shelf 分支 `alpha` 缺 `sqrt(2)` 且 highShelf `a0/a2` 符号反 → 极点在单位圆外（默认 +4dB 低架根 ~2.0）→ biquad 输出 NaN → `(int16_t)NaN=0` → loopback 全零、`eq_drc_process` 不打开 `hw:0,0`。按 RBJ cookbook 修正；`tests/test_drift_eq.c` TDD 先失败（`eq_peak=1.78e38`）后 `bad=0`；真机 `card0/pcm0p` 由 closed 变 RUNNING。
+- **失真卡滞根因与修复**：对齐 `e1_core` 实时基线——非阻塞 `hw:7,0,0` `period=4096/buffer=16384` + `SCHED_FIFO` + `avail_update` 门控 `snd_pcm_wait` + HTTP 线程预 mmap（OPT-01）+ 短片段 `fadein_len()` 钳制到交叉淡化起点 + VU 峰值保持；`/status` 增 `max_us/slow/blocks/alsa_*` 诊断。
+- **网页控件改方形**：`drift/web/index.html` 按钮 36×36、数字输入 36×36、`.card` `aspect-ratio:1/1`、预设 52×52、chips 28×28、`REMOVE` 改方形 `RM`。
+- 验证：CI `52514122919` 全绿；Python 182 项（ASan/UBSan 10 项）连跑 5/5 OK；真机 `driftd=edd93cc6` `period=4096/buffer=16384`、`xruns=0/slow=0/alsa_short=0`、rain+fire `rms=0.038/0.049`、真实声卡 RUNNING、`S20/S21 PASS`、方形 UI 已上线。交接 `handoffs/2026-12-29-191336-drift-eq-nosound-fix/HANDOFF.md` READY。
