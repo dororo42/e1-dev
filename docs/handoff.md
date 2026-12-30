@@ -2922,3 +2922,9 @@ sh: write error: Device or resource busy
 - **修复**：`decode_segment()` 按 `mp.channels` 解码到临时缓冲，再展开为 L/R 双声道写入缓存；补 `tests/fixtures/drift-audio/aud_monotest_0.mp3`（5 KB）与 `tests/test_drift_eq.c` 单声道交替零块回归；CI `52743093668` 全绿、Python 185 项 OK。
 - **真机验收**：清空 `/userdata/drift/pcm` 冷启动新 `driftd=a7742e1b`，rain+fire `rms` 由 `0.029/0.049` 升至 `0.044/0.066`（消除 50% 静音块），`xruns=0/slow=0/alsa_*=0`、`card0/pcm0p RUNNING`；**用户确认「脉冲/失真消失，声音正常」**。
 - **经验入 skill**：`e1-audio-porting` 增补「素材真实 rate/channels 必须先 `ffprobe`/`drmp3` 核实，禁止按假设声道跨距解码；逐块 RMS 检查交替静音」。
+
+## 2026-12-30 · 网页 UI `dataset` 致命崩溃修复 + 用户声音模块（tree 58be8d08）
+
+- **WebUI 无法使用根因**：`mk()` 用 `Object.assign(document.createElement(s), v)` 给只读 `HTMLElement.dataset` 赋值，脚本在首张卡片处抛 `TypeError: Cannot set property dataset...` 中止，导致卡片/托盘/预设/事件全部未渲染。修复为逐键赋值（`dataset` 用 `Object.assign(e.dataset, ...)`，`aria-*` 用 `setAttribute`），并改为仅在加载态变化时调整 DOM 顺序（避免每秒移动节点吞掉点击）。用 jsdom 实测 11 卡片/8 槽/7 预设、add/remove 往返与用户声音 toggle 均无异常。
+- **用户声音模块**：`driftd.c` 新增 `E1_DRIFT_USER_DIR`（默认 `/userdata/drift/user`，最多 12 个 MP3）、`POST /upload?name=<stem>`（同源门禁、MP3 magic 校验、≤4 MB、文件名 `[A-Za-z0-9_-]{1,20}`）、`GET /user_sounds.json`、`add=user:<stem>` 动态 `SoundDef`（1 段、`gain_trim=1`、缓存 `user_<stem>_0.s16`）；`/event` 仍保持 1024 B 体上限（P0-02 不变）。网页新增 USER SOUNDS 区（MP3 上传 + toggle 卡片）。
+- 验证：Python 186 项（含上传/列表/播放集成测试与 UI 静态守卫）OK、CI `52753933231` 全绿；真机 `driftd=59f4b1be`、`index=b6c214ef`：`upload→list→add=user:smoke(rms=0.071)→remove` 全链路通过，清理后 `S20/S21 PASS`。
