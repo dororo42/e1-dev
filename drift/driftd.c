@@ -237,14 +237,26 @@ static int decode_segment(const SoundDef *sd, int seg)
             free(pcm); fclose(f); unlink(tmp); drmp3_uninit(&mp);
             return 0;
         }
-        while (okout && (n = drmp3_read_pcm_frames_s16(&mp, 2048, pcm + got * 2)) > 0) {
-            got += n;
-            if (got + 2048 > cap) {
-                int16_t *bigger;
-                cap = got + 4096;
-                bigger = (int16_t *)realloc(pcm, cap * 4);
-                if (!bigger) { okout = 0; break; }
-                pcm = bigger;
+        /* Upstream res/raw MP3s are 48 kHz MONO; decoding them into a
+         * stereo-strided buffer left every other 2048-frame slot zero,
+         * producing a ~23 Hz pulse train.  Always expand to stereo here. */
+        {
+            int16_t raw[2048 * 2];
+            size_t ch = mp.channels ? mp.channels : 1;
+            while (okout && (n = drmp3_read_pcm_frames_s16(&mp, 2048, raw)) > 0) {
+                size_t j;
+                if (got + n > cap) {
+                    int16_t *bigger;
+                    cap = got + n + 2048;
+                    bigger = (int16_t *)realloc(pcm, cap * 4);
+                    if (!bigger) { okout = 0; break; }
+                    pcm = bigger;
+                }
+                for (j = 0; j < n; j++) {
+                    pcm[(got + j) * 2] = raw[j * ch];
+                    pcm[(got + j) * 2 + 1] = ch > 1 ? raw[j * ch + 1] : raw[j * ch];
+                }
+                got += n;
             }
         }
         if (okout && got > 0) {
