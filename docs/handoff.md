@@ -2865,3 +2865,10 @@ sh: write error: Device or resource busy
 - 客观波形核实：driftd 环回 PCM 干净（peak 9924、无削波、100ms RMS 稳定 765–1458），但高频能量 38.5% >6kHz（RemoteFM1 AOT 仅 1.4%、peak 4150）；失真发生在下游原生 `eq_drc_process` 的 `ladspa eq_drc_stereo`（`EQ_LOW_POWERMODE=TRUE`）。
 - 结合 E1 硬件修改：`e1web/driftctl.sh` 启动 driftd 时默认 `E1_DRIFT_PCM=hw:0,0`，直出真实扬声器 codec，完全绕开 `hw:7,1,0→hw:0,0` 的原生 LADSPA EQ/DRC；保留上游 SPEAKER EQ 曲线（+4/-3）与 gainTrim；与 RemoteFM1 互斥实测双向通过。
 - 验证：CI `52529095778` 全绿、Python 183 项 OK；真机 driftd pid 30781 独占 `pcmC0D0p`、`xruns=0/slow=0`、rain+fire `rms=0.025/0.041`、`S20/S21 PASS`。
+
+## 2026-12-30 · 报告 202612301056 的 A–G 修复（tree 5da85ebd）
+
+- 核实 `/home/doro/reports/202612301056-zhipu-你的核实有问题，drift-driftd.c这些应该都在项目里-turn-2msg.md`（上轮 GLM 承认先前树快照过时，`drift/driftd.c` 确在 e1-dev）：A–G 与文档不符项均属实。
+- **A**：按上游 `Resampler.kt` 实现 32-tap Blackman 加窗 sinc 多相离线重采样（`HALF_TAPS=32/CUTOFF=0.95/up=160/down=147`，循环接缝无缝），替换线性 `rs_next`；解码整段后一次性重采样写 `.s16` 缓存。
+- **B**：多层混音总线按 `1/sqrt(active)` 留余量，避免 SoftLimiter 频繁动作；**C**：`output` 命令按上游 `EqCurve.factory` 切换 SPEAKER(+4/-3)/STEREO·PHONES(flat) 并 `eq_recalc()`；**D**：补 `PTHREAD_EXPLICIT_SCHED` 使 `SCHED_FIFO` 生效，RT 权限被拒时回退普通优先级而非退出；**E**：`layer_setup` 的 `fadein_len(L->cur_s)` 移到 `cur_s` 赋值之后；**F**：音量渐变改为逐样本 `g0 + g_step * i`；**G/文档**：头注释更新为 `E1_DRIFT_PCM` 默认 `hw:0,0`、无单声道下混、逐输出 EQ 曲线。
+- 验证：Python 184 项（含 ASan/UBSan 11 项与新报告回归）OK；CI `52668068258` 全绿。设备当前 USB/LAN 均离线，待重连后部署 `driftd`。
