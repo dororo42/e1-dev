@@ -142,6 +142,53 @@ static void user_registry_refresh(void)
     }
     closedir(d);
 }
+/* Snapshot of active layers captured by status_json() (HTTP thread) so
+ * preset_save can persist exactly what the user hears. */
+static float g_eq[3];
+static char g_last_ids[MAX_LAYERS][32], g_last_vars[MAX_LAYERS][32];
+static float g_last_vols[MAX_LAYERS];
+static int g_last_n;
+static const char *user_preset_path(void)
+{
+    static char path[640];
+    snprintf(path, sizeof path, "%s/presets.txt", user_dir());
+    return path;
+}
+static int valid_preset_name(const char *s)
+{
+    size_t i, n;
+    if (!s) return 0;
+    n = strlen(s);
+    if (n < 1 || n > 24) return 0;
+    for (i = 0; i < n; i++)
+        if (!isalnum((unsigned char)s[i]) && s[i] != '_' && s[i] != '-' && s[i] != ' ') return 0;
+    return 1;
+}
+static void user_preset_save(const char *name)
+{
+    FILE *f = fopen(user_preset_path(), "r"), *out;
+    char line[1024], keep[32][1024];
+    int n = 0, i, written = 0;
+    mkdir(user_dir(), 0755);
+    if (f) {
+        while (fgets(line, sizeof line, f) && n < 32) {
+            char tmp[64];
+            if (sscanf(line, "%63[^|]", tmp) == 1 && !strcmp(tmp, name)) continue;
+            snprintf(keep[n++], sizeof keep[0], "%s", line);
+        }
+        fclose(f);
+    }
+    out = fopen(user_preset_path(), "w");
+    if (!out) return;
+    fprintf(out, "%s|%g,%g,%g|", name, g_eq[0], g_eq[1], g_eq[2]);
+    for (i = 0; i < g_last_n; i++)
+        fprintf(out, "%s%s:%s:%g", i ? ";" : "", g_last_ids[i], g_last_vars[i], g_last_vols[i]);
+    fprintf(out, "\n");
+    for (i = 0; i < n; i++) fputs(keep[i], out);
+    fclose(out);
+    written = 1;
+    (void)written;
+}
 static const SoundDef *cat_find(const char *id)
 {
     int i;
@@ -409,7 +456,7 @@ typedef struct {
     double rms_acc; unsigned rms_n;
 } Layer;
 static Layer g_layer[MAX_LAYERS];
-static float g_eq[3];                /* dB, low/mid/high */
+/* dB, low/mid/high (forward-declared above for user_preset_save) */
 static int g_output_speaker = 1;
 static int g_muted;
 static long long g_timer_end_ms;     /* 0 = off; CLOCK_MONOTONIC based */
@@ -942,9 +989,16 @@ static void status_json(void)
         if (rem < 0) rem = 0;
         rem = (rem + 999) / 1000;   /* report whole seconds, ceil */
     }
+    g_last_n = 0;
     for (i = 0; i < MAX_LAYERS; i++) {
         Layer *L = &g_layer[i];
         if (!L->used) continue;
+        if (g_last_n < MAX_LAYERS) {
+            snprintf(g_last_ids[g_last_n], sizeof g_last_ids[0], "%s", L->id);
+            snprintf(g_last_vars[g_last_n], sizeof g_last_vars[0], "%s", L->var ? L->var->id : "");
+            g_last_vols[g_last_n] = L->vol_target;
+            g_last_n++;
+        }
         playing++;
         if (L->rms_n) {
             /* Peak-hold VU with gentle decay so a poll landing in a brief gap
@@ -1224,6 +1278,49 @@ static void handle_client(int fd)
             else if (!strncmp(kv[0], "mute=", 5)) queue_cmd("mute|%s", kv[0] + 5);
             else if (!strncmp(kv[0], "stop=", 5)) queue_cmd("stop|1");
             else if (!strncmp(kv[0], "timer=", 6)) queue_cmd("timer|%s", kv[0] + 6);
+            else if (!strncmp(kv[0], "preset_save=", 12)) {
+                if (valid_preset_name(kv[0] + 12)) user_preset_save(kv[0] + 12);
+            }
+            else if (!strncmp(kv[0], "preset_load=", 12)) {
+                char name[64], *q;
+                snprintf(name, sizeof name, "%s", kv[0] + 12);
+                if (valid_preset_name(name) && (q = strstr(name, "%20"))) *q = 0;
+                if (valid_preset_name(name)) {
+                    FILE *f = fopen(user_preset_path(), "r");
+                    char line[1024];
+                    if (f) {
+                        while (fgets(line, sizeof line, f)) {
+                            char fn[64], eqs[64], lays[900];
+                            if (sscanf(line, "%63[^|]|%63[^|]|%899[^\n]", fn, eqs, lays) == 3 &&
+                                !strcmp(fn, name)) {
+                                float lo = 0, mi = 0, hi = 0;
+                                char *tok, *save = NULL;
+                                if (sscanf(eqs, "%f,%f,%f", &lo, &mi, &hi) == 3)
+                                    queue_cmd("eq|%g|%g|%g", lo, mi, hi);
+                                queue_cmd("stop|1");
+                                for (tok = strtok_r(lays, ";", &save); tok; tok = strtok_r(NULL, ";", &save)) {
+                                    char id[32] = "", var[32] = "", *c1, *c2; float vol = 0.5f;
+                                    const SoundDef *psd;
+                                    /* Split from the right: user IDs contain ':' (user:<stem>). */
+                                    c2 = strrchr(tok, ':');
+                                    if (!c2) continue;
+                                    *c2 = 0; vol = strtof(c2 + 1, NULL);
+                                    c1 = strrchr(tok, ':');
+                                    if (!c1) continue;
+                                    snprintf(var, sizeof var, "%s", c1 + 1);
+                                    *c1 = 0;
+                                    snprintf(id, sizeof id, "%s", tok);
+                                    psd = cat_find(id);
+                                    if (psd) decode_sound_segments(psd);
+                                    queue_cmd("add|%s|%s|%g", id, var, vol);
+                                }
+                                break;
+                            }
+                        }
+                        fclose(f);
+                    }
+                }
+            }
             else if (!strncmp(kv[0], "preset=", 7)) {
                 int i;
                 for (i = 0; i < NPRESET; i++)
@@ -1251,6 +1348,25 @@ static void handle_client(int fd)
                           i ? "," : "", g_user_stems[i], g_user_stems[i]);
         }
         p += snprintf(p, (size_t)(end - p), "]}");
+        write_resp(fd, 200, "application/json", out);
+        close(fd);
+        return;
+    }
+    if (!strncmp(path, "/user_presets.json", 18)) {
+        char line[1024], out[4096], *p = out, *end = out + sizeof out;
+        FILE *f = fopen(user_preset_path(), "r");
+        p += snprintf(p, (size_t)(end - p), "{\"presets\":[");
+        if (f) {
+            int first = 1;
+            while (fgets(line, sizeof line, f)) {
+                char name[64]; const char *sep;
+                if (sscanf(line, "%63[^|]", name) != 1 || !valid_preset_name(name)) continue;
+                sep = first ? "" : ","; first = 0;
+                p += snprintf(p, (size_t)(end - p), "%s{\"name\":\"%s\"}", sep, name);
+            }
+            fclose(f);
+        }
+        snprintf(p, (size_t)(end - p), "]}");
         write_resp(fd, 200, "application/json", out);
         close(fd);
         return;

@@ -292,12 +292,15 @@ class TestDriftd(unittest.TestCase):
         self.assertIn("id=tray", html)
         self.assertIn("id=health", html)
         self.assertIn("dbToLin", html)
-        self.assertIn("grid-template-columns:repeat(auto-fill,minmax(148px,1fr))", html)
+        self.assertIn("grid-template-columns:repeat(auto-fill,minmax(156px,1fr))", html)
         self.assertNotIn("textContent='REMOVE'", html)
         self.assertNotIn("e1tok=", html)
         self.assertNotIn("Object.assign(document.createElement", html)
         self.assertIn("id=users", html)
         self.assertIn("/upload?name=", html)
+        self.assertIn("MY SOUNDS", html)
+        self.assertIn("MY PRESETS", html)
+        self.assertIn("data-theme=daylight", html)
 
     def test_user_sounds_upload_and_play(self):
         """Backend user-sounds module: POST /upload, GET /user_sounds.json, add/remove."""
@@ -328,8 +331,13 @@ class TestDriftd(unittest.TestCase):
                          "Content-Type": "application/octet-stream"})
             up = json.loads(urllib.request.urlopen(req, timeout=5).read())
             self.assertEqual(up["id"], "user:myclip")
+            req2 = urllib.request.Request("http://127.0.0.1:18136/upload?name=myclip2", data=mp3,
+                headers={"X-E1-Request": "1", "Host": "127.0.0.1:18136",
+                         "Content-Type": "application/octet-stream"})
+            up2 = json.loads(urllib.request.urlopen(req2, timeout=5).read())
+            self.assertEqual(up2["id"], "user:myclip2")
             lst = json.loads(urllib.request.urlopen("http://127.0.0.1:18136/user_sounds.json", timeout=5).read())
-            self.assertIn("user:myclip", [x["id"] for x in lst["sounds"]])
+            self.assertEqual({x["id"] for x in lst["sounds"]}, {"user:myclip", "user:myclip2"})
             def u_post(q):
                 rq = urllib.request.Request("http://127.0.0.1:18136/event", data=q.encode(),
                     headers={"X-E1-Request": "1", "Host": "127.0.0.1:18136"})
@@ -344,7 +352,22 @@ class TestDriftd(unittest.TestCase):
                 if layers: break
                 time.sleep(0.1)
             self.assertEqual(layers[0]["id"], "user:myclip")
+            u_post("add=user:myclip2&vol=0.6")
+            time.sleep(0.5)
+            u_post("eq=2,0,-6")
+            time.sleep(0.5)
+            st = u_status()   # refresh g_last_* snapshot before save
+            self.assertEqual(len(st["layers"]), 2)
+            u_post("preset_save=MyMix")
+            pl = json.loads(urllib.request.urlopen("http://127.0.0.1:18136/user_presets.json", timeout=5).read())
+            self.assertIn("MyMix", [x["name"] for x in pl["presets"]])
+            u_post("preset_load=MyMix")
+            time.sleep(0.8)
+            st2 = u_status()
+            self.assertEqual({l["id"] for l in st2["layers"]}, {"user:myclip", "user:myclip2"})
+            self.assertEqual(st2["eq"], {"low": 2, "mid": 0, "high": -6})
             u_post("remove=user:myclip")
+            u_post("remove=user:myclip2")
         finally:
             proc.terminate()
             try: proc.wait(timeout=3)
