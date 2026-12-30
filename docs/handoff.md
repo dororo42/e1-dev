@@ -2879,3 +2879,38 @@ sh: write error: Device or resource busy
 - **Drift 网页 UI**（`drift/web/index.html`）：ADD/REMOVE 合并为卡片单一 toggle（`ADD` ↔ `ON · ×`，以 `/status` 为唯一状态源）；响应式行列式网格（2/3/4 列 `auto-fill minmax(148px,1fr)`、固定卡片高、已加载优先排序）；底部 8 槽 sticky 托盘（dB 音量滑条 `-40..0 dB`、× 移除、空槽编号）；顶部 sticky 传输区 + 健康灯（`xruns/slow/alsa_recov`）；1s 单轮询防并发。
 - **启动器项目要求**：主页面行高由 40 px 提到 **58 px**（与 `ToolsPage.qml` 一致、间距 8 px），6 行超出 320 面板改用可滑动 `Flickable`（`homeFlick`）；已写入 `AGENTS.md` 长期规则并由 `tst_swipe.qml::test_home_rows_match_tools_height` 守护。
 - 验证：Python 185 项 OK、QML 32/32 OK；设备 USB/LAN 仍离线，待重连部署。
+
+## 2026-12-30 · 音频移植失真/卡滞经验总结（RemoteFM1 + Drift，含证据分级）
+
+> 证据分级：`FACT` 直接观察源码/设备；`METRIC` 带实测数字；`INFERENCE` 推导未 A/B 证实；`UNKNOWN` 证据不足。本地已提炼 skill：`/home/doro/.codebuddy/skills/e1-audio-porting/SKILL.md`。
+
+### 一、RemoteFM1（wasm3 → wasm2c AOT）已证实原因
+
+| 原因 | 证据 | 修复 |
+|---|---|---|
+| `default` ALSA 展开 `plug+speexrate_medium+softvol+dmix`（硬件 48 kHz）→ 软件二次重采样 + dmix 4096 帧仅 85 ms | FACT/METRIC（handoff 2026-12-27） | 直开 `hw:7,0,0` 48 kHz + 深缓冲 24576→65536 帧（1.36 s）+ 非阻塞 + `SCHED_FIFO` |
+| wasm3 解释器算力不足：`step_us` 19190µs（-O2）→ 1119µs（-O3）→ AMB-1 1755µs（≈2× 实时），`cs1` 1233 xrun/8s | METRIC | `-O3`、降刷新率、按 `snd_pcm_delay<=4096` 节流（AMB-1 `silence` 481→34，-93%）；根治为 CI wasm2c AOT `.so`：`step_us 1755→466→386µs`、`silence=0`、`xruns=0` |
+| 播放期周期写 1 MB flash → 300–800 ms 尖峰 | FACT | 仅卸载时保存（P2-10 原子落盘） |
+| `hw:0,0` 由原生 `eq_drc_process` pid 633 持有 48 kHz/1024/4096；loopback 48 kHz | FACT | 继续经 `hw:7,0,0`→原生守护，不直碰 `hw:0,0` |
+
+### 二、Drift（本会话）已证实原因与未决项
+
+| 原因 | 证据 | 修复 |
+|---|---|---|
+| 无声：RBJ shelf `alpha` 缺 √2、highShelf `a0/a2` 符号错 → 极点 >1 → NaN → int16 全 0 | FACT/METRIC：TDD 先复现 `eq_peak=1.78e38 bad=1`，修后 `bad=0`、极点全 <1，`card0/pcm0p` 由 closed 变 RUNNING | 按上游 `Dsp.kt` 修正系数，加 `tests/test_drift_eq.c` |
+| 栈越界：P0-01 帧/元素容量混淆 360B；P0-02 HTTP 长头+body 无界 | FACT/METRIC：ASan/UBSan 复现 | 容量常量、头/体分离、413/431、5s 超时 |
+| 卡滞/断续：阻塞 200 ms 配置（period 2400/buffer 9600）+ 无 RT + 音频线程 `seg_map()` mmap | FACT | 对齐 e1_core：非阻塞 4096/16384 + `avail_update` 门控 `snd_pcm_wait` + HTTP 线程预 mmap；`/status` 加 `max_us/slow/blocks/alsa_*` |
+| **曾误判 `SCHED_FIFO` 已生效**：缺 `PTHREAD_EXPLICIT_SCHED`，inherit 静默忽略 attr | FACT（报告 202612301056 D） | 补 `PTHREAD_EXPLICIT_SCHED`，RT 被拒时回退普通优先级（否则非特权环境启动失败） |
+| 短段淡入 `fadein_len(NULL)`、`layer_setup` 顺序错、音量块级阶跃、缺 `gainTrim`、output 不换 EQ、线性重采样 | FACT/METRIC：线性重采样与 soxr SNR 64.1 dB | `fadein_len` 钳制到中点并移到 `cur_s` 赋值后、逐样本音量渐变、补 `gain_trim` 与工厂 EQ、按上游 `Resampler.kt` 换 32-tap Blackman sinc 离线多相 |
+| **失真**：环回 PCM 干净（peak 9924、无削波、100ms RMS 765–1458），但 38.5% 能量 >6 kHz（RemoteFM1 AOT 仅 1.4%、peak 4150）；原生 LADSPA `eq_drc_stereo` 处理宽带噪声致失真属 `INFERENCE`（未 A/B 听感证实） | FACT（波形/频谱）+ INFERENCE | `driftctl.sh` 改 `E1_DRIFT_PCM=hw:0,0` 直出绕过原生 EQ/DRC（FACT：driftd 独占 `pcmC0D0p`，xruns=0） |
+| **用户仍报失真，最终根因** | **UNKNOWN**：设备 USB/LAN 离线，无法继续抓波形与做 A/B；报告 A–G 修复已 CI 绿但**未上机验证** | 保留为待办，重连后按信号链逐段隔离 |
+
+### 三、后续移植避坑清单（精简版）
+
+1. 先画完整信号链，逐段取证（解码/重采样 → DSP → ALSA → 原生守护 → codec）；**禁止**凭听感描述跳段改代码。
+2. 直开硬件 `hw:X`，绝不经过 `default`（`plug+speexrate+dmix` 二次重采样 + 85 ms 浅缓冲）；深缓冲 + 非阻塞 + `SCHED_FIFO` **必须配 `PTHREAD_EXPLICIT_SCHED`** + `avail_update` 门控 + xrun 恢复限速。
+3. 音频线程零阻塞 IO：解码、mmap/madvise、flash 持久化全部移出 RT 线程；按硬件时钟节流避免抽干 ring 补静音。
+4. 移植第一天就写 DSP 数值回归（极点半径 <1、输出有限、与上游参考 SNR），逐行核对上游系数/gainTrim/工厂 EQ/淡变曲线；不臆加下混、低通或固定衰减。
+5. RK3308 wasm3 算力上限需实测 `step_us`，重核心走 CI wasm2c AOT。
+6. 诊断优先：`/status` 指标 + `/proc/asound/*/hw_params` 写/读侧 rate + 环回 PCM 抓波形；无 A/B 听感证实不得宣称失真已修复。
+7. E1 运维坑：勿从 adb 会话 kill/restart `eq_drc_process`（dshare 冲突且跨会话即死），需恢复时 `adb reboot`。
