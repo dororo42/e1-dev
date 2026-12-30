@@ -346,19 +346,19 @@ Item {
             verify(dr.x + dr.width <= 280.5, "Drift right block overflows row")
             verify(dn.x + dn.width <= dr.x + 0.5, "Drift name overlaps address")
             // Drift sits directly below RemoteFM1 with the same uniform gap.
-            compare(dn.parent.y, rn.parent.y + rn.parent.height + 2)
-            verify(dn.parent.y + dn.parent.height <= 320 - 24, "Drift row eats idle caption band")
+            compare(dn.parent.y, rn.parent.y + rn.parent.height + 8)
+            verify(findChild(hp, "homeFlick").contentHeight > 320, "home rows must scroll")
             // All six home rows share geometry and never overlap.
             var names = ["drumName","remoteFmName","driftName","shName","vmpcName","padwolfName"]
             var prev = null
             for (var i = 0; i < names.length; i++) {
                 var row = findChild(hp, names[i]).parent
-                compare(row.x, 12)
+                compare(row.x, 0)
                 compare(row.width, 296)
-                compare(row.height, 40)
+                compare(row.height, 58)
                 compare(row.radius, 8)
                 compare(row.border.width, 1)
-                if (prev) verify(row.y >= prev.y + prev.height + 2,
+                if (prev) verify(row.y >= prev.y + prev.height + 8,
                                  "home rows overlap: " + names[i])
                 prev = row
             }
@@ -392,6 +392,26 @@ Item {
             verify(sr.x + sr.width <= 280.5, "shuffle right block overflows row")
             hp.destroy(); wait(30)
         }
+        function test_home_rows_match_tools_height() {
+            var hc = Qt.createComponent("qml/pages/HomePage.qml")
+            var tc = Qt.createComponent("qml/pages/ToolsPage.qml")
+            compare(hc.status, Component.Ready, hc.errorString())
+            compare(tc.status, Component.Ready, tc.errorString())
+            var hp = hc.createObject(null, { width: 320, height: 320, visible: true })
+            var m = Qt.createQmlObject(
+                'import QtQuick 2.9; ListModel { ListElement { toolKey: "ftp"; toolName: "FTP" } }', tests)
+            var tp = tc.createObject(null, { width: 320, height: 320, visible: true, toolsModel: m })
+            wait(200)
+            var dn = findChild(hp, "drumName"), rn = findChild(tp, "rowName")
+            var fl = findChild(hp, "homeFlick")
+            verify(dn && rn && fl)
+            compare(dn.parent.height, rn.parent.height)
+            compare(dn.parent.width, rn.parent.width)
+            compare(dn.parent.radius, rn.parent.radius)
+            verify(fl.contentHeight > fl.height, "home page must scroll when rows are 58px tall")
+            hp.destroy(); tp.destroy(); m.destroy(); wait(30)
+        }
+
         function test_tools_ap_row_matches_ftp() {
             var c = Qt.createComponent("qml/pages/ToolsPage.qml")
             compare(c.status, Component.Ready, c.errorString())
@@ -507,14 +527,14 @@ Item {
             var pn = findChild(hp, "padwolfName"), pr = findChild(hp, "padwolfRight")
             var sn = findChild(hp, "shName")
             verify(pn && pr && sn, "padwolf row name/right-block must exist")
-            // Padwolf is the last row: below ShuffleDrummer, inside the 320 panel.
+            // Padwolf is the last row: below ShuffleDrummer, reachable by scrolling.
             verify(sn.parent.y < pn.parent.y, "Padwolf must be below ShuffleDrummer")
-            verify(pn.parent.y + pn.parent.height <= 320 - 24,
-                   "padwolf row eats the idle caption band: bottom=" +
-                   (pn.parent.y + pn.parent.height))
-            // Same geometry as the other rows (5 rows share 320px now).
+            var fl = findChild(hp, "homeFlick")
+            verify(fl.contentHeight >= pn.parent.y + pn.parent.height + 24,
+                   "home Flickable must reach the last row")
+            // Same geometry as the other rows (58 px tall, matching ToolsPage).
             compare(pn.parent.width, 296)
-            compare(pn.parent.height, 40)
+            compare(pn.parent.height, 58)
             verify(pr.x + pr.width <= 280.5, "padwolf right block overflows row")
             verify(pn.x + pn.width <= pr.x + 0.5, "padwolf name overlaps address")
             verify(pr.height > 20, "padwolf right block must stack two lines")

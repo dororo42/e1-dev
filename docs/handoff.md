@@ -2872,3 +2872,10 @@ sh: write error: Device or resource busy
 - **A**：按上游 `Resampler.kt` 实现 32-tap Blackman 加窗 sinc 多相离线重采样（`HALF_TAPS=32/CUTOFF=0.95/up=160/down=147`，循环接缝无缝），替换线性 `rs_next`；解码整段后一次性重采样写 `.s16` 缓存。
 - **B**：多层混音总线按 `1/sqrt(active)` 留余量，避免 SoftLimiter 频繁动作；**C**：`output` 命令按上游 `EqCurve.factory` 切换 SPEAKER(+4/-3)/STEREO·PHONES(flat) 并 `eq_recalc()`；**D**：补 `PTHREAD_EXPLICIT_SCHED` 使 `SCHED_FIFO` 生效，RT 权限被拒时回退普通优先级而非退出；**E**：`layer_setup` 的 `fadein_len(L->cur_s)` 移到 `cur_s` 赋值之后；**F**：音量渐变改为逐样本 `g0 + g_step * i`；**G/文档**：头注释更新为 `E1_DRIFT_PCM` 默认 `hw:0,0`、无单声道下混、逐输出 EQ 曲线。
 - 验证：Python 184 项（含 ASan/UBSan 11 项与新报告回归）OK；CI `52668068258` 全绿。设备当前 USB/LAN 均离线，待重连后部署 `driftd`。
+
+## 2026-12-30 · Drift 网页 UI 优化 + 启动器主页面行高统一（tree 待推送）
+
+- 核实报告 `202612301129-zhipu-对于drift的移植网页ui也给出建议...md`：GLM 因抓取失败基于旧契约推断，其中「`output` 不换 EQ 曲线」已过时（上一轮已修 C），其余约束与现状一致。
+- **Drift 网页 UI**（`drift/web/index.html`）：ADD/REMOVE 合并为卡片单一 toggle（`ADD` ↔ `ON · ×`，以 `/status` 为唯一状态源）；响应式行列式网格（2/3/4 列 `auto-fill minmax(148px,1fr)`、固定卡片高、已加载优先排序）；底部 8 槽 sticky 托盘（dB 音量滑条 `-40..0 dB`、× 移除、空槽编号）；顶部 sticky 传输区 + 健康灯（`xruns/slow/alsa_recov`）；1s 单轮询防并发。
+- **启动器项目要求**：主页面行高由 40 px 提到 **58 px**（与 `ToolsPage.qml` 一致、间距 8 px），6 行超出 320 面板改用可滑动 `Flickable`（`homeFlick`）；已写入 `AGENTS.md` 长期规则并由 `tst_swipe.qml::test_home_rows_match_tools_height` 守护。
+- 验证：Python 185 项 OK、QML 32/32 OK；设备 USB/LAN 仍离线，待重连部署。

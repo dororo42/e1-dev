@@ -5,8 +5,9 @@ import "../components"
 // only draws one row per project: name on the left, state on the right, same
 // geometry and highlight rules as the right-swipe tools page.  Tapping a row
 // starts the program, tapping it again stops it (main.qml owns the toggle).
-// Five rows share the 320x320 panel: header at 8/36, rows 48..284 (44 px
-// tall, 4 px apart), idle caption above the bottom edge.
+// Six rows share the 320x320 panel: header at 8/36, then a scrollable
+// Flickable with 58 px tall rows (8 px apart, matching ToolsPage.qml),
+// idle caption above the bottom edge.
 Item {
     id: homeRoot
     property bool actionsEnabled: true
@@ -76,9 +77,21 @@ Item {
         font.pixelSize: 9
     }
 
+    Flickable {
+        id: homeFlick
+        objectName: "homeFlick"
+        y: 44; width: 320; height: 276
+        contentWidth: 320; contentHeight: 6 * 58 + 5 * 8 + 24
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        onMovementStarted: homeRoot.activity()
+        onDragEnded: homeRoot.activity()
+
+        Column {
+            x: 12; y: 0; width: 296; spacing: 8
+
     Rectangle {
-        x: 12; y: 44
-        width: 296; height: 40; radius: 8
+        width: 296; height: 58; radius: 8
         color: maD.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (drumStatus === "运行中"
@@ -133,8 +146,7 @@ Item {
     }
 
     Rectangle {
-        x: 12; y: 86
-        width: 296; height: 40; radius: 8
+        width: 296; height: 58; radius: 8
         color: maR.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (remoteFmStatus === "运行中"
@@ -189,8 +201,7 @@ Item {
     }
 
     Rectangle {
-        x: 12; y: 128
-        width: 296; height: 40; radius: 8
+        width: 296; height: 58; radius: 8
         color: maDrift.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (driftStatus === "运行中"
@@ -245,8 +256,7 @@ Item {
     }
 
     Rectangle {
-        x: 12; y: 170
-        width: 296; height: 40; radius: 8
+        width: 296; height: 58; radius: 8
         color: maSh.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (shuffleStatus === "运行中"
@@ -301,8 +311,7 @@ Item {
     }
 
     Rectangle {
-        x: 12; y: 212
-        width: 296; height: 40; radius: 8
+        width: 296; height: 58; radius: 8
         color: maV.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (vmpcStatus === "运行中"
@@ -357,8 +366,7 @@ Item {
     }
 
     Rectangle {
-        x: 12; y: 254
-        width: 296; height: 40; radius: 8
+        width: 296; height: 58; radius: 8
         color: maP.pressed ? "#1d2a36" : "#12181f"
         border.width: 1
         border.color: (padwolfStatus === "运行中"
@@ -412,6 +420,9 @@ Item {
         }
     }
 
+
+        } // Column
+    } // Flickable
 
     Text {
         anchors.bottom: parent.bottom

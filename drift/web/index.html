@@ -1,116 +1,184 @@
 <!doctype html><html lang=zh><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>DRIFT · E1</title>
 <style>
-:root{--bg:#060A07;--card:rgba(22,42,26,.16);--line:rgba(64,132,80,.22);--bright:#2FE04A;--mid:#3F9A52;--dim:#357A44;--faint:#2C5436;--text:#5A8A64;--vu-off:#173A22;--amber:#D9A82E;--red:#E0532F}
+:root{--bg:#060A07;--panel:#0B120D;--card:rgba(22,42,26,.20);--line:rgba(64,132,80,.28);--bright:#2FE04A;--mid:#3F9A52;--dim:#357A44;--faint:#2C5436;--text:#7FAE87;--vu-off:#173A22;--amber:#D9A82E;--red:#E0532F}
 *{box-sizing:border-box}
-body{font-family:ui-monospace,Consolas,monospace;background:var(--bg);color:var(--text);margin:0;padding:14px}
-main{max-width:640px;margin:0 auto}
-h1{font-size:15px;letter-spacing:6px;color:var(--bright);margin:0 0 2px}
-.st{font-size:11px;letter-spacing:2px;color:var(--dim)}
+body{font-family:ui-monospace,Consolas,monospace;background:var(--bg);color:var(--text);margin:0;padding:0 12px 112px}
+main{max-width:960px;margin:0 auto}
+header{position:sticky;top:0;z-index:10;background:rgba(6,10,7,.96);backdrop-filter:blur(6px);padding:10px 0 8px;border-bottom:1px solid var(--line)}
+h1{font-size:15px;letter-spacing:6px;color:var(--bright);margin:0 0 2px;display:inline-block}
+.st{font-size:11px;letter-spacing:2px;color:var(--dim);margin-left:8px}
 .st.on{color:var(--bright)}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
-button{font-family:inherit;background:transparent;color:var(--mid);border:1px solid var(--line);padding:7px 11px;font-size:12px;letter-spacing:1px;cursor:pointer}
+.health{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--bright);margin-left:10px;vertical-align:middle}
+.health.warn{background:var(--amber)}.health.bad{background:var(--red)}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:8px 0}
+button{font-family:inherit;background:transparent;color:var(--mid);border:1px solid var(--line);padding:7px 10px;min-height:34px;font-size:11px;letter-spacing:1px;cursor:pointer}
 button:hover{color:var(--bright);border-color:var(--dim)}
-button.on{color:var(--ink,#060A07);background:var(--bright);border-color:var(--bright)}
-.card{border:1px solid var(--line);background:var(--card);padding:10px;margin:8px 0}
-.card h3{margin:0;font-size:13px;color:var(--bright);letter-spacing:2px}
-.card small{color:var(--dim)}
-.vu{display:flex;gap:2px;margin:6px 0}
-.vu i{width:9px;height:12px;background:var(--vu-off)}
+button.on{color:#060A07;background:var(--bright);border-color:var(--bright)}
+button:disabled{opacity:.45;cursor:not-allowed}
+label{font-size:11px;color:var(--dim)}
+input[type=number]{width:48px;height:34px;text-align:center;background:var(--bg);color:var(--bright);border:1px solid var(--line)}
+h2{font-size:10px;letter-spacing:3px;color:var(--dim);margin:12px 0 6px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:10px}
+@media(min-width:760px){.grid{grid-template-columns:repeat(4,1fr)}}
+.card{border:1px solid var(--line);background:var(--card);padding:10px;min-height:118px;display:flex;flex-direction:column;justify-content:space-between;gap:6px}
+.card.loaded{border-color:var(--bright);background:rgba(47,224,74,.09)}
+.card h3{margin:0;font-size:13px;color:var(--bright);letter-spacing:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card small{color:var(--dim);font-size:9px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vu{display:flex;gap:2px}
+.vu i{flex:1;height:6px;background:var(--vu-off)}
 .vu i.on{background:var(--bright)}
-input[type=range]{width:110px;accent-color:var(--bright)}
-.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
-.eq{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
-.eq label{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--dim);align-items:center}
-.chips{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
-.chips button{padding:3px 8px;font-size:10px}
+.toggle{width:100%;min-height:38px}
+.chips{display:flex;gap:4px;flex-wrap:wrap}
+.chips button{padding:3px 6px;min-height:24px;font-size:9px}
+.tray{position:fixed;left:0;right:0;bottom:0;z-index:10;background:rgba(11,18,13,.97);backdrop-filter:blur(6px);border-top:1px solid var(--line);padding:8px 12px}
+.tray-inner{max-width:960px;margin:0 auto;display:flex;gap:8px;overflow-x:auto;padding-bottom:4px}
+.slot{flex:0 0 132px;border:1px solid var(--line);background:var(--card);padding:6px;display:flex;flex-direction:column;gap:4px}
+.slot.empty{border-style:dashed;opacity:.55;align-items:center;justify-content:center;font-size:10px;color:var(--dim)}
+.slot .top{display:flex;justify-content:space-between;align-items:center;font-size:10px;color:var(--bright)}
+.slot .top button{padding:0 6px;min-height:20px;font-size:10px}
+.slot input[type=range]{width:100%;accent-color:var(--bright);height:18px}
+.slot .db{font-size:9px;color:var(--dim);text-align:right}
+.slot .vu i{height:3px}
 pre{font-size:10px;color:var(--faint);margin:4px 0}
 </style>
-<h1>DRIFT <span id=st class=st>·</span></h1>
+<header>
+<div><h1>DRIFT</h1><span id=st class=st>·</span><span id=health class=health title="audio health"></span></div>
 <div class=row>
-<button id=mute>MUTE</button>
-<button id=stopall>STOP ALL</button>
-<span style="font-size:11px;color:var(--dim)">SLEEP</span>
-<button data-t=15>15</button><button data-t=30>30</button><button data-t=60>60</button><button data-t=90>90</button>
+<button id=mute>MUTE</button><button id=stopall>STOP ALL</button>
+<span>SLEEP</span><button data-t=15>15</button><button data-t=30>30</button><button data-t=60>60</button><button data-t=90>90</button>
 <button id=out>SPK</button>
 </div>
 <div class=row>
-<span style="font-size:11px;color:var(--dim)">EQ dB</span>
-<span>LO <input id=elo type=number min=-12 max=6 value=4 style="width:52px;background:var(--bg);color:var(--bright);border:1px solid var(--line)"></span>
-<span>MID <input id=emi type=number min=-12 max=6 value=0 style="width:52px;background:var(--bg);color:var(--bright);border:1px solid var(--line)"></span>
-<span>HI <input id=ehi type=number min=-12 max=6 value=-3 style="width:52px;background:var(--bg);color:var(--bright);border:1px solid var(--line)"></span>
+<span>EQ dB</span>
+<span>LO <input id=elo type=number min=-12 max=6 value=4></span>
+<span>MID <input id=emi type=number min=-12 max=6 value=0></span>
+<span>HI <input id=ehi type=number min=-12 max=6 value=-3></span>
 <button id=eqap>APPLY</button>
 </div>
-<h2 style="font-size:10px;letter-spacing:3px;color:var(--dim)">PRESETS</h2>
-<div class=row id=presets></div>
-<h2 style="font-size:10px;letter-spacing:3px;color:var(--dim)">SOUNDS</h2>
-<div class=grid id=sounds></div>
+</header>
+<main>
+<h2>PRESETS</h2><div class=row id=presets></div>
+<h2>SOUNDS</h2><div class=grid id=sounds role=list></div>
 <pre id=msg></pre>
+</main>
+<div class=tray><div class=tray-inner id=tray></div></div>
 <script>
 const $=i=>document.getElementById(i);
-const post=(b)=>fetch('/event',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-E1-Request':'1'},body:b});
-function mk(s,v){return document.createElement(s)&&Object.assign(document.createElement(s),v||{})}
-let CAT=null;
+const H={'Content-Type':'application/x-www-form-urlencoded','X-E1-Request':'1'};
+const post=b=>fetch('/event',{method:'POST',headers:H,body:b}).then(r=>r.json());
+const dbToLin=db=>Math.pow(10,db/20);
+const linToDb=v=>Math.round(20*Math.log10(Math.max(v,0.01)));
+const mk=(s,v)=>Object.assign(document.createElement(s),v||{});
+const MAX_LAYERS=8;
+let CAT=null, cards={}, slots=[], lastV=-1, polling=false;
+let lastStatus={layers:[]};
+const toast=m=>{$('msg').textContent=m};
+
 function card(s){
-  const d=document.createElement('div');d.className='card';d.dataset.id=s.id;
-  const h=document.createElement('h3');h.textContent=s.name.toUpperCase();
-  const sm=document.createElement('small');sm.textContent=s.desc;
-  const vu=document.createElement('div');vu.className='vu';
-  for(let i=0;i<12;i++)vu.appendChild(document.createElement('i'));
-  const row=document.createElement('div');row.className='row';
-  const on=document.createElement('button');on.textContent='ADD';
-  const rg=document.createElement('input');rg.type='range';rg.min=0;rg.max=100;rg.value=50;rg.style.width='80px';
-  on.onclick=()=>{
+  const d=mk('div',{className:'card',dataset:{id:s.id},role:'listitem'});
+  d.appendChild(mk('h3',{textContent:s.name.toUpperCase()}));
+  d.appendChild(mk('small',{textContent:s.desc}));
+  const vu=mk('div',{className:'vu'});for(let i=0;i<12;i++)vu.appendChild(mk('i'));
+  d.appendChild(vu);
+  const toggle=mk('button',{className:'toggle',textContent:'ADD','aria-pressed':'false'});
+  toggle.onclick=()=>{
+    const loaded=lastStatus.layers.some(l=>l.id===s.id);
+    if(loaded)return post('remove='+s.id).then(refresh);
+    if(lastStatus.layers.length>=MAX_LAYERS)return toast('8/8 槽已满');
     const v=(s.variants&&s.variants.length)?(d.dataset.v||s.defaultVariant):null;
-    post('add='+s.id+(v?'&variant='+v:'')+'&vol='+(rg.value/100)).then(()=>on.textContent='ON',on.classList.add('on'));
-    on.classList.add('on');on.textContent='ON';
+    const vol=cardVol(s.id);
+    post('add='+s.id+(v?'&variant='+v:'')+'&vol='+vol).then(refresh);
   };
-  rg.onchange=()=>post('vol='+s.id+'&v='+(rg.value/100));
-  row.appendChild(on);row.appendChild(rg);
-  d.appendChild(h);d.appendChild(sm);d.appendChild(vu);d.appendChild(row);
+  d.appendChild(toggle);
   if(s.variants&&s.variants.length){
-    const ch=document.createElement('div');ch.className='chips';
+    const ch=mk('div',{className:'chips'});
     s.variants.forEach(v=>{
-      const b=document.createElement('button');b.textContent=v.label;
+      const b=mk('button',{textContent:v.label});
       b.onclick=()=>{d.dataset.v=v.id;ch.querySelectorAll('button').forEach(x=>x.classList.remove('on'));b.classList.add('on');
-        if(on.classList.contains('on'))post('add='+s.id+'&variant='+v.id+'&vol='+(rg.value/100));};
+        if(lastStatus.layers.some(l=>l.id===s.id))post('add='+s.id+'&variant='+v.id+'&vol='+cardVol(s.id)).then(refresh);};
       if(v.id===s.defaultVariant)b.classList.add('on');
       ch.appendChild(b);
     });
     d.appendChild(ch);
   }
-  const rm=document.createElement('button');rm.textContent='REMOVE';rm.style.marginTop='6px';
-  rm.onclick=()=>{post('remove='+s.id);on.classList.remove('on');on.textContent='ADD';};
-  d.appendChild(rm);
   return d;
 }
-fetch('/catalog.json').then(r=>r.json()).then(j=>{
-  CAT=j;const box=$('sounds');
-  j.sounds.forEach(s=>box.appendChild(card(s)));
-  const pb=$('presets');
-  j.presets.forEach(p=>{
-    const b=document.createElement('button');b.textContent=p.name.toUpperCase();b.title=p.blurb;
-    b.onclick=()=>post('preset='+p.name);pb.appendChild(b);
-  });
-});
-$('mute').onclick=()=>{$('mute').classList.toggle('on');post('mute='+($('mute').classList.contains('on')?1:0))};
-$('stopall').onclick=()=>post('stop=1');
-$('out').onclick=()=>{const s=$('out').textContent==='SPK'?'phones':'speaker';$('out').textContent=s==='speaker'?'SPK':'PHN';post('output='+s)};
-document.querySelectorAll('button[data-t]').forEach(b=>b.onclick=()=>post('timer='+b.dataset.t));
-$('eqap').onclick=()=>post('eq='+$('elo').value+','+$('emi').value+','+$('ehi').value);
-setInterval(()=>fetch('/status').then(r=>r.json()).then(d=>{
+const cardVol=id=>{const sl=slots.find(x=>x.dataset.id===id);return sl?String(dbToLin(Number(sl.querySelector('input').value))):'0.5'};
+
+function buildTray(){
+  const box=$('tray');box.textContent='';slots=[];
+  for(let i=0;i<MAX_LAYERS;i++){
+    const sl=mk('div',{className:'slot empty',textContent:(i+1)+'/'+MAX_LAYERS});
+    box.appendChild(sl);slots.push(sl);
+  }
+}
+function renderSlot(sl,L){
+  if(!L){sl.className='slot empty';sl.textContent=sl.dataset.idx+'/'+MAX_LAYERS;sl.dataset.id='';return;}
+  if(sl.dataset.key===L.id+'|'+(L.variant||''))return;
+  sl.className='slot';sl.dataset.id=L.id;sl.dataset.key=L.id+'|'+(L.variant||'');
+  const s=CAT&&CAT.sounds.find(x=>x.id===L.id);
+  const top=mk('div',{className:'top'});
+  top.appendChild(mk('span',{textContent:(s?s.name:L.id).toUpperCase()}));
+  const x=mk('button',{textContent:'×'});x.title='REMOVE';
+  x.onclick=()=>post('remove='+L.id).then(refresh);top.appendChild(x);
+  const db=linToDb(L.vol);
+  const rg=mk('input',{type:'range',min:'-40',max:'0',step:'1',value:String(db),'aria-label':(s?s.name:L.id)+' 音量'});
+  const lbl=mk('div',{className:'db',textContent:db+' dB'});
+  let timer=null,last=db;
+  rg.oninput=()=>{lbl.textContent=rg.value+' dB';const now=Number(rg.value);
+    if(timer)clearTimeout(timer);
+    if(Math.abs(now-last)>=3){last=now;post('vol='+L.id+'&v='+dbToLin(now));}
+    timer=setTimeout(()=>{last=now;post('vol='+L.id+'&v='+dbToLin(now));},300);};
+  const vu=mk('div',{className:'vu'});for(let i=0;i<12;i++)vu.appendChild(mk('i'));
+  sl.textContent='';sl.appendChild(top);sl.appendChild(rg);sl.appendChild(lbl);sl.appendChild(vu);
+}
+function render(d){
+  lastStatus=d;
+  const ls=d.layers||[];
   $('st').textContent=d.playing?('PLAYING '+d.playing):'IDLE';
   $('st').className='st'+(d.playing?' on':'');
   if(d.timer_remaining_s>=0)$('st').textContent+=' · SLEEP '+Math.ceil(d.timer_remaining_s/60)+'m';
-  document.querySelectorAll('.card').forEach(c=>{
-    const L=(d.layers||[]).find(x=>x.id===c.dataset.id);
-    const bars=c.querySelectorAll('.vu i');
-    const lvl=L?Math.min(12,Math.round(L.rms*40)):0;
+  const health=$('health');
+  health.className='health'+((d.alsa_recov||0)>0?' bad':((d.xruns||0)>0||(d.slow||0)>0?' warn':''));
+  health.title='xruns='+(d.xruns||0)+' slow='+(d.slow||0)+' alsa_recov='+(d.alsa_recov||0);
+  $('mute').classList.toggle('on',!!d.muted);
+  $('out').textContent=d.output==='speaker'?'SPK':'PHN';
+  if(d.eq){$('elo').value=d.eq.low;$('emi').value=d.eq.mid;$('ehi').value=d.eq.high;}
+  const box=$('sounds');
+  // Loaded-first ordering without rebuilding the DOM.
+  Object.values(cards).forEach(c=>{
+    const L=ls.find(x=>x.id===c.dataset.id);
+    const t=c.querySelector('.toggle');
+    t.classList.toggle('on',!!L);t.textContent=L?'ON · ×':'ADD';t.setAttribute('aria-pressed',L?'true':'false');
+    c.classList.toggle('loaded',!!L);
+    const bars=c.querySelectorAll('.vu i'),lvl=L?Math.min(12,Math.round(L.rms*40)):0;
     bars.forEach((b,i)=>b.classList.toggle('on',i<lvl));
-    const on=L?true:false;
-    const ob=c.querySelector('.row button');
-    ob.classList.toggle('on',on);ob.textContent=on?'ON':'ADD';
+    box.appendChild(c);
   });
-}).catch(()=>{$('st').textContent='OFFLINE'}),1000);
+  slots.forEach((sl,i)=>{sl.dataset.idx=String(i+1);renderSlot(sl,ls[i]);});
+  slots.forEach(sl=>{const L=ls.find(x=>x.id===sl.dataset.id);if(L){const bars=sl.querySelectorAll('.vu i');
+    const lvl=Math.min(12,Math.round(L.rms*40));bars.forEach((b,i)=>b.classList.toggle('on',i<lvl));}});
+}
+function refresh(){
+  if(polling)return;
+  polling=true;
+  fetch('/status').then(r=>r.json()).then(d=>{polling=false;lastV=d.v;render(d);})
+    .catch(()=>{polling=false;$('st').textContent='OFFLINE';});
+}
+fetch('/catalog.json').then(r=>r.json()).then(j=>{
+  CAT=j;const box=$('sounds');
+  j.sounds.forEach(s=>{cards[s.id]=card(s);box.appendChild(cards[s.id]);});
+  const pb=$('presets');
+  j.presets.forEach(p=>{const b=mk('button',{textContent:p.name.toUpperCase(),title:p.blurb});
+    b.onclick=()=>post('preset='+p.name).then(refresh);pb.appendChild(b);});
+  buildTray();refresh();
+});
+$('mute').onclick=()=>post('mute='+(lastStatus.muted?0:1)).then(refresh);
+$('stopall').onclick=()=>post('stop=1').then(refresh);
+$('out').onclick=()=>post('output='+(lastStatus.output==='speaker'?'phones':'speaker')).then(refresh);
+document.querySelectorAll('button[data-t]').forEach(b=>b.onclick=()=>post('timer='+b.dataset.t).then(refresh));
+$('eqap').onclick=()=>post('eq='+$('elo').value+','+$('emi').value+','+$('ehi').value).then(refresh);
+setInterval(()=>{if(!polling)refresh();},1000);
 </script>
 </html>

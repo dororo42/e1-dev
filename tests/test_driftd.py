@@ -285,6 +285,17 @@ class TestDriftd(unittest.TestCase):
         self.assertEqual(self.status()["eq"], {"low": 4, "mid": 0, "high": -3})
         self.post("stop=1")
 
+    def test_web_ui_merged_toggle_and_tray(self):
+        """Report 202612301129: catalog card toggles add/remove, tray + health."""
+        html = open(os.path.join(ROOT, "drift", "web", "index.html")).read()
+        self.assertIn("'ON · ×'", html)
+        self.assertIn("id=tray", html)
+        self.assertIn("id=health", html)
+        self.assertIn("dbToLin", html)
+        self.assertIn("grid-template-columns:repeat(auto-fill,minmax(148px,1fr))", html)
+        self.assertNotIn("textContent='REMOVE'", html)
+        self.assertNotIn("e1tok=", html)
+
     def test_status_shape(self):
         d = self.status()
         for k in ("v", "muted", "output", "eq", "xruns", "cache_bytes",
