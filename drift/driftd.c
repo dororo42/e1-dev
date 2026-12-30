@@ -8,10 +8,9 @@
  * (4500 ms, never earlier than the segment midpoint), 1500 ms layer fade-in,
  * 800 ms fade-out, FREQUENCY variants that sleep a random gap between
  * segments, a 3-band RBJ EQ with per-output factory curves, a tanh soft
- * limiter, and mono downmix for the speaker mode.  Output goes to the ALSA
- * loopback (hw:7,0,0) exactly like e1-remotefm1, so the native daemon keeps
- * driving the real codec; hw:0,0 is owned by the vendor process and must not
- * be touched.  A small HTTP server (default port 18099) serves the single
+ * limiter, and per-output factory EQ curves (SPEAKER +4/-3, STEREO/PHONES flat).
+ * Stereo output goes to E1_DRIFT_PCM (default hw:0,0 via driftctl.sh; set to
+ * hw:7,0,0 to route through the native loopback daemon).  A small HTTP server (default port 18099) serves the single
  * page UI, catalog.json and a status JSON, and takes commands as form posts.
  * C99, no external libraries beyond ALSA; glibc <= 2.26. */
 #define _GNU_SOURCE
@@ -134,30 +133,68 @@ static long cache_frame_count(const char *path)
     if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return -1;
     return (long)(st.st_size / 4);   /* S16 stereo = 4 bytes per frame */
 }
-/* 44100 -> 48000 linear resampler, exact 160/147 rate (from e1_core.c). */
-static uint64_t rs_m, rs_k;
-static int16_t rs_pl, rs_pr;
-static int rs_next(const int16_t *in, int n_in, int16_t *out, int out_cap)
+/* 44100 -> 48000 offline windowed-sinc polyphase resampler, ported from
+ * upstream Resampler.kt (HALF_TAPS=32 Blackman, CUTOFF=0.95, 160 phases).
+ * Runs once in the HTTP thread while caching a segment, never on the RT
+ * audio path; treats the segment as a loop so its seam stays seamless. */
+#define RS_HALF_TAPS 32
+#define RS_UP        160
+#define RS_DOWN      147
+#define RS_TAPS      (2 * RS_HALF_TAPS)
+static double g_rs_tab[RS_UP][RS_TAPS];
+static int g_rs_ready;
+static double rs_sinc(double x) { return x == 0.0 ? 1.0 : sin(M_PI * x) / (M_PI * x); }
+static double rs_blackman(double t)
 {
-    int o = 0, k;
-    if (n_in <= 0) return 0;
-    while (o < out_cap && (uint64_t)rs_m * 147u < 160u * rs_k) {
-        double t = ((double)rs_m * 147.0 - 160.0 * (double)(rs_k - 1)) / 160.0;
-        out[2*o]   = (int16_t)(rs_pl + (in[0] - rs_pl) * t);
-        out[2*o+1] = (int16_t)(rs_pr + (in[1] - rs_pr) * t);
-        o++; rs_m++;
+    double a;
+    if (t <= -1.0 || t >= 1.0) return 0.0;
+    a = M_PI * (t + 1.0);
+    return 0.42 - 0.5 * cos(a) + 0.08 * cos(2.0 * a);
+}
+static void rs_table_init(void)
+{
+    static const double cutoff = 0.95;
+    int phase, j;
+    if (g_rs_ready) return;
+    for (phase = 0; phase < RS_UP; phase++) {
+        double frac = (double)phase / RS_UP, sum = 0.0;
+        for (j = 0; j < RS_TAPS; j++) {
+            double x = (j - RS_HALF_TAPS + 1) - frac;
+            double c = cutoff * rs_sinc(cutoff * x) * rs_blackman(x / RS_HALF_TAPS);
+            g_rs_tab[phase][j] = c;
+            sum += c;
+        }
+        for (j = 0; j < RS_TAPS; j++) g_rs_tab[phase][j] /= sum;
     }
-    for (k = 0; k + 1 < n_in && o < out_cap; k++) {
-        while (o < out_cap && (uint64_t)rs_m * 147u < 160u * (rs_k + (uint64_t)k + 1u)) {
-            double t = ((double)rs_m * 147.0 - 160.0 * (double)(rs_k + (uint64_t)k)) / 160.0;
-            out[2*o]   = (int16_t)(in[2*k]   + (in[2*(k+1)]   - in[2*k]) * t);
-            out[2*o+1] = (int16_t)(in[2*k+1] + (in[2*(k+1)+1] - in[2*k+1]) * t);
-            o++; rs_m++;
+    g_rs_ready = 1;
+}
+/* Resample interleaved stereo S16 (44100 -> 48000) as a seamless loop. */
+static int16_t *rs_resample_loop(const int16_t *in, size_t in_frames, size_t *out_frames)
+{
+    size_t nout = (size_t)((double)in_frames * SR / 44100.0 + 0.5);
+    int16_t *out = (int16_t *)malloc(nout * 2 * sizeof(int16_t));
+    size_t i;
+    int ch;
+    if (!out) return NULL;
+    rs_table_init();
+    for (i = 0; i < nout; i++) {
+        size_t pos = i * RS_DOWN, base = pos / RS_UP;
+        int phase = (int)(pos % RS_UP), j;
+        for (ch = 0; ch < 2; ch++) {
+            double acc = 0.0;
+            for (j = 0; j < RS_TAPS; j++) {
+                /* floor-mod wrap so the loop seam is seamless */
+                long long k = (long long)base - RS_HALF_TAPS + 1 + j;
+                k %= (long long)in_frames;
+                if (k < 0) k += (long long)in_frames;
+                acc += in[k * 2 + ch] * g_rs_tab[phase][j];
+            }
+            { double v = acc < -32768.0 ? -32768.0 : (acc > 32767.0 ? 32767.0 : acc);
+              out[i * 2 + ch] = (int16_t)lrint(v); }
         }
     }
-    rs_pl = in[2*(n_in-1)]; rs_pr = in[2*(n_in-1)+1];
-    rs_k += (uint64_t)n_in;
-    return o;
+    *out_frames = nout;
+    return out;
 }
 static int decode_segment(const SoundDef *sd, int seg)
 {
@@ -190,56 +227,47 @@ static int decode_segment(const SoundDef *sd, int seg)
         return 0;
     }
     {
-        /* rs_next() counts OUTPUT FRAMES: 1024 input frames at 160/147 can
-         * produce at most 1117 output frames, so 1152 frames (2304 int16)
-         * leaves headroom.  P0-01: the old out[2048] was 1024 frames while
-         * rs_next() was passed 2048 frames -> 360-byte stack overflow. */
-        enum { RS_IN_FRAMES = 1024, RS_OUT_FRAMES = 1152 };
-        int16_t in[RS_IN_FRAMES * 2], out[RS_OUT_FRAMES * 2];
-        size_t n, got = 0;
-        int okout = 1;
+        size_t cap = (total ? total : 4096) + 2048, n = 0, got = 0, out_frames = 0;
+        int16_t *pcm = (int16_t *)malloc(cap * 4), *out = NULL;
+        int okout = pcm != NULL;
         int passthrough = (mp.sampleRate == SR);
         if (!passthrough && mp.sampleRate != 44100) {
-            /* 160/147 resampler only converts 44.1k; anything else would
-             * play at the wrong pitch, so refuse it loudly */
             fprintf(stderr, "driftd: unsupported sample rate %u in %s\n",
                     mp.sampleRate, mp3);
-            drmp3_uninit(&mp);
-            fclose(f);
-            unlink(tmp);
+            free(pcm); fclose(f); unlink(tmp); drmp3_uninit(&mp);
             return 0;
         }
-        while ((n = drmp3_read_pcm_frames_s16(&mp, RS_IN_FRAMES, in)) > 0) {
-            if (passthrough) {
-                if (fwrite(in, 4, n, f) != n) { okout = 0; break; }
-            } else {
-                int no = rs_next(in, (int)n, out, RS_OUT_FRAMES);
-                if (no > 0 && fwrite(out, 4, (size_t)no, f) != (size_t)no) { okout = 0; break; }
-            }
+        while (okout && (n = drmp3_read_pcm_frames_s16(&mp, 2048, pcm + got * 2)) > 0) {
             got += n;
-        }
-        /* P2-02: never publish a truncated cache file on write/close failure. */
-        if (okout && fflush(f) == 0 && fclose(f) == 0) {
-            f = NULL;
-            if (rename(tmp, raw) == 0) {
-                fprintf(stderr, "driftd: decoded %zu/%zu pcm frames @%uHz -> %s\n",
-                        got, total, mp.sampleRate, raw);
-                drmp3_uninit(&mp);
-                rs_m = rs_k = 0; rs_pl = rs_pr = 0;
-                return cache_frame_count(raw) > 0;
+            if (got + 2048 > cap) {
+                int16_t *bigger;
+                cap = got + 4096;
+                bigger = (int16_t *)realloc(pcm, cap * 4);
+                if (!bigger) { okout = 0; break; }
+                pcm = bigger;
             }
         }
+        if (okout && got > 0) {
+            if (passthrough) { out = pcm; pcm = NULL; out_frames = got; }
+            else out = rs_resample_loop(pcm, got, &out_frames);
+        }
+        if (okout && out && fwrite(out, 4, out_frames, f) == out_frames) {
+            if (fflush(f) == 0 && fclose(f) == 0) {
+                f = NULL;
+                if (rename(tmp, raw) == 0) {
+                    fprintf(stderr, "driftd: decoded %zu/%zu pcm frames @%uHz -> %zu frames -> %s\n",
+                            got, total, mp.sampleRate, out_frames, raw);
+                    free(out); free(pcm); drmp3_uninit(&mp);
+                    return cache_frame_count(raw) > 0;
+                }
+            }
+        }
+        free(out); free(pcm);
         if (f) fclose(f);
         unlink(tmp);
         drmp3_uninit(&mp);
         return 0;
     }
-    drmp3_uninit(&mp);
-    fclose(f);
-    rename(tmp, raw);
-    /* resampler state is per-segment: MP3s are loop-baked starting at zero */
-    rs_m = rs_k = 0; rs_pl = rs_pr = 0;
-    return cache_frame_count(raw) > 0;
 }
 static Seg *seg_get(const SoundDef *sd, int seg)
 {
@@ -407,10 +435,10 @@ static void layer_setup(Layer *L, const SoundDef *sd, const VarDef *var, float v
     L->sd = sd; L->var = var;
     L->vol = L->vol_target = vol;
     L->state = L_FADEIN;
-    L->fin_len = fadein_len(L->cur_s);
     L->fout_len = ms_to_frames(REMOVE_FADE_MS);
     L->cur = pick_next(sd, -1);
     L->cur_s = seg_get(sd, L->cur);
+    L->fin_len = fadein_len(L->cur_s);   /* must follow cur_s (report E) */
 }
 /* Decode every missing segment of a sound.  Called from the HTTP thread
  * before an add/preset is queued: the audio thread must never block on MP3
@@ -557,6 +585,7 @@ static void layer_step(Layer *L, long long n, float *acc, int gap_mode)
      * end (never before midpoint); FREQUENCY gaps sleep then pick anew. */
     int i;
     float g_step = n > 0 ? (L->vol_target - L->vol) / (float)n : 0;
+    float g0 = L->vol;
     for (i = 0; i < n; i++) {
         float env = 1;
         int16_t a_l, a_r, b_l, b_r;
@@ -564,7 +593,8 @@ static void layer_step(Layer *L, long long n, float *acc, int gap_mode)
             env = cosf((float)L->phase / L->fout_len * (float)M_PI * 0.5f);
             if (env < 0) env = 0;
             seg_frame(L->cur_s, L->pos, &a_l, &a_r);
-            acc[2*i] += a_l * env * L->vol; acc[2*i+1] += a_r * env * L->vol;
+            { float v = g0 + g_step * i;
+              acc[2*i] += a_l * env * v; acc[2*i+1] += a_r * env * v; }
             L->pos++; L->phase++;
             if ((long long)L->pos >= (long long)L->cur_s->frames || L->phase >= L->fout_len) {
                 if (L->cur_s) seg_unmap(L->cur_s);
@@ -605,7 +635,8 @@ static void layer_step(Layer *L, long long n, float *acc, int gap_mode)
             env = sinf((float)L->phase / L->fin_len * (float)M_PI * 0.5f);
             if (env > 1) env = 1;
             seg_frame(L->cur_s, L->pos, &a_l, &a_r);
-            acc[2*i] += a_l * env * L->vol; acc[2*i+1] += a_r * env * L->vol;
+            { float v = g0 + g_step * i;
+              acc[2*i] += a_l * env * v; acc[2*i+1] += a_r * env * v; }
             L->pos++; L->phase++;
             if (L->phase >= L->fin_len) { L->state = L_PLAY; L->phase = 0; }
             goto bounds;
@@ -616,8 +647,9 @@ static void layer_step(Layer *L, long long n, float *acc, int gap_mode)
             float t = (float)L->phase / L->xlen;         /* 0..1 */
             float og = cosf(t * (float)M_PI * 0.5f), ig = sinf(t * (float)M_PI * 0.5f);
             seg_frame(L->nxt_s, L->phase, &b_l, &b_r);
-            acc[2*i]   += (a_l * og + b_l * ig) * L->vol;
-            acc[2*i+1] += (a_r * og + b_r * ig) * L->vol;
+            { float v = g0 + g_step * i;
+              acc[2*i]   += (a_l * og + b_l * ig) * v;
+              acc[2*i+1] += (a_r * og + b_r * ig) * v; }
             L->phase++;
             if ((long long)L->phase >= L->xlen) {
                 seg_unmap(L->cur_s);
@@ -626,7 +658,8 @@ static void layer_step(Layer *L, long long n, float *acc, int gap_mode)
                 L->pos = L->phase; L->fin_len = fadein_len(L->cur_s); L->state = L_PLAY; L->phase = 0;
             }
         } else {
-            acc[2*i] += a_l * L->vol; acc[2*i+1] += a_r * L->vol;
+            { float v = g0 + g_step * i;
+              acc[2*i] += a_l * v; acc[2*i+1] += a_r * v; }
             L->pos++;
         }
 bounds:
@@ -692,7 +725,11 @@ static void *audio_thread(void *arg)
         for (li = 0; li < MAX_LAYERS; li++)
             if (g_layer[li].used) layer_step(&g_layer[li], PERIOD, acc, 0);
         {
-            float pg = pre_gain();
+            int active = 0;
+            float pg = pre_gain(), headroom;
+            for (li = 0; li < MAX_LAYERS; li++) active += g_layer[li].used ? 1 : 0;
+            headroom = active > 1 ? 1.0f / sqrtf((float)active) : 1.0f;
+            pg *= headroom;   /* report B: leave bus headroom for multi-layer mixes */
             for (i = 0; i < PERIOD; i++) {
                 float l = acc[2*i] * pg, r = acc[2*i+1] * pg;
                 int b;
@@ -755,7 +792,14 @@ static void *audio_thread(void *arg)
                 if (hi < EQ_MIN_DB) hi = EQ_MIN_DB; if (hi > EQ_MAX_DB) hi = EQ_MAX_DB;
                 g_eq[0] = lo; g_eq[1] = mi; g_eq[2] = hi; eq_recalc();
             }
-            else if (!strcmp(c, "output")) g_output_speaker = !strcmp(a1, "speaker");
+            else if (!strcmp(c, "output")) {
+                /* report C / upstream EqCurve.factory: SPEAKER=+4/-3, others flat */
+                g_output_speaker = !strcmp(a1, "speaker");
+                g_eq[0] = g_output_speaker ? 4 : 0;
+                g_eq[1] = 0;
+                g_eq[2] = g_output_speaker ? -3 : 0;
+                eq_recalc();
+            }
             else if (!strcmp(c, "mute")) g_muted = atoi(a1);
             else if (!strcmp(c, "stop")) {
                 int k;
@@ -1180,14 +1224,23 @@ int main(void)
         pthread_attr_init(&at);
         memset(&sp, 0, sizeof sp);
         sp.sched_priority = 20;
-        if (pthread_attr_setschedpolicy(&at, SCHED_FIFO) == 0 &&
+        /* report D: without EXPLICIT_SCHED the policy/priority are ignored. */
+        if (pthread_attr_setinheritsched(&at, PTHREAD_EXPLICIT_SCHED) == 0 &&
+            pthread_attr_setschedpolicy(&at, SCHED_FIFO) == 0 &&
             pthread_attr_setschedparam(&at, &sp) == 0) {
             /* best effort: falls back to normal scheduling if unprivileged */
         } else {
             pthread_attr_destroy(&at);
             pthread_attr_init(&at);
         }
-        if (pthread_create(&t, &at, audio_thread, NULL) != 0) return 1;
+        /* Best effort: if RT scheduling is denied (RLIMIT_RTPRIO), retry
+         * with default attributes instead of aborting startup. */
+        if (pthread_create(&t, &at, audio_thread, NULL) != 0) {
+            pthread_attr_destroy(&at);
+            pthread_attr_init(&at);
+            if (pthread_create(&t, &at, audio_thread, NULL) != 0) return 1;
+            fprintf(stderr, "driftd: SCHED_FIFO denied, running normal priority\n");
+        }
         pthread_attr_destroy(&at);
         pthread_detach(t);
     }

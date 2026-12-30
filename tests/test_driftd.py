@@ -245,7 +245,8 @@ class TestDriftd(unittest.TestCase):
 
     def test_upstream_gain_trim_and_stereo(self):
         """Upstream Mixer: layer gain = volume * gainTrim, stereo output (no downmix)."""
-        src = open(os.path.join(ROOT, "drift", "driftd.c")).read()
+        with open(os.path.join(ROOT, "drift", "driftd.c")) as f:
+            src = f.read()
         self.assertIn("vol *= sd->gain_trim", src)
         self.assertNotIn("float m = (l + r) * 0.5f", src)
         self.post("stop=1")
@@ -259,6 +260,29 @@ class TestDriftd(unittest.TestCase):
         self.assertEqual(len(layers), 1)
         # catalog rain gainTrim = 0.750 -> 0.5 * 0.750 = 0.375 (0.38 in JSON)
         self.assertAlmostEqual(layers[0]["vol"], 0.375, delta=0.01)
+        self.post("stop=1")
+
+    def test_report_20261230_fixes(self):
+        """Report A-G: sinc resampler, bus headroom, EQ factory curve, RT sched,
+        fadein order and per-sample volume ramp."""
+        with open(os.path.join(ROOT, "drift", "driftd.c")) as f:
+            src = f.read()
+        self.assertIn("rs_table_init", src)
+        self.assertIn("headroom = active > 1", src)
+        self.assertIn("PTHREAD_EXPLICIT_SCHED", src)
+        self.assertIn("g0 + g_step * i", src)
+        self.assertIn("L->cur_s = seg_get(sd, L->cur);\n    L->fin_len = fadein_len(L->cur_s)", src)
+        # C: output=phones switches to flat EQ, speaker restores factory curve
+        self.post("output=phones")
+        for _ in range(30):
+            if self.status()["eq"] == {"low": 0, "mid": 0, "high": 0}: break
+            time.sleep(0.1)
+        self.assertEqual(self.status()["eq"], {"low": 0, "mid": 0, "high": 0})
+        self.post("output=speaker")
+        for _ in range(30):
+            if self.status()["eq"] == {"low": 4, "mid": 0, "high": -3}: break
+            time.sleep(0.1)
+        self.assertEqual(self.status()["eq"], {"low": 4, "mid": 0, "high": -3})
         self.post("stop=1")
 
     def test_status_shape(self):
