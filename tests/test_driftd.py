@@ -295,6 +295,60 @@ class TestDriftd(unittest.TestCase):
         self.assertIn("grid-template-columns:repeat(auto-fill,minmax(148px,1fr))", html)
         self.assertNotIn("textContent='REMOVE'", html)
         self.assertNotIn("e1tok=", html)
+        self.assertNotIn("Object.assign(document.createElement", html)
+        self.assertIn("id=users", html)
+        self.assertIn("/upload?name=", html)
+
+    def test_user_sounds_upload_and_play(self):
+        """Backend user-sounds module: POST /upload, GET /user_sounds.json, add/remove."""
+        import urllib.request
+        udir = os.path.join(self.work, "user")
+        os.makedirs(udir, exist_ok=True)
+        env = dict(os.environ, E1_DRIFT_USER_DIR=udir, E1_DRIFT_PORT="18136", E1_DRIFT_TOKEN="testtok",
+                   E1_DRIFT_PCM="null", E1_DRIFT_CACHE=os.path.join(self.work, "pcm_user"),
+                   E1_DRIFT_AUDIO=os.path.join(ROOT, "tests/fixtures/drift-audio"),
+                   E1_DRIFT_WEB=os.path.join(ROOT, "drift/web"))
+        binp = os.path.join(self.work, "driftd_user")
+        subprocess.run(["gcc", "-O1", "-std=gnu11", "-I", os.path.join(ROOT, "drift/vendor"),
+                        "-o", binp, os.path.join(ROOT, "drift/driftd.c"),
+                        "-lasound", "-lm", "-lpthread"], check=True, cwd=ROOT)
+        proc = subprocess.Popen([binp], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            for _ in range(30):
+                try:
+                    urllib.request.urlopen("http://127.0.0.1:18136/status", timeout=1).read(); break
+                except OSError: time.sleep(0.1)
+            else:
+                proc.terminate()
+                _, err = proc.communicate(timeout=3)
+                self.fail("user driftd did not start: " + err.decode(errors="replace")[-500:])
+            mp3 = open(os.path.join(ROOT, "tests/fixtures/drift-audio/aud_monotest_0.mp3"), "rb").read()
+            req = urllib.request.Request("http://127.0.0.1:18136/upload?name=myclip", data=mp3,
+                headers={"X-E1-Request": "1", "Host": "127.0.0.1:18136",
+                         "Content-Type": "application/octet-stream"})
+            up = json.loads(urllib.request.urlopen(req, timeout=5).read())
+            self.assertEqual(up["id"], "user:myclip")
+            lst = json.loads(urllib.request.urlopen("http://127.0.0.1:18136/user_sounds.json", timeout=5).read())
+            self.assertIn("user:myclip", [x["id"] for x in lst["sounds"]])
+            def u_post(q):
+                rq = urllib.request.Request("http://127.0.0.1:18136/event", data=q.encode(),
+                    headers={"X-E1-Request": "1", "Host": "127.0.0.1:18136"})
+                return urllib.request.urlopen(rq, timeout=5).read()
+            def u_status():
+                return json.loads(urllib.request.urlopen("http://127.0.0.1:18136/status", timeout=5).read())
+            u_post("add=user:myclip&vol=0.5")
+            deadline = time.time() + 5
+            layers = []
+            while time.time() < deadline:
+                layers = u_status()["layers"]
+                if layers: break
+                time.sleep(0.1)
+            self.assertEqual(layers[0]["id"], "user:myclip")
+            u_post("remove=user:myclip")
+        finally:
+            proc.terminate()
+            try: proc.wait(timeout=3)
+            except subprocess.TimeoutExpired: proc.kill()
 
     def test_status_shape(self):
         d = self.status()

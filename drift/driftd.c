@@ -18,6 +18,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <dirent.h>
 #include <math.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -96,10 +97,60 @@ static const SoundDef CATALOG[] = {
     {"spaceWhale","Space Whale","Something vast nearby",3,0.794f,V_WHALE,3,"normal"},
 };
 #define NCAT ((int)(sizeof CATALOG / sizeof CATALOG[0]))
+#define MAX_USER 12
+static SoundDef g_user_defs[MAX_USER];
+static char g_user_ids[MAX_USER][40];
+static char g_user_stems[MAX_USER][32];
+static int g_nuser;
+static const char *user_dir(void)
+{
+    const char *d = getenv("E1_DRIFT_USER_DIR");
+    return d && *d ? d : "/userdata/drift/user";
+}
+static int valid_stem(const char *s)
+{
+    size_t i, n;
+    if (!s) return 0;
+    n = strlen(s);
+    if (n < 1 || n > 20) return 0;
+    for (i = 0; i < n; i++)
+        if (!isalnum((unsigned char)s[i]) && s[i] != '_' && s[i] != '-') return 0;
+    return 1;
+}
+static void user_registry_refresh(void)
+{
+    DIR *d = opendir(user_dir());
+    struct dirent *e;
+    g_nuser = 0;
+    if (!d) return;
+    while ((e = readdir(d)) && g_nuser < MAX_USER) {
+        size_t n = strlen(e->d_name);
+        char stem[32];
+        if (n < 5 || strcmp(e->d_name + n - 4, ".mp3")) continue;
+        memcpy(stem, e->d_name, n - 4);
+        stem[n - 4] = 0;
+        if (!valid_stem(stem)) continue;
+        snprintf(g_user_stems[g_nuser], sizeof g_user_stems[0], "%s", stem);
+        memset(&g_user_defs[g_nuser], 0, sizeof g_user_defs[0]);
+        snprintf(g_user_ids[g_nuser], sizeof g_user_ids[0], "user:%s", stem);
+        g_user_defs[g_nuser].id = g_user_ids[g_nuser];
+        g_user_defs[g_nuser].name = g_user_stems[g_nuser];
+        g_user_defs[g_nuser].desc = "User sound";
+        g_user_defs[g_nuser].segments = 1;
+        g_user_defs[g_nuser].gain_trim = 1.0f;
+        g_nuser++;
+    }
+    closedir(d);
+}
 static const SoundDef *cat_find(const char *id)
 {
     int i;
     for (i = 0; i < NCAT; i++) if (!strcmp(CATALOG[i].id, id)) return &CATALOG[i];
+    if (id && !strncmp(id, "user:", 5)) {
+        user_registry_refresh();
+        for (i = 0; i < g_nuser; i++)
+            if (!strcmp(g_user_defs[i].id, id)) return &g_user_defs[i];
+    }
     return NULL;
 }
 typedef struct { const char *name, *blurb; const char *l1, *v1; float vol1;
@@ -196,6 +247,7 @@ static int16_t *rs_resample_loop(const int16_t *in, size_t in_frames, size_t *ou
     *out_frames = nout;
     return out;
 }
+static void cache_name(const char *id, int seg, char *out, size_t cap);
 static int decode_segment(const SoundDef *sd, int seg)
 {
     char mp3[640], raw[640], tmp[680], low[32];
@@ -208,8 +260,11 @@ static int decode_segment(const SoundDef *sd, int seg)
     for (i = 0; sd->id[i] && i < (int)sizeof low - 1; i++)
         low[i] = (char)tolower((unsigned char)sd->id[i]);
     low[i] = 0;
-    snprintf(mp3, sizeof mp3, "%s/aud_%s_%d.mp3", audio_dir(), low, seg);
-    snprintf(raw, sizeof raw, "%s/%s_%d.s16", cache_dir(), sd->id, seg);
+    if (!strncmp(sd->id, "user:", 5))
+        snprintf(mp3, sizeof mp3, "%s/%s.mp3", user_dir(), sd->id + 5);
+    else
+        snprintf(mp3, sizeof mp3, "%s/aud_%s_%d.mp3", audio_dir(), low, seg);
+    cache_name(sd->id, seg, raw, sizeof raw);
     if (cache_frame_count(raw) > 0) return 1;
     if (drmp3_init_file(&mp, mp3, NULL) == 0) {
         fprintf(stderr, "driftd: cannot open %s\n", mp3);
@@ -296,6 +351,14 @@ static Seg *seg_get(const SoundDef *sd, int seg)
     pthread_mutex_unlock(&g_seg_lock);
     return s;
 }
+/* Sanitise ':' in user: IDs so cache filenames stay portable. */
+static void cache_name(const char *id, int seg, char *out, size_t cap)
+{
+    char *p;
+    snprintf(out, cap, "%s/%s_%d.s16", cache_dir(), id, seg);
+    p = out + strlen(cache_dir()) + 1;
+    for (; *p; p++) if (*p == ':') *p = '_';
+}
 /* mmap on demand; called from the HTTP thread after decode, or as fallback. */
 static int seg_map(Seg *s)
 {
@@ -303,7 +366,7 @@ static int seg_map(Seg *s)
     long frames;
     if (s->ready) return 1;
     if (s->failed) return 0;
-    snprintf(raw, sizeof raw, "%s/%s_%d.s16", cache_dir(), s->id, s->seg);
+    cache_name(s->id, s->seg, raw, sizeof raw);
     frames = cache_frame_count(raw);
     if (frames <= 0) return 0;
     {
@@ -1051,6 +1114,51 @@ static void handle_client(int fd)
     hdr_len = (size_t)(hend - buf);
     sscanf(buf, "%7s %127s", method, path);
     is_post = !strcmp(method, "POST");
+    if (is_post && !strncmp(path, "/upload", 7)) {
+        char *q = strchr(path, '?'), name[32] = "";
+        unsigned long v = 0;
+        char *cl, *cp;
+        unsigned char *ubuf;
+        size_t ulen = 0, uwant;
+        FILE *uf;
+        char dest[640];
+        if (!lan_write_ok(buf)) { write_resp(fd, 403, "text/plain", "bad request origin\n"); close(fd); return; }
+        if (q && !strncmp(q + 1, "name=", 5)) {
+            snprintf(name, sizeof name, "%s", q + 6);
+            url_decode(name);
+        }
+        if (!valid_stem(name) || !(cl = strcasestr(buf, "Content-Length:"))) {
+            write_resp(fd, 400, "text/plain", "bad name or length\n"); close(fd); return;
+        }
+        cp = cl + 15;
+        while (*cp == ' ' || *cp == '\t') cp++;
+        while (isdigit((unsigned char)*cp)) {
+            v = v * 10 + (unsigned long)(*cp++ - '0');
+            if (v > 4u * 1024u * 1024u) { write_resp(fd, 413, "text/plain", "upload too large\n"); close(fd); return; }
+        }
+        uwant = (size_t)v;
+        ubuf = uwant ? (unsigned char *)malloc(uwant) : NULL;
+        if (uwant && !ubuf) { write_resp(fd, 500, "text/plain", "oom\n"); close(fd); return; }
+        ulen = len - hdr_len - 4;
+        if (ulen > uwant) ulen = uwant;
+        if (ulen) memcpy(ubuf, hend + 4, ulen);
+        while (ulen < uwant && (r = read(fd, ubuf + ulen, uwant - ulen)) > 0) ulen += (size_t)r;
+        if (ulen < 4 || !((ubuf[0] == 'I' && ubuf[1] == 'D' && ubuf[2] == '3') ||
+                          (ubuf[0] == 0xFF && (ubuf[1] & 0xE0) == 0xE0))) {
+            free(ubuf); write_resp(fd, 400, "text/plain", "not an MP3\n"); close(fd); return;
+        }
+        mkdir(user_dir(), 0755);
+        snprintf(dest, sizeof dest, "%s/%s.mp3", user_dir(), name);
+        uf = fopen(dest, "wb");
+        if (!uf || fwrite(ubuf, 1, ulen, uf) != ulen || fclose(uf) != 0) {
+            free(ubuf); write_resp(fd, 500, "text/plain", "write failed\n"); close(fd); return;
+        }
+        free(ubuf);
+        { char resp[128]; snprintf(resp, sizeof resp, "{\"ok\":true,\"id\":\"user:%s\"}\n", name);
+          write_resp(fd, 200, "application/json", resp); }
+        close(fd);
+        return;
+    }
     {
         char *cl = strcasestr(buf, "Content-Length:");
         if (cl) {
@@ -1133,6 +1241,20 @@ static void handle_client(int fd)
         close(fd);
         return;
     }
+    if (!strncmp(path, "/user_sounds.json", 17)) {
+        char out[4096], *p = out, *end = out + sizeof out;
+        int i;
+        user_registry_refresh();
+        p += snprintf(p, (size_t)(end - p), "{\"sounds\":[");
+        for (i = 0; i < g_nuser; i++) {
+            p += snprintf(p, (size_t)(end - p), "%s{\"id\":\"user:%s\",\"name\":\"%s\"}",
+                          i ? "," : "", g_user_stems[i], g_user_stems[i]);
+        }
+        p += snprintf(p, (size_t)(end - p), "]}");
+        write_resp(fd, 200, "application/json", out);
+        close(fd);
+        return;
+    }
     if (!strncmp(path, "/status", 7)) {
         status_json();
         pthread_mutex_lock(&g_ui_lock);
@@ -1183,6 +1305,7 @@ int main(void)
     }
     if (!g_token[0]) { fprintf(stderr, "driftd: no token\n"); return 1; }
     mkdir(cache_dir(), 0755);
+    mkdir(user_dir(), 0755);
     g_eq[0] = 4; g_eq[2] = -3;   /* SPEAKER factory curve */
     /* Match e1_core's proven loopback profile: non-blocking, 4096 period,
      * 16384 frames (341 ms) buffer, SCHED_FIFO audio thread.  The old

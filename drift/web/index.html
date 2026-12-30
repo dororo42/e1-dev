@@ -19,6 +19,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
 label{font-size:11px;color:var(--dim)}
 input[type=number]{width:48px;height:34px;text-align:center;background:var(--bg);color:var(--bright);border:1px solid var(--line)}
 h2{font-size:10px;letter-spacing:3px;color:var(--dim);margin:12px 0 6px}
+input[type=file]{font-size:10px;color:var(--dim);max-width:210px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:10px}
 @media(min-width:760px){.grid{grid-template-columns:repeat(4,1fr)}}
 .card{border:1px solid var(--line);background:var(--card);padding:10px;min-height:118px;display:flex;flex-direction:column;justify-content:space-between;gap:6px}
@@ -60,6 +61,9 @@ pre{font-size:10px;color:var(--faint);margin:4px 0}
 <main>
 <h2>PRESETS</h2><div class=row id=presets></div>
 <h2>SOUNDS</h2><div class=grid id=sounds role=list></div>
+<h2>USER SOUNDS</h2>
+<div class=row><input id=upfile type=file accept=".mp3,audio/mpeg"><button id=upbtn>UPLOAD</button></div>
+<div class=grid id=users role=list></div>
 <pre id=msg></pre>
 </main>
 <div class=tray><div class=tray-inner id=tray></div></div>
@@ -69,9 +73,13 @@ const H={'Content-Type':'application/x-www-form-urlencoded','X-E1-Request':'1'};
 const post=b=>fetch('/event',{method:'POST',headers:H,body:b}).then(r=>r.json());
 const dbToLin=db=>Math.pow(10,db/20);
 const linToDb=v=>Math.round(20*Math.log10(Math.max(v,0.01)));
-const mk=(s,v)=>Object.assign(document.createElement(s),v||{});
+const mk=(s,v)=>{const e=document.createElement(s);
+  if(v)for(const k in v){if(k==='dataset')Object.assign(e.dataset,v[k]);
+    else if(k.startsWith('aria-'))e.setAttribute(k,v[k]);
+    else e[k]=v[k];}
+  return e;};
 const MAX_LAYERS=8;
-let CAT=null, cards={}, slots=[], lastV=-1, polling=false;
+let CAT=null, cards={}, userCards={}, slots=[], lastV=-1, polling=false;
 let lastStatus={layers:[]};
 const toast=m=>{$('msg').textContent=m};
 
@@ -147,14 +155,17 @@ function render(d){
   if(d.eq){$('elo').value=d.eq.low;$('emi').value=d.eq.mid;$('ehi').value=d.eq.high;}
   const box=$('sounds');
   // Loaded-first ordering without rebuilding the DOM.
-  Object.values(cards).forEach(c=>{
+  Object.values(cards).concat(Object.values(userCards)).forEach(c=>{
     const L=ls.find(x=>x.id===c.dataset.id);
     const t=c.querySelector('.toggle');
     t.classList.toggle('on',!!L);t.textContent=L?'ON · ×':'ADD';t.setAttribute('aria-pressed',L?'true':'false');
     c.classList.toggle('loaded',!!L);
     const bars=c.querySelectorAll('.vu i'),lvl=L?Math.min(12,Math.round(L.rms*40)):0;
     bars.forEach((b,i)=>b.classList.toggle('on',i<lvl));
-    box.appendChild(c);
+    if(c.dataset.loaded!==(L?'1':'0')){
+      c.dataset.loaded=L?'1':'0';
+      (c.dataset.user==='1'?$('users'):box).appendChild(c);
+    }
   });
   slots.forEach((sl,i)=>{sl.dataset.idx=String(i+1);renderSlot(sl,ls[i]);});
   slots.forEach(sl=>{const L=ls.find(x=>x.id===sl.dataset.id);if(L){const bars=sl.querySelectorAll('.vu i');
@@ -172,8 +183,27 @@ fetch('/catalog.json').then(r=>r.json()).then(j=>{
   const pb=$('presets');
   j.presets.forEach(p=>{const b=mk('button',{textContent:p.name.toUpperCase(),title:p.blurb});
     b.onclick=()=>post('preset='+p.name).then(refresh);pb.appendChild(b);});
-  buildTray();refresh();
+  buildTray();loadUsers();refresh();
 });
+function loadUsers(){
+  fetch('/user_sounds.json').then(r=>r.json()).then(j=>{
+    const box=$('users');userCards={};box.textContent='';
+    (j.sounds||[]).forEach(s=>{
+      const c=card(s);c.dataset.user='1';userCards[s.id]=c;box.appendChild(c);
+    });
+    render(lastStatus);
+  }).catch(()=>toast('USER SOUNDS OFFLINE'));
+}
+$('upbtn').onclick=()=>{
+  const f=$('upfile').files[0];
+  if(!f)return toast('选择 MP3 文件');
+  const stem=f.name.replace(/\.mp3$/i,'').replace(/[^A-Za-z0-9_-]/g,'_').slice(0,20);
+  if(!stem)return toast('无效文件名');
+  fetch('/upload?name='+encodeURIComponent(stem),{method:'POST',
+    headers:{'X-E1-Request':'1','Content-Type':'application/octet-stream'},body:f})
+    .then(r=>r.json()).then(j=>{if(!j.ok)return toast('上传失败');toast('已上传 '+stem);$('upfile').value='';loadUsers();})
+    .catch(()=>toast('上传失败'));
+};
 $('mute').onclick=()=>post('mute='+(lastStatus.muted?0:1)).then(refresh);
 $('stopall').onclick=()=>post('stop=1').then(refresh);
 $('out').onclick=()=>post('output='+(lastStatus.output==='speaker'?'phones':'speaker')).then(refresh);
