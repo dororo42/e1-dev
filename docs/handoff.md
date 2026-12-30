@@ -2928,3 +2928,11 @@ sh: write error: Device or resource busy
 - **WebUI 无法使用根因**：`mk()` 用 `Object.assign(document.createElement(s), v)` 给只读 `HTMLElement.dataset` 赋值，脚本在首张卡片处抛 `TypeError: Cannot set property dataset...` 中止，导致卡片/托盘/预设/事件全部未渲染。修复为逐键赋值（`dataset` 用 `Object.assign(e.dataset, ...)`，`aria-*` 用 `setAttribute`），并改为仅在加载态变化时调整 DOM 顺序（避免每秒移动节点吞掉点击）。用 jsdom 实测 11 卡片/8 槽/7 预设、add/remove 往返与用户声音 toggle 均无异常。
 - **用户声音模块**：`driftd.c` 新增 `E1_DRIFT_USER_DIR`（默认 `/userdata/drift/user`，最多 12 个 MP3）、`POST /upload?name=<stem>`（同源门禁、MP3 magic 校验、≤4 MB、文件名 `[A-Za-z0-9_-]{1,20}`）、`GET /user_sounds.json`、`add=user:<stem>` 动态 `SoundDef`（1 段、`gain_trim=1`、缓存 `user_<stem>_0.s16`）；`/event` 仍保持 1024 B 体上限（P0-02 不变）。网页新增 USER SOUNDS 区（MP3 上传 + toggle 卡片）。
 - 验证：Python 186 项（含上传/列表/播放集成测试与 UI 静态守卫）OK、CI `52753933231` 全绿；真机 `driftd=59f4b1be`、`index=b6c214ef`：`upload→list→add=user:smoke(rms=0.071)→remove` 全链路通过，清理后 `S20/S21 PASS`。
+
+## 2026-12-30 · 上游主题移植 + 居中布局 + MY SOUNDS/预设 + −/+ 音量按钮（tree 26e15588）
+
+- **上游主题**：按 `probably-oxy/drift-audio` `DriftColors.kt` 精确移植 PHOSPHOR/AMBER/ICE/MONO/DAYLIGHT 5 套设计 token 到 CSS `[data-theme]`，顶部圆形色块切换并持久化 localStorage；整体页面与上方所有元素居中（`header/row/h2/card/tray` 居中）。
+- **MY SOUNDS**：区段由 USER SOUNDS 更名为 MY SOUNDS；后端 `MAX_USER=12` 已核实支持多文件，`<input type=file multiple>` 串行上传避免单线程排队；实测 jsdom 2 个用户声音卡片与 toggle 正常。
+- **用户预设**：后端 `preset_save=<name>`/`preset_load=<name>`/`GET /user_presets.json`，以 `name|eq|id:variant:vol;...` 存 `/userdata/drift/user/presets.txt`（从右向左解析冒号以支持 `user:<stem>` ID）；网页新增 MY PRESETS 名称输入、SAVE 与加载按钮。
+- **−/+ 方形按钮**：每个声音名称旁增加 24×24 方形 `−`/`+` 按钮，按 0.05 步进调音量（已加载发 `vol=`，未加载记录本地默认音量）。
+- 验证：Python 186 项（含多文件上传与用户预设保存/加载集成测试及 UI 静态守卫）OK、jsdom 全流程无异常、CI `52761196694` 全绿。设备 USB/LAN 在部署前再次离线，待重连部署最新 `driftd=253bbfe6` 与 `index.html=9d8f6138`。
