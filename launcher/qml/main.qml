@@ -254,6 +254,7 @@ Window {
     property string driftErr: ""
     property string driftUrl: ""
     property int driftPort: 18099
+    property bool driftMenuOpen: false
 
     function driftLabel() {
         if (win.driftBusy) return win.driftRunning ? "停止中…" : "启动中…";
@@ -329,6 +330,65 @@ Window {
         x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
         x.setRequestHeader("X-E1-Request", "1");
         x.send("action=" + act);
+    }
+
+    function driftSendPreset(name) {
+        win.driftMenuOpen = false;
+        win.resetIdle();
+        var x = new XMLHttpRequest();
+        x.timeout = 8000;
+        x.ontimeout = function () {
+            win.driftErr = "预设请求超时";
+            setStatus("状态：Drift 预设超时", "err");
+        };
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            if (!win) return;
+            if (x.status !== 200) {
+                win.driftErr = "预设请求失败";
+                setStatus("状态：Drift 预设失败", "err");
+                return;
+            }
+            win.driftErr = "";
+            setStatus("状态：Drift 预设 " + name, "ok");
+        };
+        x.open("POST", "http://127.0.0.1:" + win.driftPort + "/event", true);
+        x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        x.setRequestHeader("X-E1-Request", "1");
+        x.setRequestHeader("Origin", "http://127.0.0.1:" + win.driftPort);
+        x.send("preset=" + encodeURIComponent(name));
+    }
+    function driftPlayPreset(name) {
+        win.resetIdle();
+        if (win.driftRunning) { win.driftSendPreset(name); return; }
+        if (win.driftBusy || win.busy) return;
+        win.driftBusy = true;
+        var guard = ApiGen.startPost("drift");
+        win.driftErr = "";
+        var x = new XMLHttpRequest();
+        x.timeout = 25000;
+        x.ontimeout = function () {
+            win.driftBusy = false;
+            if (!guard.finish()) return;
+            win.driftErr = "控制口 25 秒未响应，再点一次即可确认";
+            setStatus("状态：" + win.driftErr, "err");
+        };
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            if (!win) return;
+            win.driftBusy = false;
+            if (!guard.finish()) return;
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { win.driftErr = "响应格式错误"; return; }
+            if (!ApiGen.stateSchema(j)) { win.driftErr = "响应格式错误"; return; }
+            driftApply(j);
+            if (!j.ok) { setStatus("状态：Drift 启动失败：" + (j.error || "unknown"), "err"); return; }
+            win.driftSendPreset(name);
+        };
+        x.open("POST", "http://127.0.0.1:18080/api/drift?csrf=" + T.TOK, true);
+        x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        x.setRequestHeader("X-E1-Request", "1");
+        x.send("action=start");
     }
 
     // ---- drum / synth launch state (home + tools rows) ----
@@ -1864,7 +1924,7 @@ Window {
             onVmpcClicked: { win.resetIdle(); win.vmpcToggle() }
             onPadwolfClicked: { win.resetIdle(); win.padwolfToggle() }
             onRemoteFmClicked: win.remoteFmToggle()
-            onDriftClicked: win.driftToggle()
+            onDriftClicked: { win.resetIdle(); win.driftMenuOpen = true; }
             remoteFmStatus: win.remoteFmLabel()
             remoteFmColor: win.remoteFmColor()
             remoteFmAddr: win.remoteFmAddr()
@@ -1933,5 +1993,18 @@ Window {
         onTapped: win.radioTap(kind)
         onActivity: win.resetIdle()
         onContact: win.noteContact(down)
+    }
+
+    // Drift preset submenu overlay (58 px rows, scrollable, "Preset" header).
+    DriftPresetsPage {
+        id: driftPresets
+        objectName: "driftPresets"
+        visible: win.driftMenuOpen
+        z: 5
+        actionsEnabled: win.driftMenuOpen
+        onContact: win.noteContact(down)
+        onActivity: win.resetIdle()
+        onBack: { win.resetIdle(); win.driftMenuOpen = false; }
+        onPresetPicked: win.driftPlayPreset(name)
     }
 }

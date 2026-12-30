@@ -392,6 +392,45 @@ Item {
             verify(sr.x + sr.width <= 280.5, "shuffle right block overflows row")
             hp.destroy(); wait(30)
         }
+        function test_drift_presets_submenu() {
+            var c = Qt.createComponent("qml/pages/DriftPresetsPage.qml")
+            compare(c.status, Component.Ready, c.errorString())
+            var dp = c.createObject(null, { visible: true })
+            verify(dp !== null)
+            wait(150)
+            var title = findChild(dp, "presetTitle")
+            var fl = findChild(dp, "presetFlick")
+            verify(title && fl)
+            compare(title.text, "Preset")
+            verify(fl.contentHeight > fl.height, "preset rows must scroll")
+            var col = fl.contentItem.children[0]
+            var rows = []
+            for (var r = 0; r < col.children.length; r++)
+                if (col.children[r].objectName === "presetRow") rows.push(col.children[r])
+            compare(rows.length, 7)
+            var hc = Qt.createComponent("qml/pages/HomePage.qml")
+            var hp = hc.createObject(null, { width: 320, height: 320, visible: true })
+            wait(50)
+            var rn = findChild(hp, "drumName")
+            for (var i = 0; i < rows.length; i++) {
+                compare(rows[i].width, rn.parent.width)
+                compare(rows[i].height, rn.parent.height)
+                compare(rows[i].radius, rn.parent.radius)
+            }
+            var picked = ""
+            var backed = false
+            dp.presetPicked.connect(function(n) { picked = n })
+            dp.back.connect(function() { backed = true })
+            var tap = findChild(rows[0], "tapArea") || rows[0].children[0]
+            tap.tapped()
+            wait(50)
+            compare(picked, "Hull Storm")
+            findChild(dp, "presetBack").children[0].tapped()
+            wait(50)
+            verify(backed)
+            hp.destroy(); dp.destroy(); wait(30)
+        }
+
         function test_home_rows_match_tools_height() {
             var hc = Qt.createComponent("qml/pages/HomePage.qml")
             var tc = Qt.createComponent("qml/pages/ToolsPage.qml")
