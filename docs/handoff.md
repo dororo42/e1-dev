@@ -2914,3 +2914,11 @@ sh: write error: Device or resource busy
 5. RK3308 wasm3 算力上限需实测 `step_us`，重核心走 CI wasm2c AOT。
 6. 诊断优先：`/status` 指标 + `/proc/asound/*/hw_params` 写/读侧 rate + 环回 PCM 抓波形；无 A/B 听感证实不得宣称失真已修复。
 7. E1 运维坑：勿从 adb 会话 kill/restart `eq_drc_process`（dshare 冲突且跨会话即死），需恢复时 `adb reboot`。
+
+## 2026-12-30 · Drift 失真/脉冲决定性根因：48 kHz 单声道素材按立体声跨距解码（tree 2dacdcf8）
+
+- **先前 `UNKNOWN` 已澄清（FACT/METRIC）**：用纯 1 kHz 正弦直出 `hw:0,0`（period 1024/4096 与 4096/16384 两种）用户确认均干净 → 排除硬件/ALSA 直出；主机逐块 RMS 探测 `layer_step()` 发现 **每 1024 帧有声 / 每 1024 帧静音严格交替**（约 23 Hz 脉冲串）。
+- **根因**：`ffprobe` 与 `drmp3_init_file` 证实上游 31 个 `aud_*.mp3` 为 **48000 Hz 单声道**（非此前假设的 44.1 kHz 立体声）；`decode_segment()` 按立体声跨距 `pcm + got*2` 写入，单声道每次只填 2048 帧中的一半、后一半留零 → 缓存 `.s16` 每 2048 帧交替零块 → 听感失真/脉冲。此前 100 ms RMS 平均掩盖了 21 ms 级交替，且零块跳变虚增了 >6 kHz 频段能量（38.5%），误导了「原生 LADSPA 宽带失真」的 `INFERENCE`。
+- **修复**：`decode_segment()` 按 `mp.channels` 解码到临时缓冲，再展开为 L/R 双声道写入缓存；补 `tests/fixtures/drift-audio/aud_monotest_0.mp3`（5 KB）与 `tests/test_drift_eq.c` 单声道交替零块回归；CI `52743093668` 全绿、Python 185 项 OK。
+- **真机验收**：清空 `/userdata/drift/pcm` 冷启动新 `driftd=a7742e1b`，rain+fire `rms` 由 `0.029/0.049` 升至 `0.044/0.066`（消除 50% 静音块），`xruns=0/slow=0/alsa_*=0`、`card0/pcm0p RUNNING`；**用户确认「脉冲/失真消失，声音正常」**。
+- **经验入 skill**：`e1-audio-porting` 增补「素材真实 rate/channels 必须先 `ffprobe`/`drmp3` 核实，禁止按假设声道跨距解码；逐块 RMS 检查交替静音」。
