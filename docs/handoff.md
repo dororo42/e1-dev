@@ -2936,3 +2936,9 @@ sh: write error: Device or resource busy
 - **用户预设**：后端 `preset_save=<name>`/`preset_load=<name>`/`GET /user_presets.json`，以 `name|eq|id:variant:vol;...` 存 `/userdata/drift/user/presets.txt`（从右向左解析冒号以支持 `user:<stem>` ID）；网页新增 MY PRESETS 名称输入、SAVE 与加载按钮。
 - **−/+ 方形按钮**：每个声音名称旁增加 24×24 方形 `−`/`+` 按钮，按 0.05 步进调音量（已加载发 `vol=`，未加载记录本地默认音量）。
 - 验证：Python 186 项（含多文件上传与用户预设保存/加载集成测试及 UI 静态守卫）OK、jsdom 全流程无异常、CI `52761196694` 全绿。设备 USB/LAN 在部署前再次离线，待重连部署最新 `driftd=253bbfe6` 与 `index.html=9d8f6138`。
+
+## 2026-12-30 · 启动器 Drift 预设子菜单（tree 0258186f）
+
+- 点击启动器主页面 Drift 行不再直接启停，而是打开新子菜单 `launcher/qml/pages/DriftPresetsPage.qml`：顶部 `Preset` 标题（右上「返回」），7 个程序预设按钮（Hull Storm / Planetfall / Contact / Green Sector / Canopy Dark / Drift Orbit / Atmospheric Cruise），每行 `296×58` 与启动器按钮完全一致、间距 8、可滑动 Flickable。
+- 选中预设：`main.qml::driftPlayPreset()` 若 Drift 未运行先经 `/api/drift` 启动，再 POST `http://127.0.0.1:18099/event` `preset=<name>`（带 `X-E1-Request:1` 与同源 Origin），关闭子菜单并显示状态。
+- 验证：QML `33 passed`（新增 `test_drift_presets_submenu` 校验标题/7 行/58 px 一致性/可滑动/点击发预设/返回）、Python 186 项 OK、CI `52860715892` 全绿。设备离线，新 QML 待重连部署。
