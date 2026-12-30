@@ -239,7 +239,7 @@ class TestDriftd(unittest.TestCase):
              "-lasound", "-lm", "-lpthread"],
             check=True, cwd=ROOT)
         r = subprocess.run([binp], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           text=True, timeout=10)
+                           text=True, timeout=10, cwd=ROOT)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("bad=0", r.stdout)
 
