@@ -2951,3 +2951,9 @@ sh: write error: Device or resource busy
   - **提问**：一次只问一个问题，给 2–4 个具象互斥选项（用「一卡一卡/沙沙毛刺/闷糊/突然断一下」而非术语），每项写明后续动作；禁止开放式参数题；先摆好零风险 A/B 再问一句「哪段正常」；客观指标全绿不等于修好，未拿到用户选项回复保持 `UNKNOWN`。
   - **分流树**：纯正弦双 period A/B → 排除硬件/ALSA；逐块 RMS → 抓交替零块与解码跨距错；临时 EQ/路径切换 → 听感收敛。
 - 复盘：本次 Drift 多轮返根因正是因为反向要求用户描述参数、未按选项分流；后续 UI/音频问题一律先自查再给选择题。
+
+## 2026-12-31 · 启动器 Drift Preset 子菜单定稿（用户逐项确认）
+
+- 子菜单 `DriftPresetsPage.qml` 定稿：不透明背景消除与首页标题重合；顶部 `Preset` 标题；58 px「返回」行；7 个 58 px 预设行（右侧说明 11 px 可读）；最底部 58 px「关闭 DRIFT」按钮；**每次点 Drift 都进子菜单**（不再运行中点按直接停止），选预设即切换播放、点底部「关闭 DRIFT」停止。
+- **选中高亮**：`driftd.c` `/status` 新增 `preset` 字段（`cmd_preset` 设置、`cmd_add`/`stop` 清除）；`main.qml::driftStatusGet()` 直接读 `127.0.0.1:18099/status`，打开子菜单瞬间刷新 `driftActivePreset`，8 s 轮询与选预设后即时同步；`DriftPresetsPage.selectedPreset` 使选中预设绿色字体/边框 + `●` 标记。
+- 验证：QML `33 passed`、Python 186 项 OK、CI `52910567131`/`52911575805`/`52915562933`/`52921275323` 全绿；真机部署 `driftd=a7bbd3f7`、`main.qml=6e54e095` 并重启，S20/S21 PASS；**用户逐项确认「高亮和底部关闭都正常」**。
