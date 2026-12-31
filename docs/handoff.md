@@ -2942,3 +2942,12 @@ sh: write error: Device or resource busy
 - 点击启动器主页面 Drift 行不再直接启停，而是打开新子菜单 `launcher/qml/pages/DriftPresetsPage.qml`：顶部 `Preset` 标题（右上「返回」），7 个程序预设按钮（Hull Storm / Planetfall / Contact / Green Sector / Canopy Dark / Drift Orbit / Atmospheric Cruise），每行 `296×58` 与启动器按钮完全一致、间距 8、可滑动 Flickable。
 - 选中预设：`main.qml::driftPlayPreset()` 若 Drift 未运行先经 `/api/drift` 启动，再 POST `http://127.0.0.1:18099/event` `preset=<name>`（带 `X-E1-Request:1` 与同源 Origin），关闭子菜单并显示状态。
 - 验证：QML `33 passed`（新增 `test_drift_presets_submenu` 校验标题/7 行/58 px 一致性/可滑动/点击发预设/返回）、Python 186 项 OK、CI `52860715892` 全绿。设备离线，新 QML 待重连部署。
+
+## 2026-12-30 · 用户沟通方式进化：选项式问答分流（更新本地 skill `e1-audio-porting` §0）
+
+- 用户反馈：**真实用户不等于专业用户**，反馈不可能精确到采样率/频谱/命令输出；要求进化沟通方式，用问答 + 可选项快速定位问题。
+- 固化到 `/home/doro/.codebuddy/skills/e1-audio-porting/SKILL.md` §0「与非专业用户沟通协议」：
+  - **分工**：所有客观取证（`ffprobe`、`/status`、`/proc/asound/*/hw_params`、逐块 RMS、纯正弦 A/B、jsdom 实跑）由 agent 完成；用户只回答主观听感/视觉选择题。
+  - **提问**：一次只问一个问题，给 2–4 个具象互斥选项（用「一卡一卡/沙沙毛刺/闷糊/突然断一下」而非术语），每项写明后续动作；禁止开放式参数题；先摆好零风险 A/B 再问一句「哪段正常」；客观指标全绿不等于修好，未拿到用户选项回复保持 `UNKNOWN`。
+  - **分流树**：纯正弦双 period A/B → 排除硬件/ALSA；逐块 RMS → 抓交替零块与解码跨距错；临时 EQ/路径切换 → 听感收敛。
+- 复盘：本次 Drift 多轮返根因正是因为反向要求用户描述参数、未按选项分流；后续 UI/音频问题一律先自查再给选择题。
