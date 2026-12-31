@@ -358,6 +358,7 @@ class TestDriftd(unittest.TestCase):
             time.sleep(0.5)
             st = u_status()   # refresh g_last_* snapshot before save
             self.assertEqual(len(st["layers"]), 2)
+            self.assertEqual(u_status().get("preset"), "")
             u_post("preset_save=MyMix")
             pl = json.loads(urllib.request.urlopen("http://127.0.0.1:18136/user_presets.json", timeout=5).read())
             self.assertIn("MyMix", [x["name"] for x in pl["presets"]])
@@ -368,6 +369,10 @@ class TestDriftd(unittest.TestCase):
             self.assertEqual(st2["eq"], {"low": 2, "mid": 0, "high": -6})
             u_post("remove=user:myclip")
             u_post("remove=user:myclip2")
+            u_post("preset=Hull Storm")
+            time.sleep(0.4)
+            self.assertEqual(u_status().get("preset"), "Hull Storm")
+            u_post("stop=1")
         finally:
             proc.terminate()
             try: proc.wait(timeout=3)

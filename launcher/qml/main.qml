@@ -255,6 +255,7 @@ Window {
     property string driftUrl: ""
     property int driftPort: 18099
     property bool driftMenuOpen: false
+    property string driftActivePreset: ""
 
     function driftLabel() {
         if (win.driftBusy) return win.driftRunning ? "停止中…" : "启动中…";
@@ -273,6 +274,7 @@ Window {
         if (j.activity !== undefined) win.noteNet(j.activity);
         if (j.running !== undefined) win.driftRunning = !!j.running;
         if (j.url !== undefined) win.driftUrl = j.url || "";
+        if (j.preset !== undefined) win.driftActivePreset = j.preset || "";
         if (j.ok === false && j.error) win.driftErr = j.error;
         else if (j.ok !== undefined) win.driftErr = "";
     }
@@ -2006,6 +2008,7 @@ Window {
         visible: win.driftMenuOpen
         z: 5
         actionsEnabled: win.driftMenuOpen
+        selectedPreset: win.driftActivePreset
         onContact: win.noteContact(down)
         onActivity: win.resetIdle()
         onBack: { win.resetIdle(); win.driftMenuOpen = false; }

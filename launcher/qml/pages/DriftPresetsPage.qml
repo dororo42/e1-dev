@@ -9,6 +9,7 @@ import "../components"
 Item {
     id: presetsRoot
     property bool actionsEnabled: true
+    property string selectedPreset: ""
     property var presets: [
         { name: "Hull Storm", blurb: "Rain · below" },
         { name: "Planetfall", blurb: "Wind · brook" },
@@ -102,10 +103,11 @@ Item {
                 model: presetsRoot.presets
                 delegate: Rectangle {
                     objectName: "presetRow"
+                    property bool selected: modelData.name === presetsRoot.selectedPreset
                     width: 296; height: 58; radius: 8
-                    color: rowMa.pressed ? "#1d2a36" : "#12181f"
-                    border.width: 1
-                    border.color: "#22303d"
+                    color: selected ? "#1d3a28" : (rowMa.pressed ? "#1d2a36" : "#12181f")
+                    border.width: selected ? 2 : 1
+                    border.color: selected ? "#2FE04A" : "#22303d"
 
                     TapArea {
                         id: rowMa
@@ -121,8 +123,8 @@ Item {
                         anchors.left: parent.left
                         anchors.leftMargin: 14
                         anchors.verticalCenter: parent.verticalCenter
-                        text: modelData.name
-                        color: "#e6f0f6"
+                        text: selected ? "● " + modelData.name : modelData.name
+                        color: selected ? "#2FE04A" : "#e6f0f6"
                         font.pixelSize: 16
                         font.bold: true
                         width: 156

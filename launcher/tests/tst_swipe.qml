@@ -429,6 +429,11 @@ Item {
             tap.tapped()
             wait(50)
             compare(picked, "Hull Storm")
+            dp.selectedPreset = "Planetfall"
+            wait(50)
+            compare(rows[0].border.color.toString(), "#22303d")
+            compare(rows[1].border.color.toString(), "#2fe04a")
+            compare(rows[1].children[1].color.toString(), "#2fe04a")
             findChild(dp, "presetBackTap").tapped()
             wait(50)
             verify(backed)

@@ -145,6 +145,7 @@ static void user_registry_refresh(void)
 /* Snapshot of active layers captured by status_json() (HTTP thread) so
  * preset_save can persist exactly what the user hears. */
 static float g_eq[3];
+static char g_active_preset[64];
 static char g_last_ids[MAX_LAYERS][32], g_last_vars[MAX_LAYERS][32];
 static float g_last_vols[MAX_LAYERS];
 static int g_last_n;
@@ -598,6 +599,7 @@ static void cmd_add(const char *id, const char *variant, float vol)
     if (vol < 0) vol = 0;
     if (vol > 1) vol = 1;
     vol *= sd->gain_trim;            /* upstream Mixer: volume * gainTrim */
+    g_active_preset[0] = 0;   /* manual layer change leaves preset state */
     if ((li = layer_find(id)) >= 0) {           /* re-add: update or revive */
         Layer *L = &g_layer[li];
         L->vol_target = vol;
@@ -660,6 +662,7 @@ static void cmd_preset(const char *name)
         for (k = 0; k < MAX_LAYERS; k++) layer_begin_fadeout(&g_layer[k]);
         cmd_add(PRESETS[i].l1, PRESETS[i].v1, PRESETS[i].vol1);
         if (PRESETS[i].l2) cmd_add(PRESETS[i].l2, PRESETS[i].v2, PRESETS[i].vol2);
+        snprintf(g_active_preset, sizeof g_active_preset, "%s", name);
         return;
     }
 }
@@ -925,6 +928,7 @@ static void *audio_thread(void *arg)
             else if (!strcmp(c, "mute")) g_muted = atoi(a1);
             else if (!strcmp(c, "stop")) {
                 int k;
+                g_active_preset[0] = 0;
                 for (k = 0; k < MAX_LAYERS; k++) layer_begin_fadeout(&g_layer[k]);
             }
             else if (!strcmp(c, "preset")) cmd_preset(a1);
@@ -1012,8 +1016,9 @@ static void status_json(void)
             n ? "," : "", L->id, L->var ? L->var->id : "", L->vol, L->rms);
         n++;
     }
-    p += snprintf(p, (size_t)(end - p), "],\"playing\":%d,\"timer_remaining_s\":%lld}",
-        playing, rem);
+    p += snprintf(p, (size_t)(end - p),
+        "],\"playing\":%d,\"timer_remaining_s\":%lld,\"preset\":\"%s\"}",
+        playing, rem, g_active_preset);
     pthread_mutex_lock(&g_ui_lock);
     /* g_status_json published in place */
     pthread_mutex_unlock(&g_ui_lock);
