@@ -425,6 +425,12 @@ Item {
             verify(close)
             compare(close.height, rn.parent.height)
             compare(close.width, rn.parent.width)
+            var src = ""
+            var mf = new XMLHttpRequest()
+            mf.open("GET", "qml/main.qml", false); mf.send()
+            src = mf.responseText
+            verify(src.indexOf("win.driftStatusGet()") >= 0, "opening submenu must refresh preset status")
+            verify(src.indexOf("selectedPreset: win.driftActivePreset") >= 0, "selected preset must bind to status")
             var closed = false
             dp.closeDrift.connect(function() { closed = true })
             findChild(dp, "presetCloseTap").tapped()

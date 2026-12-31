@@ -297,6 +297,23 @@ Window {
                "&t=" + Date.now(), true);
         x.send();
     }
+    function driftStatusGet() {
+        if (win.driftGetting) return;
+        win.driftGetting = true;
+        var x = new XMLHttpRequest();
+        x.timeout = 4000;
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            win.driftGetting = false;
+            if (!win) return;
+            if (x.status !== 200) return;
+            var j;
+            try { j = JSON.parse(x.responseText); } catch (e) { return; }
+            if (j.preset !== undefined) win.driftActivePreset = j.preset || "";
+        };
+        x.open("GET", "http://127.0.0.1:" + win.driftPort + "/status", true);
+        x.send();
+    }
     function driftToggle() {
         win.resetIdle();
         if (win.driftBusy || win.busy) return;
@@ -352,6 +369,7 @@ Window {
                 return;
             }
             win.driftErr = "";
+            win.driftActivePreset = name;
             setStatus("状态：Drift 预设 " + name, "ok");
         };
         x.open("POST", "http://127.0.0.1:" + win.driftPort + "/event", true);
@@ -1705,6 +1723,7 @@ Window {
             if (!win.padwolfBusy) win.padwolfGet()
             if (!win.remoteFmBusy) win.remoteFmGet()
             if (!win.driftBusy) win.driftGet()
+            if (!win.driftBusy) win.driftStatusGet()
         }
     }
 
@@ -1926,7 +1945,11 @@ Window {
             onVmpcClicked: { win.resetIdle(); win.vmpcToggle() }
             onPadwolfClicked: { win.resetIdle(); win.padwolfToggle() }
             onRemoteFmClicked: win.remoteFmToggle()
-            onDriftClicked: { win.resetIdle(); win.driftMenuOpen = true; }
+            onDriftClicked: {
+                win.resetIdle();
+                win.driftStatusGet();   // refresh current preset immediately
+                win.driftMenuOpen = true;
+            }
             remoteFmStatus: win.remoteFmLabel()
             remoteFmColor: win.remoteFmColor()
             remoteFmAddr: win.remoteFmAddr()
