@@ -1926,11 +1926,7 @@ Window {
             onVmpcClicked: { win.resetIdle(); win.vmpcToggle() }
             onPadwolfClicked: { win.resetIdle(); win.padwolfToggle() }
             onRemoteFmClicked: win.remoteFmToggle()
-            onDriftClicked: {
-                win.resetIdle();
-                if (win.driftRunning) win.driftToggle();   // running -> stop, never reopen submenu
-                else win.driftMenuOpen = true;             // stopped -> open Preset submenu
-            }
+            onDriftClicked: { win.resetIdle(); win.driftMenuOpen = true; }
             remoteFmStatus: win.remoteFmLabel()
             remoteFmColor: win.remoteFmColor()
             remoteFmAddr: win.remoteFmAddr()
@@ -2013,5 +2009,10 @@ Window {
         onActivity: win.resetIdle()
         onBack: { win.resetIdle(); win.driftMenuOpen = false; }
         onPresetPicked: win.driftPlayPreset(name)
+        onCloseDrift: {
+            win.driftMenuOpen = false;
+            if (win.driftRunning) win.driftToggle();
+            else win.resetIdle();
+        }
     }
 }

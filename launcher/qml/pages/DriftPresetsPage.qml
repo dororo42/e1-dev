@@ -2,7 +2,7 @@ import QtQuick 2.9
 import "../components"
 
 // Drift preset submenu.  Opened by tapping the Drift row on HomePage while
-// Drift is stopped; tapping Drift while running stops it.
+// regardless of running state; a bottom "关闭 DRIFT" row stops playback.
 // Opaque background prevents the home title from showing through.
 // Header is "Preset"; the back row and every preset row are 58 px tall
 // (same geometry as HomePage and ToolsPage buttons) inside a scrollable area.
@@ -23,6 +23,7 @@ Item {
     signal activity()
     signal back()
     signal presetPicked(string name)
+    signal closeDrift()
     width: 320
     height: 320
 
@@ -80,7 +81,7 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
-            text: "停止 Drift 请点主菜单"
+            text: "选预设即播放"
             color: "#8fa3b5"
             font.pixelSize: 11
         }
@@ -90,7 +91,7 @@ Item {
         id: presetFlick
         objectName: "presetFlick"
         y: 110; width: 320; height: 210
-        contentWidth: 320; contentHeight: presets.count * 58 + (presets.count - 1) * 8 + 8
+        contentWidth: 320; contentHeight: (presets.count + 1) * 58 + presets.count * 8 + 8
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         onMovementStarted: presetsRoot.activity()
@@ -141,6 +142,32 @@ Item {
                         horizontalAlignment: Text.AlignRight
                         elide: Text.ElideRight
                     }
+                }
+            }
+
+            Rectangle {
+                objectName: "presetClose"
+                width: 296; height: 58; radius: 8
+                color: closeMa.pressed ? "#3a1f1a" : "#221315"
+                border.width: 1
+                border.color: "#8C422A"
+
+                TapArea {
+                    id: closeMa
+                    objectName: "presetCloseTap"
+                    anchors.fill: parent
+                    tapAllowed: presetsRoot.actionsEnabled
+                    onActivity: presetsRoot.activity()
+                    onContact: presetsRoot.contact(down)
+                    onTapped: presetsRoot.closeDrift()
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "关闭 DRIFT"
+                    color: "#E0532F"
+                    font.pixelSize: 17
+                    font.bold: true
                 }
             }
         }

@@ -421,6 +421,15 @@ Item {
                 compare(rows[i].radius, rn.parent.radius)
                 verify(rows[i].children[2].font.pixelSize >= 11, "blurb must be legible")
             }
+            var close = findChild(dp, "presetClose")
+            verify(close)
+            compare(close.height, rn.parent.height)
+            compare(close.width, rn.parent.width)
+            var closed = false
+            dp.closeDrift.connect(function() { closed = true })
+            findChild(dp, "presetCloseTap").tapped()
+            wait(50)
+            verify(closed)
             var picked = ""
             var backed = false
             dp.presetPicked.connect(function(n) { picked = n })
