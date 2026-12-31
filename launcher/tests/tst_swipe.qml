@@ -402,7 +402,9 @@ Item {
             var fl = findChild(dp, "presetFlick")
             verify(title && fl)
             compare(title.text, "Preset")
-            verify(fl.contentHeight > fl.height, "preset rows must scroll")
+            compare(dp.children[0].color.toString(), "#060a07", "submenu must be opaque")
+            var back = findChild(dp, "presetBack")
+                        verify(fl.contentHeight > fl.height, "preset rows must scroll")
             var col = fl.contentItem.children[0]
             var rows = []
             for (var r = 0; r < col.children.length; r++)
@@ -412,10 +414,12 @@ Item {
             var hp = hc.createObject(null, { width: 320, height: 320, visible: true })
             wait(50)
             var rn = findChild(hp, "drumName")
+            compare(back.height, rn.parent.height)
             for (var i = 0; i < rows.length; i++) {
                 compare(rows[i].width, rn.parent.width)
                 compare(rows[i].height, rn.parent.height)
                 compare(rows[i].radius, rn.parent.radius)
+                verify(rows[i].children[2].font.pixelSize >= 11, "blurb must be legible")
             }
             var picked = ""
             var backed = false
@@ -425,7 +429,7 @@ Item {
             tap.tapped()
             wait(50)
             compare(picked, "Hull Storm")
-            findChild(dp, "presetBack").children[0].tapped()
+            findChild(dp, "presetBackTap").tapped()
             wait(50)
             verify(backed)
             hp.destroy(); dp.destroy(); wait(30)

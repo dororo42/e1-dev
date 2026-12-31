@@ -1924,7 +1924,11 @@ Window {
             onVmpcClicked: { win.resetIdle(); win.vmpcToggle() }
             onPadwolfClicked: { win.resetIdle(); win.padwolfToggle() }
             onRemoteFmClicked: win.remoteFmToggle()
-            onDriftClicked: { win.resetIdle(); win.driftMenuOpen = true; }
+            onDriftClicked: {
+                win.resetIdle();
+                if (win.driftRunning) win.driftToggle();   // running -> stop, never reopen submenu
+                else win.driftMenuOpen = true;             // stopped -> open Preset submenu
+            }
             remoteFmStatus: win.remoteFmLabel()
             remoteFmColor: win.remoteFmColor()
             remoteFmAddr: win.remoteFmAddr()
