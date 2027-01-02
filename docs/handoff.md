@@ -2957,3 +2957,25 @@ sh: write error: Device or resource busy
 - 子菜单 `DriftPresetsPage.qml` 定稿：不透明背景消除与首页标题重合；顶部 `Preset` 标题；58 px「返回」行；7 个 58 px 预设行（右侧说明 11 px 可读）；最底部 58 px「关闭 DRIFT」按钮；**每次点 Drift 都进子菜单**（不再运行中点按直接停止），选预设即切换播放、点底部「关闭 DRIFT」停止。
 - **选中高亮**：`driftd.c` `/status` 新增 `preset` 字段（`cmd_preset` 设置、`cmd_add`/`stop` 清除）；`main.qml::driftStatusGet()` 直接读 `127.0.0.1:18099/status`，打开子菜单瞬间刷新 `driftActivePreset`，8 s 轮询与选预设后即时同步；`DriftPresetsPage.selectedPreset` 使选中预设绿色字体/边框 + `●` 标记。
 - 验证：QML `33 passed`、Python 186 项 OK、CI `52910567131`/`52911575805`/`52915562933`/`52921275323` 全绿；真机部署 `driftd=a7bbd3f7`、`main.qml=6e54e095` 并重启，S20/S21 PASS；**用户逐项确认「高亮和底部关闭都正常」**。
+
+## 2027-01-01/02 · 代码审查（code-review-skill + eagle-eye-senior-dev）与修复（branch review-20270101-drift-hardening, 325521b）
+
+- **范围**：核实项目状态（tree 与 API 远端一致、Python 基线 186 项 OK、QML 33 通过、设备离线不可部署）后逐文件审查 `drift/driftd.c`、`drift/web/index.html`、`launcher/qml/main.qml` + `DriftPresetsPage.qml`、`e1web/{driftctl,apctl,api}.sh` + `tools/ap-{start,stop}.sh`、`remote-fm1/e1_remotefm1.c`，每缺陷先写失败测试复现再修。
+- **🔴 B1** 单段声音（crickets、所有用户上传）交叉淡化后永久静音：`layer_step` 淡出结束时把 `L->cur_s` 与 `L->nxt_s` 同对象的映射 munmap 掉 → 只在 `L->cur_s != L->nxt_s` 时 unmap。
+- **🔴 B2** 段表（`g_segs[NCAT*4]=44`，目录占 31）耗尽 → `seg_map(NULL)`/`L->cur_s->frames` 空指针崩溃：`seg_get` 满时返回 NULL、`seg_map/seg_unmap` NULL 安全、`Seg.failed` 标记、音频线程 `seg_gc()`（HTTP 线程 `seg_mark_garbage()` 标记已消失声音的槽位，音频线程在未被层引用时释放；GC 命令 `gc`）、API 对全部段解码失败返回 503 `audio_unavailable`。
+- **🔴 B3** `user_registry_refresh` 把用户目录任意 `*.mp3` 文件名整串拷进 `char stem[32]`（36+ 字符文件名踩栈）：先长度校验 + `d_type` 常规文件再注册，qsort 按名排序；`valid_stem` 1–20 字符。
+- **🔴 B4** 短于 4.5 s 交叉淡化时长的片段（所有短上传）：`len - cf` 无符号下溢，`start` 变巨大值 → 1.5 s 淡入结束后永不再交叉淡化；抽出 `xfade_start(len) = len > cf*2 ? len - cf : len/2`（fadein_len 与 layer_step 共用）。
+- **🔴 SIGTERM** 空闲时被忽略（glibc `signal()` 带 SA_RESTART，accept() 重启；`driftctl.sh stop` 等 6 s 超时后 SIGKILL）：`sigaction` 带 `sa_flags = 0` 安装 SIGTERM/SIGINT，建音频线程前 `pthread_sigmask(SIG_BLOCK)` 屏蔽、主线程解除。
+- **🟡 I1** `Layer.sd` 指向 `g_user_defs[]`（每次刷新重排 → 层悄悄改成另一个声音）+ RT 线程做目录 I/O：用户声音按值拷入 `Layer.udef/L.uid`，RT 线程只凭 id 解析。
+- **🟡 I2** `max_us/slow` 恒 0（`clock_gettime` 差值无 `tv_nsec` 借位）：`dt = (unsigned long long)(ds*1000000LL + dns/1000LL)`。
+- **🟡 I3 (P2-01)** 状态/RMS 线程竞争：音频线程每块在 `g_ui_lock` 下发布 `StatusSnap`（`publish_status()`，逐层自身能量 VU），HTTP 线程只读快照；`cache_bytes` 真正计算（`cache_dir_bytes()`）。
+- **🟡 I4** 音量单位不一致（add 为用户单位 × gainTrim，vol 为有效值，预设存有效值 → 预设重载 gainTrim 叠两次）：`vol` 与预设统一用户单位，混音器内乘一次 `gain_trim`，预设存 `vol_target / trim`。
+- **🟡 I5/I7** 上传：截断 body 曾被当声音写入、无 12 个上限（第 13 个存了但列表/播放看不到）、非原子覆盖（可能截断旧好文件）、重传旧缓存不失效、32 kHz 等不支持采样率播放时才失败（RT 线程解 MP3）、无总超时（慢速滴入可占死单线程 accept 循环）：Content-Length 严格 + 不足 400 `truncated_upload` / 408 `upload_timeout`（`E1_DRIFT_UPLOAD_DEADLINE`，默认 30 s 总截止）、魔数/drmp3/帧数/采样率 44.1k 或 48k/声道 1–2 否则 415、新声音超限 409 `sound_limit_reached`、临时文件 + rename、重传 unlink 缓存 + 解码 + `seg_request_remap` + `reload` 命令（音频线程淡出→映射新文件→淡入，只由音频线程 munmap）；MP3 解码移出 RT 线程。
+- **🟡 I6** `preset_save` 恒 `ok:true`、非原子、超 32 静默丢弃：基于快照 temp+rename、跳过淡出中层、写用户单位；超 32 淘汰最旧（文件最新在前）并在 `evicted` 回报，写失败 500 `preset_write_failed`，非法名 400 `bad_preset_name`。
+- **🟡 I8 (P2-05)** `e1_remotefm1.c` 非 SSE 客户端无进展可永久占 8 槽之一：`client_t.since` + `CLIENT_DEADLINE_S 15` 无进展关闭、`SO_KEEPALIVE` + `TCP_KEEPIDLE/INTVL/CNT`、统一 `client_close(i)`（本地仅 stub 头语法检查，需 CI arm64 构建）。
+- **🟡 I9** `apctl.sh start` 半启动死局（一个 daemon 死了、pid 文件与 172.31.240.0/24 路由残留 → preflight `route_conflict` 死到重启）：start 前检测 pid 文件或路由残留先跑 `tools/ap-stop.sh`；ap-stop 清理 cmdline 匹配本配置目录的孤儿 daemon。
+- **🟡 I10** 网页上传错误不显示（`r.json()` 未看 `r.ok`，纯文本错误抛异常 → 批量静默中断）：`ERR` 错误码→中文文案表、`uploadFile` 返回 `{stem,ok,reason}`、批量不中断且最终提示列出失败与原因、`post()` 永抛（非 JSON → `{ok:false,error:'http_<code>'}`）并 toast 服务端错误；slider/± 按钮改用用户单位（`userVol = vol / gainTrim`）；预设保存 toast 显示 `evicted`。
+- **🟡 I11** 启动器预设高亮：`driftStatusGet` 与 `driftGet` 共用 `driftGetting` → 8 s 状态轮询常被跳过；停止/离线后 `driftActivePreset` 不清：独立 `driftStatusGetting` 标志、`driftApply` 在 `running=false` 清除、status≠200 清除、`playing==0` 清除。
+- **🟢** 空 POST 读未初始化 `kv[0]`（`char kv[8][80] = {{0}}`）、`queue_cmd` strdup 未检查、死 `%20` 预设解析（改从右解析 `user:<stem>`、`sscanf>=2` 可载空预设）、NaN/inf 音量/EQ 钳位、header 查找改为逐行锚定且值必须为 `"1"`（`Referer: http://x/X-E1-Request: 1` 不再伪造通过）、错误回复统一 JSON `{"ok":false,"error":...}`、上传错误路径 FILE 泄漏、测试 ResourceWarning、预设三源（C PRESETS / catalog.json / DriftPresetsPage.qml）一致性测试、`ap-start.sh` SSID 1–32 / 口令 8–63 校验。
+- **验证**：新增 `tests/test_drift_mixer.c`（C 夹具，ASan/UBSan：短片段静音、段表耗尽+GC、用户目录越界、Layer.sd 值拷贝、替换上传 remap）与 `tests/drift_web_harness.js`（node DOM/fetch 桩测网页行为）；`tests/test_driftd.py` 扩到 32 项（HEAD 代码上 17 项 RED → 新代码 32/32 OK 跑两遍）；`tests/test_e1web.py` 162 项 OK（新增 AP 半启动自愈行为测试 HEAD 上 RED、ap-start 长度校验、P2-05/静态门禁）；全量 Python 210 项 OK（skipped=1）；QML 33+5 通过；`selftest` OK；drumd 1924 checks 0 failures；experiments/e1rs `cargo test --offline` 18 passed；`sh -n` 通过；`driftd.c` `-Wall -Wextra` 零警告。
+- **未部署**：设备 USB `9bf85236432e9459` / LAN `192.168.2.194` 全程离线，全部改动只在主机验证；真机仍为 `driftd=a7bbd3f7` / `index.html=9d8f6138` / `main.qml=6e54e095`，待重连后构建部署并复验（见 HANDOFF.md）。
