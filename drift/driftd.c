@@ -1627,6 +1627,19 @@ static void handle_upload(int fd, char *buf, size_t len, size_t hdr_len, const c
         write_resp(fd, 200, "application/json", resp);
     }
 }
+/* Close a connection without discarding the response we just wrote: a
+ * socket closed while unread request bytes (a rejected upload body) sit in
+ * the receive buffer sends RST, and the peer may lose the error reply
+ * (seen in CI as Connection reset by peer on an early-rejected upload).
+ * The drain is non-blocking, so an idle peer costs nothing. */
+static void close_graceful(int fd)
+{
+    char tmp[1024];
+    int k;
+    (void)fcntl(fd, F_SETFL, O_NONBLOCK);
+    for (k = 0; k < 64; k++) if (read(fd, tmp, sizeof tmp) <= 0) break;
+    close(fd);
+}
 static void handle_client(int fd)
 {
     char buf[4096], method[8] = "", path[128] = "", body[1024] = "";
@@ -1643,9 +1656,9 @@ static void handle_client(int fd)
         len += (size_t)r; buf[len] = 0;
         if (strstr(buf, "\r\n\r\n")) break;
     }
-    if (!len) { close(fd); return; }
+    if (!len) { close_graceful(fd); return; }
     hend = strstr(buf, "\r\n\r\n");
-    if (!hend) { write_json_error(fd, 431, "headers_too_large"); close(fd); return; }
+    if (!hend) { write_json_error(fd, 431, "headers_too_large"); close_graceful(fd); return; }
     /* P2-08: header ends here; body never participates in auth parsing. */
     *hend = 0;
     hdr_len = (size_t)(hend - buf);
@@ -1653,7 +1666,7 @@ static void handle_client(int fd)
     is_post = !strcmp(method, "POST");
     if (is_post && !strncmp(path, "/upload", 7)) {
         handle_upload(fd, buf, len, hdr_len, path);
-        close(fd);
+        close_graceful(fd);
         return;
     }
     {
@@ -1663,12 +1676,12 @@ static void handle_client(int fd)
             unsigned long v = 0;
             while (*cp == ' ' || *cp == '\t') cp++;
             if (!isdigit((unsigned char)*cp)) {
-                write_json_error(fd, 400, "bad_content_length"); close(fd); return;
+                write_json_error(fd, 400, "bad_content_length"); close_graceful(fd); return;
             }
             while (isdigit((unsigned char)*cp)) {
                 v = v * 10 + (unsigned long)(*cp++ - '0');
                 if (v > sizeof body - 1) {
-                    write_json_error(fd, 413, "body_too_large"); close(fd); return;
+                    write_json_error(fd, 413, "body_too_large"); close_graceful(fd); return;
                 }
             }
             want = (size_t)v;
@@ -1682,7 +1695,7 @@ static void handle_client(int fd)
     body[body_len] = 0;
     if (is_post && !lan_write_ok(buf)) {
         /* same-origin write gate: cross-site form posts cannot set this header */
-        write_json_error(fd, 403, "bad_request_origin"); close(fd); return;
+        write_json_error(fd, 403, "bad_request_origin"); close_graceful(fd); return;
     }
     if (is_post) {
         char body_copy[1024];
@@ -1705,14 +1718,14 @@ static void handle_client(int fd)
                 if (!strncmp(kv[i], "variant=", 8)) snprintf(variant, sizeof variant, "%s", kv[i] + 8);
                 if (!strncmp(kv[i], "vol=", 4)) vol = strtof(kv[i] + 4, NULL);
             }
-            if (!psd) { write_json_error(fd, 404, "unknown_sound"); close(fd); return; }
+            if (!psd) { write_json_error(fd, 404, "unknown_sound"); close_graceful(fd); return; }
             /* decode on this (non-RT) thread so the audio thread never
              * blocks: an add must not underrun the playing mix */
             /* Partial audio sets still play; only a sound with nothing decoded
              * is refused (and no command reaches the audio thread). */
             decode_sound_segments(psd);
             if (!seg_any_playable(psd)) {
-                write_json_error(fd, 503, "audio_unavailable"); close(fd); return;
+                write_json_error(fd, 503, "audio_unavailable"); close_graceful(fd); return;
             }
             queue_cmd("add|%s|%s|%g", kv[0] + 4, variant, vol);
         }
@@ -1732,16 +1745,16 @@ static void handle_client(int fd)
         else if (!strncmp(kv[0], "timer=", 6)) queue_cmd("timer|%s", kv[0] + 6);
         else if (!strncmp(kv[0], "preset_save=", 12)) {
             char evicted[64] = "";
-            if (!valid_preset_name(kv[0] + 12)) { write_json_error(fd, 400, "bad_preset_name"); close(fd); return; }
+            if (!valid_preset_name(kv[0] + 12)) { write_json_error(fd, 400, "bad_preset_name"); close_graceful(fd); return; }
             if (user_preset_save(kv[0] + 12, evicted, sizeof evicted) != 0) {
-                write_json_error(fd, 500, "preset_write_failed"); close(fd); return;
+                write_json_error(fd, 500, "preset_write_failed"); close_graceful(fd); return;
             }
             {
                 char resp[160];
                 snprintf(resp, sizeof resp, "{\"ok\":true,\"evicted\":\"%s\"}\n", evicted);
                 write_resp(fd, 200, "application/json", resp);
             }
-            close(fd);
+            close_graceful(fd);
             return;
         }
         else if (!strncmp(kv[0], "preset_load=", 12)) {
@@ -1798,7 +1811,7 @@ static void handle_client(int fd)
             queue_cmd("preset|%s", kv[0] + 7);
         }
         write_resp(fd, 200, "application/json", "{\"ok\":true}\n");
-        close(fd);
+        close_graceful(fd);
         return;
     }
     if (!strncmp(path, "/user_sounds.json", 17)) {
@@ -1810,7 +1823,7 @@ static void handle_client(int fd)
             appendf(&p, end, "%s{\"id\":\"user:%s\",\"name\":\"%s\"}", i ? "," : "", g_user_stems[i], g_user_stems[i]);
         appendf(&p, end, "]}");
         write_resp(fd, 200, "application/json", out);
-        close(fd);
+        close_graceful(fd);
         return;
     }
     if (!strncmp(path, "/user_presets.json", 18)) {
@@ -1829,7 +1842,7 @@ static void handle_client(int fd)
         }
         appendf(&p, end, "]}");
         write_resp(fd, 200, "application/json", out);
-        close(fd);
+        close_graceful(fd);
         return;
     }
     if (!strncmp(path, "/status", 7)) {
@@ -1837,15 +1850,15 @@ static void handle_client(int fd)
         pthread_mutex_lock(&g_ui_lock);
         write_resp(fd, 200, "application/json", g_status_json);
         pthread_mutex_unlock(&g_ui_lock);
-        close(fd);
+        close_graceful(fd);
         return;
     }
-    if (!strncmp(path, "/catalog.json", 13)) { if (serve_file(fd, "catalog.json") == 0) { close(fd); return; } }
+    if (!strncmp(path, "/catalog.json", 13)) { if (serve_file(fd, "catalog.json") == 0) { close_graceful(fd); return; } }
     if (!strcmp(path, "/") || !strncmp(path, "/?", 2) || !strncmp(path, "/index.html", 11)) {
-        if (serve_file(fd, "index.html") == 0) { close(fd); return; }
+        if (serve_file(fd, "index.html") == 0) { close_graceful(fd); return; }
     }
     write_resp(fd, 404, "text/plain", "not found\n");
-    close(fd);
+    close_graceful(fd);
 }
 
 static volatile sig_atomic_t g_running = 1;
