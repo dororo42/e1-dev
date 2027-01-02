@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -63,6 +64,11 @@ void e1_core_set_master(int v);
 #define TOKEN_FILE    "/mnt/sdcard/e1-linux/e1web/token"
 #define MIDI_FIFO     "/tmp/e1-drum-midi.fifo"
 #define MAX_CLIENTS   8
+/* P2-05: a non-SSE client that stops making progress (slow request, half-open
+ * peer) must not hold one of the 8 slots forever.  TCP keepalive catches the
+ * peer that vanished without a FIN; the deadline catches the one that is
+ * still there but never finishes its request. */
+#define CLIENT_DEADLINE_S 15
 #define CLIENT_INIT   8192u
 #define CLIENT_MAX    (16u * 1024u * 1024u)   /* library upload cap */
 #define TILES_HEX_MAX 65536
@@ -96,6 +102,7 @@ static size_t g_tiles_len;
 typedef struct {
     int fd;
     int sse;
+    time_t since;          /* last progress (accept, bytes read) */
     char *buf;
     size_t len, cap;
 } client_t;
@@ -297,6 +304,17 @@ static void client_close(int i)
     c->buf = NULL;
     c->cap = c->len = 0;
     c->sse = 0;
+    c->since = 0;
+}
+/* P2-05: detect a peer that disappeared (phone left Wi-Fi, NAT timeout)
+ * without a FIN, so the slot is freed instead of being held forever. */
+static void client_set_keepalive(int fd)
+{
+    int one = 1, idle = 30, intvl = 10, cnt = 3;
+    (void)setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one);
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof idle);
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof intvl);
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof cnt);
 }
 static void broadcast_tiles(void)
 {
@@ -1526,6 +1544,8 @@ int main(void)
                     if (!c->buf) { close(fd); }
                     else {
                         c->cap = CLIENT_INIT; c->len = 0; c->sse = 0; c->fd = fd;
+                        c->since = time(NULL);
+                        client_set_keepalive(fd);
                         fcntl(fd, F_SETFL, O_NONBLOCK);
                     }
                 }
@@ -1534,6 +1554,10 @@ int main(void)
         for (i = 0; i < MAX_CLIENTS; i++) {
             client_t *c = &g_clients[i];
             if (c->fd < 0 || c->sse) continue;
+            if (time(NULL) - c->since > CLIENT_DEADLINE_S) {
+                client_close(i);             /* request never completed */
+                continue;
+            }
             {
                 int k, found = 0;
                 for (k = 1; k < nfds; k++)
@@ -1549,18 +1573,17 @@ int main(void)
                         if (nb) { c->buf = nb; c->cap = nc; }
                     }
                     if (c->len >= c->cap - 1) {
-                        close(c->fd); free(c->buf);
-                        c->buf = NULL; c->fd = -1; c->len = c->cap = 0;
+                        client_close(i);
                         continue;
                     }
                     r = read(c->fd, c->buf + c->len, c->cap - 1 - c->len);
                     if (r > 0) {
                         c->len += (size_t)r;
                         c->buf[c->len] = 0;
+                        c->since = time(NULL);
                         handle_client(c);
                     } else if (r == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
-                        close(c->fd); free(c->buf);
-                        c->buf = NULL; c->fd = -1; c->len = c->cap = 0;
+                        client_close(i);
                     }
                 }
             }

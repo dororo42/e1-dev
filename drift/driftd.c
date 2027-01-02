@@ -117,38 +117,71 @@ static int valid_stem(const char *s)
         if (!isalnum((unsigned char)s[i]) && s[i] != '_' && s[i] != '-') return 0;
     return 1;
 }
+static void queue_cmd(const char *fmt, ...);
+static void seg_mark_garbage(void);
+static int str_ptr_cmp(const void *a, const void *b)
+{
+    return strcmp((const char *)a, (const char *)b);
+}
+/* HTTP thread only: re-index the MP3 files in the user directory into
+ * g_user_defs[].  Entries
+ * are sorted by stem so listings and indices no longer depend on readdir()
+ * order, and a name is length-checked before it is copied (a 36+ character
+ * file name used to smash the stack). */
 static void user_registry_refresh(void)
 {
     DIR *d = opendir(user_dir());
     struct dirent *e;
+    char stems[MAX_USER * 4][32];
+    int n = 0, i;
     g_nuser = 0;
     if (!d) return;
-    while ((e = readdir(d)) && g_nuser < MAX_USER) {
-        size_t n = strlen(e->d_name);
-        char stem[32];
-        if (n < 5 || strcmp(e->d_name + n - 4, ".mp3")) continue;
-        memcpy(stem, e->d_name, n - 4);
-        stem[n - 4] = 0;
-        if (!valid_stem(stem)) continue;
-        snprintf(g_user_stems[g_nuser], sizeof g_user_stems[0], "%s", stem);
+    while ((e = readdir(d)) && n < (int)(sizeof stems / sizeof stems[0])) {
+        size_t len = strlen(e->d_name);
+        if (len < 5 || len - 4 >= sizeof stems[0] || strcmp(e->d_name + len - 4, ".mp3")) continue;
+        if (e->d_type != DT_UNKNOWN && e->d_type != DT_REG) continue;
+        memcpy(stems[n], e->d_name, len - 4);
+        stems[n][len - 4] = 0;
+        if (!valid_stem(stems[n])) continue;
+        n++;
+    }
+    closedir(d);
+    qsort(stems, (size_t)n, sizeof stems[0], str_ptr_cmp);
+    for (i = 0; i < n && g_nuser < MAX_USER; i++) {
+        snprintf(g_user_stems[g_nuser], sizeof g_user_stems[0], "%s", stems[i]);
         memset(&g_user_defs[g_nuser], 0, sizeof g_user_defs[0]);
-        snprintf(g_user_ids[g_nuser], sizeof g_user_ids[0], "user:%s", stem);
+        snprintf(g_user_ids[g_nuser], sizeof g_user_ids[0], "user:%s", stems[i]);
         g_user_defs[g_nuser].id = g_user_ids[g_nuser];
         g_user_defs[g_nuser].name = g_user_stems[g_nuser];
         g_user_defs[g_nuser].desc = "User sound";
         g_user_defs[g_nuser].segments = 1;
         g_user_defs[g_nuser].gain_trim = 1.0f;
         g_nuser++;
-    }
-    closedir(d);
+    }    seg_mark_garbage();
+}
+static int is_user_id(const char *id)
+{
+    return id && !strncmp(id, "user:", 5) && valid_stem(id + 5);
+}
+/* By-value definition of a user sound for the audio thread: no directory
+ * access and no pointer into g_user_defs[], which every registry refresh
+ * re-indexes (a playing layer used to follow whatever stem landed on its
+ * old index). */
+static SoundDef user_sound_def(const char *id, char *idbuf, size_t idcap)
+{
+    SoundDef sd;
+    memset(&sd, 0, sizeof sd);
+    snprintf(idbuf, idcap, "%s", id);
+    sd.id = idbuf;
+    sd.name = sd.desc = "User sound";
+    sd.segments = 1;
+    sd.gain_trim = 1.0f;
+    return sd;
 }
 /* Snapshot of active layers captured by status_json() (HTTP thread) so
  * preset_save can persist exactly what the user hears. */
 static float g_eq[3];
 static char g_active_preset[64];
-static char g_last_ids[MAX_LAYERS][32], g_last_vars[MAX_LAYERS][32];
-static float g_last_vols[MAX_LAYERS];
-static int g_last_n;
 static const char *user_preset_path(void)
 {
     static char path[640];
@@ -164,31 +197,6 @@ static int valid_preset_name(const char *s)
     for (i = 0; i < n; i++)
         if (!isalnum((unsigned char)s[i]) && s[i] != '_' && s[i] != '-' && s[i] != ' ') return 0;
     return 1;
-}
-static void user_preset_save(const char *name)
-{
-    FILE *f = fopen(user_preset_path(), "r"), *out;
-    char line[1024], keep[32][1024];
-    int n = 0, i, written = 0;
-    mkdir(user_dir(), 0755);
-    if (f) {
-        while (fgets(line, sizeof line, f) && n < 32) {
-            char tmp[64];
-            if (sscanf(line, "%63[^|]", tmp) == 1 && !strcmp(tmp, name)) continue;
-            snprintf(keep[n++], sizeof keep[0], "%s", line);
-        }
-        fclose(f);
-    }
-    out = fopen(user_preset_path(), "w");
-    if (!out) return;
-    fprintf(out, "%s|%g,%g,%g|", name, g_eq[0], g_eq[1], g_eq[2]);
-    for (i = 0; i < g_last_n; i++)
-        fprintf(out, "%s%s:%s:%g", i ? ";" : "", g_last_ids[i], g_last_vars[i], g_last_vols[i]);
-    fprintf(out, "\n");
-    for (i = 0; i < n; i++) fputs(keep[i], out);
-    fclose(out);
-    written = 1;
-    (void)written;
 }
 static const SoundDef *cat_find(const char *id)
 {
@@ -215,12 +223,21 @@ static const PresetDef PRESETS[] = {
 #define NPRESET ((int)(sizeof PRESETS / sizeof PRESETS[0]))
 
 /* ---- segment cache ---- */
+/* g_segs[] is a fixed table of (id, segment) slots: 31 for the catalog, the
+ * rest for user sounds.  seg_get() returns NULL when it is full and every
+ * caller must survive that (the audio thread drops the layer, the HTTP thread
+ * reports failure) instead of dereferencing it. */
 typedef struct {
     char id[32]; int seg;
     int16_t *pcm;          /* mmap of the cached raw file, NULL until decoded */
     size_t frames;
     int ready;             /* decoded and mapped */
     int failed;
+    int remap;             /* HTTP thread replaced the cache: audio thread
+                            * must drop the stale mapping before next use
+                            * (only it may munmap: it may be reading it) */
+    int garbage;           /* HTTP thread: the sound no longer exists; the
+                            * audio thread frees the slot once unreferenced */
 } Seg;
 static Seg g_segs[NCAT * 4];
 static int g_nseg;
@@ -390,14 +407,44 @@ static Seg *seg_get(const SoundDef *sd, int seg)
     Seg *s = NULL;
     pthread_mutex_lock(&g_seg_lock);
     for (i = 0; i < g_nseg; i++)
-        if (g_segs[i].seg == seg && !strcmp(g_segs[i].id, sd->id)) { s = &g_segs[i]; break; }
-    if (!s && g_nseg < (int)(sizeof g_segs / sizeof g_segs[0])) {
-        s = &g_segs[g_nseg++];
+        if (g_segs[i].id[0] && g_segs[i].seg == seg && !strcmp(g_segs[i].id, sd->id)) {
+            pthread_mutex_unlock(&g_seg_lock);
+            return &g_segs[i];
+        }
+    for (i = 0; i < g_nseg && !s; i++) if (!g_segs[i].id[0]) s = &g_segs[i];
+    if (!s && g_nseg < (int)(sizeof g_segs / sizeof g_segs[0])) s = &g_segs[g_nseg++];
+    if (s) {
         snprintf(s->id, sizeof s->id, "%s", sd->id);
-        s->seg = seg; s->pcm = NULL; s->frames = 0; s->ready = 0; s->failed = 0;
+        s->seg = seg; s->pcm = NULL; s->frames = 0; s->ready = 0; s->failed = 0; s->remap = 0;
+        s->garbage = 0;
     }
     pthread_mutex_unlock(&g_seg_lock);
     return s;
+}
+static void seg_set_failed(Seg *s, int failed)
+{
+    pthread_mutex_lock(&g_seg_lock);
+    s->failed = failed;
+    pthread_mutex_unlock(&g_seg_lock);
+}
+/* HTTP thread (owns g_user_defs[]): mark slots whose sound is gone so the
+ * audio thread can free them once no layer references them.  Without this,
+ * churn through user sounds (adb delete + upload) filled the fixed table for
+ * the lifetime of the process. */
+static void seg_mark_garbage(void)
+{
+    int i, j, known, marked = 0;
+    pthread_mutex_lock(&g_seg_lock);
+    for (i = 0; i < g_nseg; i++) {
+        if (!g_segs[i].id[0]) continue;
+        known = 0;
+        for (j = 0; j < NCAT; j++) if (!strcmp(CATALOG[j].id, g_segs[i].id)) known = 1;
+        for (j = 0; !known && j < g_nuser; j++)
+            if (!strcmp(g_user_defs[j].id, g_segs[i].id)) known = 1;
+        if (!known && !g_segs[i].garbage) { g_segs[i].garbage = 1; marked = 1; }
+    }
+    pthread_mutex_unlock(&g_seg_lock);
+    if (marked) queue_cmd("gc");
 }
 /* Sanitise ':' in user: IDs so cache filenames stay portable. */
 static void cache_name(const char *id, int seg, char *out, size_t cap)
@@ -407,33 +454,70 @@ static void cache_name(const char *id, int seg, char *out, size_t cap)
     p = out + strlen(cache_dir()) + 1;
     for (; *p; p++) if (*p == ':') *p = '_';
 }
-/* mmap on demand; called from the HTTP thread after decode, or as fallback. */
+/* mmap on demand; called from the HTTP thread after decode, or as fallback.
+ * Both threads may race to map the same slot: the mapping is made outside
+ * g_seg_lock (no I/O under the lock) and only the first one is kept. */
 static int seg_map(Seg *s)
 {
-    char raw[640];
+    char raw[640], id[32];
     long frames;
-    if (s->ready) return 1;
-    if (s->failed) return 0;
-    cache_name(s->id, s->seg, raw, sizeof raw);
+    int fd, seg, lost;
+    void *m;
+    if (!s) return 0;
+    pthread_mutex_lock(&g_seg_lock);
+    if (s->ready) { pthread_mutex_unlock(&g_seg_lock); return 1; }
+    if (s->failed) { pthread_mutex_unlock(&g_seg_lock); return 0; }
+    memcpy(id, s->id, sizeof id);
+    seg = s->seg;
+    pthread_mutex_unlock(&g_seg_lock);
+    cache_name(id, seg, raw, sizeof raw);
     frames = cache_frame_count(raw);
     if (frames <= 0) return 0;
-    {
-        int fd = open(raw, O_RDONLY);
-        void *m;
-        if (fd < 0) return 0;
-        m = mmap(NULL, (size_t)frames * 4, PROT_READ, MAP_PRIVATE, fd, 0);
-        close(fd);
-        if (m == MAP_FAILED) return 0;
-        madvise(m, (size_t)frames * 4, MADV_WILLNEED);
-        s->pcm = m; s->frames = (size_t)frames;
-    }
-    s->ready = 1;
+    fd = open(raw, O_RDONLY);
+    if (fd < 0) return 0;
+    m = mmap(NULL, (size_t)frames * 4, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return 0;
+    madvise(m, (size_t)frames * 4, MADV_WILLNEED);
+    pthread_mutex_lock(&g_seg_lock);
+    lost = s->ready || !s->id[0];   /* other thread mapped it first, or the
+                                     * slot was freed (gc) while we mapped */
+    if (!lost) { s->pcm = m; s->frames = (size_t)frames; s->ready = 1; }
+    pthread_mutex_unlock(&g_seg_lock);
+    if (lost) munmap(m, (size_t)frames * 4);
     return 1;
+}
+/* HTTP thread: the cache file of this slot was replaced. */
+static void seg_request_remap(Seg *s)
+{
+    if (!s) return;
+    pthread_mutex_lock(&g_seg_lock);
+    s->remap = 1;
+    pthread_mutex_unlock(&g_seg_lock);
 }
 static void seg_unmap(Seg *s)
 {
-    if (s->pcm) { munmap(s->pcm, s->frames * 4); s->pcm = NULL; }
+    int16_t *pcm;
+    if (!s) return;
+    pthread_mutex_lock(&g_seg_lock);
+    pcm = s->pcm;
+    s->pcm = NULL;
     s->ready = 0;
+    pthread_mutex_unlock(&g_seg_lock);
+    if (pcm) munmap(pcm, s->frames * 4);
+}
+/* Audio thread only: honour a pending remap request (unmap + map again). */
+static void seg_refresh(Seg *s)
+{
+    int remap;
+    if (!s) return;
+    pthread_mutex_lock(&g_seg_lock);
+    remap = s->remap;
+    s->remap = 0;
+    pthread_mutex_unlock(&g_seg_lock);
+    if (!remap) return;
+    seg_unmap(s);
+    (void)seg_map(s);
 }
 
 /* ---- mixer ---- */
@@ -442,8 +526,12 @@ typedef struct {
     int used;
     char id[32];
     const SoundDef *sd;
+    /* A user sound is defined by value: g_user_defs[] is re-indexed by every
+     * registry refresh, so a layer must not keep a pointer into it. */
+    SoundDef udef;
+    char uid[40];
     const VarDef *var;               /* NULL for sounds without variants */
-    float vol, vol_target;           /* 0..1 */
+    float vol, vol_target;           /* 0..1, vol_target already scaled by gain_trim */
     LState state;
     int cur, nxt;                    /* segment indices */
     Seg *cur_s, *nxt_s;
@@ -453,22 +541,20 @@ typedef struct {
     long long gap_left;
     int prev_seg;
     int respawn;                     /* FADEOUT leads into GAP, not removal */
+    int reload;                      /* FADEOUT leads into FADEIN (file replaced) */
     float rms;                       /* smoothed level for the UI */
-    double rms_acc; unsigned rms_n;
 } Layer;
 static Layer g_layer[MAX_LAYERS];
-/* dB, low/mid/high (forward-declared above for user_preset_save) */
+/* Mixer state below is owned by the audio thread.  The HTTP thread only ever
+ * reads the copy published once per block in publish_status(). */
 static int g_output_speaker = 1;
 static int g_muted;
 static long long g_timer_end_ms;     /* 0 = off; CLOCK_MONOTONIC based */
 static unsigned g_xruns;
 static unsigned g_slow, g_max_us, g_alsa_short, g_alsa_eagain, g_alsa_recov, g_blocks;
-static size_t g_cache_bytes;
 static uint32_t g_state_v = 1;
 static pthread_mutex_t g_cmd_lock = PTHREAD_MUTEX_INITIALIZER;
 static char *g_cmds[32]; static int g_ncmd;
-static pthread_mutex_t g_ui_lock = PTHREAD_MUTEX_INITIALIZER;
-static char g_status_json[4096];
 
 static unsigned s_xor = 0x1234567u;
 static unsigned rnd(void) { s_xor ^= s_xor << 13; s_xor ^= s_xor >> 17; s_xor ^= s_xor << 5; return s_xor; }
@@ -539,13 +625,20 @@ static int layer_free(void)
 /* Fade-in must finish no later than the segment's crossfade start; otherwise
  * L->pos runs past seg->frames and seg_frame() returns silence for the rest of
  * the fade-in (audible gaps/clicks on short segments). */
+/* Crossfade start: 4500 ms before the end, never before the midpoint.
+ * Written without `len - cf`: for a segment shorter than the crossfade
+ * (every user upload under 4.5 s) that subtraction underflowed, the start
+ * became a huge number and the layer played silence after its first fade-in. */
+static size_t xfade_start(size_t len)
+{
+    size_t cf = (size_t)ms_to_frames(CROSSFADE_MS);
+    return len > cf * 2 ? len - cf : len / 2;
+}
 static long fadein_len(Seg *s)
 {
     long f = ms_to_frames(FADE_IN_MS);
     if (s && s->frames > 0) {
-        size_t len = (size_t)s->frames;
-        size_t cf = (size_t)ms_to_frames(CROSSFADE_MS);
-        size_t start = len / 2 < len - cf ? len - cf : len / 2;
+        size_t start = xfade_start((size_t)s->frames);
         if ((size_t)f > start) f = (long)start;
     }
     return f > 0 ? f : 1;
@@ -555,29 +648,62 @@ static void layer_setup(Layer *L, const SoundDef *sd, const VarDef *var, float v
     memset(L, 0, sizeof *L);
     L->used = 1;
     snprintf(L->id, sizeof L->id, "%s", sd->id);
+    if (is_user_id(sd->id)) {
+        L->udef = user_sound_def(sd->id, L->uid, sizeof L->uid);
+        sd = &L->udef;
+    }
     L->sd = sd; L->var = var;
     L->vol = L->vol_target = vol;
     L->state = L_FADEIN;
     L->fout_len = ms_to_frames(REMOVE_FADE_MS);
     L->cur = pick_next(sd, -1);
     L->cur_s = seg_get(sd, L->cur);
+    seg_refresh(L->cur_s);               /* replacement upload while idle */
     L->fin_len = fadein_len(L->cur_s);   /* must follow cur_s (report E) */
 }
 /* Decode every missing segment of a sound.  Called from the HTTP thread
  * before an add/preset is queued: the audio thread must never block on MP3
- * decoding (it would drain the ALSA buffer and underrun). */
-static void decode_sound_segments(const SoundDef *sd)
+ * decoding (it would drain the ALSA buffer and underrun).  A failed decode is
+ * recorded on the segment so the audio thread can skip it without touching
+ * the file itself.  Returns 1 when every segment is playable. */
+static int decode_sound_segments(const SoundDef *sd)
 {
-    int s;
+    int s, ok = 1;
     for (s = 0; s < sd->segments; s++) {
         Seg *sg = seg_get(sd, s);
-        if (sg && sg->failed) continue;
-        if (decode_segment(sd, s)) {
+        int good;
+        if (!sg) { ok = 0; continue; }
+        good = decode_segment(sd, s);
+        seg_set_failed(sg, !good);
+        if (good) {
             /* OPT-01: map segments on the HTTP thread so the RT audio thread
              * never blocks on open/mmap/madvise during a segment switch. */
-            (void)seg_map(seg_get(sd, s));
+            (void)seg_map(sg);
         }
     }
+    return ok;
+}
+/* Audio-thread playable check: the HTTP thread decodes, so the RT thread only
+ * looks at the segment slot (no file access at all). */
+static int seg_playable(const SoundDef *sd, int seg)
+{
+    Seg *sg = seg_get(sd, seg);
+    int ok;
+    if (!sg) return 0;
+    pthread_mutex_lock(&g_seg_lock);
+    ok = !sg->failed;
+    pthread_mutex_unlock(&g_seg_lock);
+    return ok;
+}
+
+/* True when at least one segment of the sound is decoded: such a sound is
+ * worth adding even if another segment failed to decode. */
+static int seg_any_playable(const SoundDef *sd)
+{
+    int s;
+    for (s = 0; s < sd->segments; s++)
+        if (seg_playable(sd, s)) return 1;
+    return 0;
 }
 
 /* P1-02: one transition into fade-out, always clearing respawn so stop /
@@ -589,15 +715,47 @@ static void layer_begin_fadeout(Layer *L)
     L->phase = 0;
     L->respawn = 0;
 }
+/* Audio thread only: free garbage slots no layer references.  Runs between
+ * blocks, so layer -> Seg pointers are stable while it scans. */
+static void seg_gc(void)
+{
+    int i, j, ref;
+    for (i = 0; i < g_nseg; i++) {
+        Seg *s = &g_segs[i];
+        int16_t *pcm;
+        size_t frames;
+        pthread_mutex_lock(&g_seg_lock);
+        if (!s->id[0] || !s->garbage) { pthread_mutex_unlock(&g_seg_lock); continue; }
+        ref = 0;
+        for (j = 0; j < MAX_LAYERS; j++)
+            if (g_layer[j].used && (g_layer[j].cur_s == s || g_layer[j].nxt_s == s)) ref = 1;
+        pcm = s->pcm; frames = s->frames;
+        if (!ref) {
+            s->pcm = NULL; s->ready = 0; s->frames = 0; s->remap = 0; s->garbage = 0;
+            s->id[0] = 0;
+        }
+        pthread_mutex_unlock(&g_seg_lock);
+        if (!ref && pcm) munmap(pcm, frames * 4);
+    }
+}
+
 static void cmd_add(const char *id, const char *variant, float vol)
 {
-    const SoundDef *sd = cat_find(id);
+    SoundDef tdef;
+    char tid[40];
+    const SoundDef *sd;
     const VarDef *var = NULL;
     Layer *L;
     int li;
+    /* user sounds: resolve from the id alone.  The HTTP thread has already
+     * validated the file against the registry and decoded it; touching the
+     * directory here would be I/O on the RT thread. */
+    if (is_user_id(id)) { tdef = user_sound_def(id, tid, sizeof tid); sd = &tdef; }
+    else sd = cat_find(id);
     if (!sd) return;
-    if (vol < 0) vol = 0;
-    if (vol > 1) vol = 1;
+    /* NaN/inf from atof(): clamp with the negated form so NaN fails too */
+    if (!(vol >= 0)) vol = 0;
+    if (!(vol <= 1)) vol = 1;
     vol *= sd->gain_trim;            /* upstream Mixer: volume * gainTrim */
     g_active_preset[0] = 0;   /* manual layer change leaves preset state */
     if ((li = layer_find(id)) >= 0) {           /* re-add: update or revive */
@@ -613,7 +771,7 @@ static void cmd_add(const char *id, const char *variant, float vol)
             if (L->cur_s) seg_unmap(L->cur_s);
             if (L->nxt_s) seg_unmap(L->nxt_s);
             L->nxt_s = NULL;
-            L->respawn = 0; L->gap_left = 0;
+            L->respawn = 0; L->reload = 0; L->gap_left = 0;
             L->state = L_FADEIN; L->phase = 0; L->pos = 0;
             L->vol = 0;
         }
@@ -625,7 +783,7 @@ static void cmd_add(const char *id, const char *variant, float vol)
         for (i = 0; i < sd->nvars; i++) if (!strcmp(sd->vars[i].id, want)) var = &sd->vars[i];
         if (!var) var = &sd->vars[0];
     }
-    if (layer_find("x") < 0 && layer_free() < 0) return;   /* full */
+    if (layer_free() < 0) return;   /* full */
     li = layer_free();
     L = &g_layer[li];
     layer_setup(L, sd, var, vol);
@@ -635,10 +793,8 @@ static void cmd_add(const char *id, const char *variant, float vol)
         int try, pick = -1;
         for (try = 0; try < sd->segments && pick < 0; try++) {
             int cand = pick_next(sd, L->prev_seg);
-            Seg *sg = seg_get(sd, cand);
-            if (sg && sg->failed) continue;
-            if (decode_segment(sd, cand)) { pick = cand; break; }
-            if (sg) sg->failed = 1;
+            if (!L->cur_s || !seg_playable(sd, cand)) continue;
+            pick = cand;
         }
         if (pick < 0) {
             L->used = 0;
@@ -647,7 +803,18 @@ static void cmd_add(const char *id, const char *variant, float vol)
         }
         L->cur = pick; L->prev_seg = pick;
         L->cur_s = seg_get(sd, pick);
+        L->fin_len = fadein_len(L->cur_s);
     }
+}
+/* A re-uploaded user sound replaced its cache file.  Fade the running layer
+ * out (which releases the old mapping) and back in from the new file. */
+static void cmd_reload(const char *id)
+{
+    int li = layer_find(id);
+    if (li < 0) return;
+    if (g_layer[li].state == L_FADEOUT) return;   /* already leaving */
+    g_layer[li].reload = 1;
+    layer_begin_fadeout(&g_layer[li]);
 }
 static void cmd_remove(const char *id)
 {
@@ -711,30 +878,38 @@ static void layer_step(Layer *L, long long n, float *acc, int gap_mode)
     int i;
     float g_step = n > 0 ? (L->vol_target - L->vol) / (float)n : 0;
     float g0 = L->vol;
+    double s = 0;                       /* this layer's own energy (VU) */
     for (i = 0; i < n; i++) {
         float env = 1;
         int16_t a_l, a_r, b_l, b_r;
+        float xl, xr, v = g0 + g_step * i;
         if (L->state == L_FADEOUT) {
             env = cosf((float)L->phase / L->fout_len * (float)M_PI * 0.5f);
             if (env < 0) env = 0;
             seg_frame(L->cur_s, L->pos, &a_l, &a_r);
-            { float v = g0 + g_step * i;
-              acc[2*i] += a_l * env * v; acc[2*i+1] += a_r * env * v; }
+            xl = a_l * env * v; xr = a_r * env * v;
             L->pos++; L->phase++;
-            if ((long long)L->pos >= (long long)L->cur_s->frames || L->phase >= L->fout_len) {
+            if ((long long)L->pos >= (long long)(L->cur_s ? L->cur_s->frames : 0) ||
+                L->phase >= L->fout_len) {
                 if (L->cur_s) seg_unmap(L->cur_s);
-                if (L->respawn) {
+                if (L->reload) {
+                    /* cache file replaced: map the new one, fade back in */
+                    L->reload = 0;
+                    seg_refresh(L->cur_s);
+                    L->state = L_FADEIN; L->phase = 0; L->pos = 0; L->vol = 0;
+                    L->fin_len = fadein_len(L->cur_s);
+                } else if (L->respawn) {
                     L->respawn = 0;
                     L->state = L_GAP;   /* gap_left was set at fade-out start */
                     L->pos = 0; L->phase = 0;
                 } else {
                     L->used = 0;
+                    acc[2*i] += xl; acc[2*i+1] += xr;
+                    L->vol += g_step * (i + 1);
                     return;
                 }
             }
-            continue;
-        }
-        if (L->state == L_GAP) {
+        } else if (L->state == L_GAP) {
             L->gap_left -= 1;
             if (L->gap_left <= 0) {
                 int cand, t = 0;
@@ -744,12 +919,11 @@ static void layer_step(Layer *L, long long n, float *acc, int gap_mode)
                     sg = seg_get(L->sd, cand);
                 } while (sg && sg->failed && ++t < 4);
                 L->cur = cand; L->prev_seg = cand;
-                L->cur_s = sg;
+                L->cur_s = sg;            /* NULL when the table is full: FADEIN drops the layer */
                 L->pos = 0; L->fin_len = fadein_len(L->cur_s); L->state = L_FADEIN; L->phase = 0;
             }
             continue;
-        }
-        if (L->state == L_FADEIN) {
+        } else if (L->state == L_FADEIN) {
             if (!seg_map(L->cur_s)) {
                 /* segment vanished (decode failed mid-flight): end the layer
                  * rather than spin silently forever */
@@ -760,38 +934,38 @@ static void layer_step(Layer *L, long long n, float *acc, int gap_mode)
             env = sinf((float)L->phase / L->fin_len * (float)M_PI * 0.5f);
             if (env > 1) env = 1;
             seg_frame(L->cur_s, L->pos, &a_l, &a_r);
-            { float v = g0 + g_step * i;
-              acc[2*i] += a_l * env * v; acc[2*i+1] += a_r * env * v; }
+            xl = a_l * env * v; xr = a_r * env * v;
             L->pos++; L->phase++;
             if (L->phase >= L->fin_len) { L->state = L_PLAY; L->phase = 0; }
-            goto bounds;
-        }
-        /* L_PLAY / L_XFADE */
-        seg_frame(L->cur_s, L->pos + (L->state == L_XFADE ? L->phase : 0), &a_l, &a_r);
-        if (L->state == L_XFADE) {
-            float t = (float)L->phase / L->xlen;         /* 0..1 */
-            float og = cosf(t * (float)M_PI * 0.5f), ig = sinf(t * (float)M_PI * 0.5f);
-            seg_frame(L->nxt_s, L->phase, &b_l, &b_r);
-            { float v = g0 + g_step * i;
-              acc[2*i]   += (a_l * og + b_l * ig) * v;
-              acc[2*i+1] += (a_r * og + b_r * ig) * v; }
-            L->phase++;
-            if ((long long)L->phase >= L->xlen) {
-                seg_unmap(L->cur_s);
-                L->cur = L->nxt; L->prev_seg = L->cur;
-                L->cur_s = L->nxt_s; L->nxt_s = NULL;
-                L->pos = L->phase; L->fin_len = fadein_len(L->cur_s); L->state = L_PLAY; L->phase = 0;
-            }
         } else {
-            { float v = g0 + g_step * i;
-              acc[2*i] += a_l * v; acc[2*i+1] += a_r * v; }
-            L->pos++;
+            /* L_PLAY / L_XFADE */
+            seg_frame(L->cur_s, L->pos + (L->state == L_XFADE ? L->phase : 0), &a_l, &a_r);
+            if (L->state == L_XFADE) {
+                float t = (float)L->phase / L->xlen;         /* 0..1 */
+                float og = cosf(t * (float)M_PI * 0.5f), ig = sinf(t * (float)M_PI * 0.5f);
+                seg_frame(L->nxt_s, L->phase, &b_l, &b_r);
+                xl = (a_l * og + b_l * ig) * v; xr = (a_r * og + b_r * ig) * v;
+                L->phase++;
+                if ((long long)L->phase >= L->xlen) {
+                    /* A one-segment sound (crickets, every user upload)
+                     * crossfades into its own segment object: keep that
+                     * mapping, unmap only a genuinely different outgoing
+                     * segment.  Unmapping the shared one silenced the layer
+                     * until the next crossfade. */
+                    if (L->cur_s != L->nxt_s) seg_unmap(L->cur_s);
+                    L->cur = L->nxt; L->prev_seg = L->cur;
+                    L->cur_s = L->nxt_s; L->nxt_s = NULL;
+                    L->pos = L->phase; L->fin_len = fadein_len(L->cur_s); L->state = L_PLAY; L->phase = 0;
+                }
+            } else {
+                xl = a_l * v; xr = a_r * v;
+                L->pos++;
+            }
         }
-bounds:
+        acc[2*i] += xl; acc[2*i+1] += xr; s += xl * xl;
         {
             size_t len = L->cur_s ? L->cur_s->frames : 0;
-            size_t cf = (size_t)ms_to_frames(CROSSFADE_MS);
-            size_t start = len / 2 < len - cf ? len - cf : len / 2;
+            size_t start = xfade_start(len);
             int gap = L->var && (L->var->gap_min || L->var->gap_max);
             if (L->state == L_PLAY && len && L->pos >= start) {
                 if (gap) {
@@ -826,12 +1000,74 @@ bounds:
         }
     }
     L->vol += g_step * n;   /* linear ramp toward target over the block */
-    {
-        float s = 0;
-        for (i = 0; i < n; i++) s += acc[2*i] * acc[2*i];
-        L->rms_acc += s; L->rms_n += (unsigned)n;
+    if (n > 0) {
+        /* Peak-hold VU with gentle decay so a poll landing in a brief gap
+         * does not read zero for an audible layer: 0.85 per second (the old
+         * per-poll decay) spread over the 1024-frame blocks of this render. */
+        float cur = (float)sqrt(s / (double)n) / 32768.0f;
+        float decay = (float)pow(0.85, (double)n / SR);
+        L->rms = cur > L->rms ? cur : L->rms * decay;
     }
     (void)gap_mode;
+}
+
+/* Status published by the audio thread once per block (under g_ui_lock) and
+ * only ever read by the HTTP thread: the HTTP side never touches Layer or
+ * mixer state, so /status cannot race the RT thread or reset its meters. */
+typedef struct {
+    char id[32], var[32];
+    float vol, vol_target, trim, rms;
+    int fading;                      /* on its way out, not part of the mix */
+} LayerSnap;
+typedef struct {
+    int muted, speaker, nlayer;
+    float eq[3];
+    unsigned xruns, slow, max_us, alsa_short, alsa_eagain, alsa_recov, blocks;
+    long long timer_remaining_s;      /* -1 = off */
+    char preset[64];
+    LayerSnap lay[MAX_LAYERS];
+} StatusSnap;
+static pthread_mutex_t g_ui_lock = PTHREAD_MUTEX_INITIALIZER;
+static StatusSnap g_snap;
+static char g_status_json[4096];
+
+static void publish_status(void)
+{
+    StatusSnap s;
+    int i, n = 0;
+    memset(&s, 0, sizeof s);
+    s.muted = g_muted;
+    s.speaker = g_output_speaker;
+    memcpy(s.eq, g_eq, sizeof s.eq);
+    s.xruns = g_xruns; s.slow = g_slow; s.max_us = g_max_us;
+    s.alsa_short = g_alsa_short; s.alsa_eagain = g_alsa_eagain; s.alsa_recov = g_alsa_recov;
+    s.blocks = g_blocks;
+    s.timer_remaining_s = -1;
+    if (g_timer_end_ms) {
+        struct timespec ts;
+        long long rem;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        rem = g_timer_end_ms - ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+        if (rem < 0) rem = 0;
+        s.timer_remaining_s = (rem + 999) / 1000;   /* whole seconds, ceil */
+    }
+    snprintf(s.preset, sizeof s.preset, "%s", g_active_preset);
+    for (i = 0; i < MAX_LAYERS; i++) {
+        Layer *L = &g_layer[i];
+        if (!L->used || n >= MAX_LAYERS) continue;
+        snprintf(s.lay[n].id, sizeof s.lay[n].id, "%s", L->id);
+        snprintf(s.lay[n].var, sizeof s.lay[n].var, "%s", L->var ? L->var->id : "");
+        s.lay[n].vol = L->vol;
+        s.lay[n].vol_target = L->vol_target;
+        s.lay[n].trim = L->sd ? L->sd->gain_trim : 1.0f;
+        s.lay[n].rms = L->rms;
+        s.lay[n].fading = L->state == L_FADEOUT && !L->respawn && !L->reload;
+        n++;
+    }
+    s.nlayer = n;
+    pthread_mutex_lock(&g_ui_lock);
+    g_snap = s;
+    pthread_mutex_unlock(&g_ui_lock);
 }
 
 static void *audio_thread(void *arg)
@@ -873,8 +1109,9 @@ static void *audio_thread(void *arg)
         {
             long long ds = t1.tv_sec - t0.tv_sec, dns = t1.tv_nsec - t0.tv_nsec;
             if (dns < 0) { ds--; dns += 1000000000LL; }
-            dt = ds > 0 ? (unsigned long long)ds * 1000000ULL
-                        + (unsigned long long)dns / 1000ULL : 0;
+            /* render cost of this block; the old expression reported 0 for
+             * anything under a second, so max_us/slow never moved */
+            dt = (unsigned long long)(ds * 1000000LL + dns / 1000LL);
         }
         if (dt > g_max_us) g_max_us = (unsigned)dt;
         if (dt > 20000) g_slow++;
@@ -901,20 +1138,24 @@ static void *audio_thread(void *arg)
                 if (p3) snprintf(a3, sizeof a3, "%s", p3+1);
             }
             if (!strcmp(c, "add")) cmd_add(a1, a2, (float)atof(a3));
+            else if (!strcmp(c, "reload")) cmd_reload(a1);
+            else if (!strcmp(c, "gc")) seg_gc();
             else if (!strcmp(c, "vol")) {
                 int li = layer_find(a1);
                 if (li >= 0) {
+                    /* Same unit as add: the user's volume, scaled by gain_trim */
                     float v = (float)atof(a2);
-                    if (v < 0) v = 0; if (v > 1) v = 1;
-                    g_layer[li].vol_target = v;
+                    if (!(v >= 0)) v = 0; if (!(v <= 1)) v = 1;
+                    g_layer[li].vol_target = v * (g_layer[li].sd ? g_layer[li].sd->gain_trim : 1.0f);
                 }
             }
             else if (!strcmp(c, "remove")) cmd_remove(a1);
             else if (!strcmp(c, "eq")) {
                 float lo = (float)atof(a1), mi = (float)atof(a2), hi = (float)atof(a3);
-                if (lo < EQ_MIN_DB) lo = EQ_MIN_DB; if (lo > EQ_MAX_DB) lo = EQ_MAX_DB;
-                if (mi < EQ_MIN_DB) mi = EQ_MIN_DB; if (mi > EQ_MAX_DB) mi = EQ_MAX_DB;
-                if (hi < EQ_MIN_DB) hi = EQ_MIN_DB; if (hi > EQ_MAX_DB) hi = EQ_MAX_DB;
+                /* clamps written as negated comparisons so NaN/inf land in range too */
+                if (!(lo >= EQ_MIN_DB)) lo = EQ_MIN_DB; if (!(lo <= EQ_MAX_DB)) lo = EQ_MAX_DB;
+                if (!(mi >= EQ_MIN_DB)) mi = EQ_MIN_DB; if (!(mi <= EQ_MAX_DB)) mi = EQ_MAX_DB;
+                if (!(hi >= EQ_MIN_DB)) hi = EQ_MIN_DB; if (!(hi <= EQ_MAX_DB)) hi = EQ_MAX_DB;
                 g_eq[0] = lo; g_eq[1] = mi; g_eq[2] = hi; eq_recalc();
             }
             else if (!strcmp(c, "output")) {
@@ -956,6 +1197,7 @@ static void *audio_thread(void *arg)
                 if (!any) g_timer_end_ms = 0;
             }
         }
+        publish_status();
     }
     return NULL;
 }
@@ -969,58 +1211,133 @@ static void queue_cmd(const char *fmt, ...)
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
     pthread_mutex_lock(&g_cmd_lock);
-    if (g_ncmd < (int)(sizeof g_cmds / sizeof g_cmds[0]))
-        g_cmds[g_ncmd++] = strdup(buf);
+    if (g_ncmd < (int)(sizeof g_cmds / sizeof g_cmds[0])) {
+        char *dup = strdup(buf);
+        if (dup) g_cmds[g_ncmd++] = dup;
+    }
     pthread_mutex_unlock(&g_cmd_lock);
     g_state_v++;
 }
 
+/* Append formatted text to a bounded buffer without ever running past the
+ * end: snprintf returns the length it would have written, so the old
+ * `p += snprintf(p, end - p, ...)` pattern turned into an overflow once a
+ * buffer filled up. */
+static void appendf(char **p, char *end, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+    size_t left = (size_t)(end - *p);
+    if (left == 0) return;
+    va_start(ap, fmt);
+    n = vsnprintf(*p, left, fmt, ap);
+    va_end(ap);
+    if (n < 0) { **p = 0; return; }
+    *p += (size_t)n >= left ? left - 1 : (size_t)n;
+}
+static size_t cache_dir_bytes(void)
+{
+    DIR *d = opendir(cache_dir());
+    struct dirent *e;
+    size_t total = 0;
+    if (!d) return 0;
+    while ((e = readdir(d)) != NULL) {
+        char path[640];
+        struct stat st;
+        if (e->d_type != DT_UNKNOWN && e->d_type != DT_REG) continue;
+        snprintf(path, sizeof path, "%s/%s", cache_dir(), e->d_name);
+        if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) total += (size_t)st.st_size;
+    }
+    closedir(d);
+    return total;
+}
+
+#define MAX_USER_PRESETS 32
+/* Persist the live mix under `name`, replacing an older preset of the same
+ * name.  At most MAX_USER_PRESETS presets are kept; the oldest one beyond
+ * that is evicted and reported through *evicted.  Written via a temp file +
+ * rename so a power loss cannot leave a half-written list.  Returns 0, or -1
+ * when nothing could be written (the previous file stays intact). */
+static int user_preset_save(const char *name, char *evicted, size_t evcap)
+{
+    StatusSnap s;
+    FILE *f, *out;
+    char path[640], tmp[680], line[1024], cur[64];
+    static char keep[MAX_USER_PRESETS][1024];
+    int n = 0, i, ok = -1;
+    pthread_mutex_lock(&g_ui_lock);
+    s = g_snap;                    /* live mix from the audio thread, <= 1 block old */
+    pthread_mutex_unlock(&g_ui_lock);
+    if (evicted && evcap) evicted[0] = 0;
+    mkdir(user_dir(), 0755);
+    snprintf(path, sizeof path, "%s", user_preset_path());
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    f = fopen(path, "r");
+    if (f) {
+        while (fgets(line, sizeof line, f)) {
+            if (sscanf(line, "%63[^|]", cur) == 1 && !strcmp(cur, name)) continue;
+            if (n == MAX_USER_PRESETS - 1) {        /* + the new one = cap: the
+                                                    * file is newest-first, so the
+                                                    * lines past the cap are the
+                                                    * oldest ones */
+                if (evicted && evcap && !evicted[0] && sscanf(line, "%63[^|]", cur) == 1)
+                    snprintf(evicted, evcap, "%s", cur);
+                continue;
+            }
+            snprintf(keep[n++], sizeof keep[0], "%s", line);
+        }
+        fclose(f);
+    }
+    out = fopen(tmp, "w");
+    if (!out) return -1;
+    fprintf(out, "%s|%g,%g,%g|", name, s.eq[0], s.eq[1], s.eq[2]);
+    {
+        int first = 1;
+        for (i = 0; i < s.nlayer; i++) {
+            float trim = s.lay[i].trim > 0 ? s.lay[i].trim : 1.0f;
+            if (s.lay[i].fading) continue;      /* removed just before Save */
+            /* user volume (the unit add/vol take), not the gain_trim-scaled
+             * target: storing the scaled value applied the trim twice on load */
+            fprintf(out, "%s%s:%s:%g", first ? "" : ";", s.lay[i].id, s.lay[i].var,
+                    s.lay[i].vol_target / trim);
+            first = 0;
+        }
+    }
+    fprintf(out, "\n");
+    for (i = 0; i < n; i++) if (fputs(keep[i], out) == EOF) break;
+    if (i == n && fflush(out) == 0 && fclose(out) == 0) {
+        out = NULL;
+        if (rename(tmp, path) == 0) ok = 0;
+    }
+    if (out) fclose(out);
+    if (ok != 0) unlink(tmp);
+    return ok;
+}
+
+/* HTTP thread: format the last published snapshot.  Never touches Layer or
+ * mixer state (P2-01). */
 static void status_json(void)
 {
-    char *p = g_status_json, *end = g_status_json + sizeof g_status_json;
-    int i, n = 0, playing = 0;
-    long long rem = -1;
-    p += snprintf(p, (size_t)(end - p),
+    StatusSnap s;
+    char buf[sizeof g_status_json], *p = buf, *end = buf + sizeof buf;
+    int i;
+    pthread_mutex_lock(&g_ui_lock);
+    s = g_snap;
+    pthread_mutex_unlock(&g_ui_lock);
+    appendf(&p, end,
         "{\"v\":%u,\"muted\":%d,\"output\":\"%s\",\"eq\":{\"low\":%d,\"mid\":%d,\"high\":%d},"
         "\"xruns\":%u,\"cache_bytes\":%zu,\"max_us\":%u,\"slow\":%u,"
         "\"alsa_short\":%u,\"alsa_eagain\":%u,\"alsa_recov\":%u,\"blocks\":%u,\"layers\":[",
-        g_state_v, g_muted, g_output_speaker ? "speaker" : "phones",
-        (int)g_eq[0], (int)g_eq[1], (int)g_eq[2], g_xruns, g_cache_bytes,
-        g_max_us, g_slow, g_alsa_short, g_alsa_eagain, g_alsa_recov, g_blocks);
-    if (g_timer_end_ms) {
-        struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-        rem = g_timer_end_ms - ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
-        if (rem < 0) rem = 0;
-        rem = (rem + 999) / 1000;   /* report whole seconds, ceil */
-    }
-    g_last_n = 0;
-    for (i = 0; i < MAX_LAYERS; i++) {
-        Layer *L = &g_layer[i];
-        if (!L->used) continue;
-        if (g_last_n < MAX_LAYERS) {
-            snprintf(g_last_ids[g_last_n], sizeof g_last_ids[0], "%s", L->id);
-            snprintf(g_last_vars[g_last_n], sizeof g_last_vars[0], "%s", L->var ? L->var->id : "");
-            g_last_vols[g_last_n] = L->vol_target;
-            g_last_n++;
-        }
-        playing++;
-        if (L->rms_n) {
-            /* Peak-hold VU with gentle decay so a poll landing in a brief gap
-             * does not read zero for an audible layer. */
-            float cur = (float)sqrt(L->rms_acc / L->rms_n) / 32768.0f;
-            L->rms = cur > L->rms ? cur : L->rms * 0.85f;
-            L->rms_acc = 0; L->rms_n = 0;
-        }
-        p += snprintf(p, (size_t)(end - p),
-            "%s{\"id\":\"%s\",\"variant\":\"%s\",\"vol\":%.2f,\"rms\":%.3f}",
-            n ? "," : "", L->id, L->var ? L->var->id : "", L->vol, L->rms);
-        n++;
-    }
-    p += snprintf(p, (size_t)(end - p),
-        "],\"playing\":%d,\"timer_remaining_s\":%lld,\"preset\":\"%s\"}",
-        playing, rem, g_active_preset);
+        g_state_v, s.muted, s.speaker ? "speaker" : "phones",
+        (int)s.eq[0], (int)s.eq[1], (int)s.eq[2], s.xruns, cache_dir_bytes(),
+        s.max_us, s.slow, s.alsa_short, s.alsa_eagain, s.alsa_recov, s.blocks);
+    for (i = 0; i < s.nlayer; i++)
+        appendf(&p, end, "%s{\"id\":\"%s\",\"variant\":\"%s\",\"vol\":%.2f,\"rms\":%.3f}",
+                i ? "," : "", s.lay[i].id, s.lay[i].var, s.lay[i].vol, s.lay[i].rms);
+    appendf(&p, end, "],\"playing\":%d,\"timer_remaining_s\":%lld,\"preset\":\"%s\"}",
+            s.nlayer, s.timer_remaining_s, s.preset);
     pthread_mutex_lock(&g_ui_lock);
-    /* g_status_json published in place */
+    memcpy(g_status_json, buf, (size_t)(p - buf) + 1);
     pthread_mutex_unlock(&g_ui_lock);
 }
 
@@ -1057,22 +1374,35 @@ static int local_ipv4(const char *ip)
     freeifaddrs(ifa);
     return ok;
 }
+/* Line-anchored header lookup: a value that merely contains "Name: x" inside
+ * another header (Referer, User-Agent) must not satisfy the gate. */
 static int header_val(const char *req, const char *name, char *out, size_t cap)
 {
-    const char *p = strcasestr(req, name);
+    size_t nl = strlen(name);
+    const char *p = req;
     size_t n = 0;
-    if (!p) return 0;
-    p += strlen(name);
-    while (*p == ' ' || *p == '\t') p++;
-    while (*p && *p != '\r' && *p != '\n' && n + 1 < cap) out[n++] = *p++;
-    out[n] = 0;
-    return (int)n;
+    out[0] = 0;
+    while (p && *p) {
+        const char *eol = strpbrk(p, "\r\n");
+        size_t len = eol ? (size_t)(eol - p) : strlen(p);
+        if (len > nl && !strncasecmp(p, name, nl)) {
+            p += nl;
+            while (*p == ' ' || *p == '\t') p++;
+            while (*p && *p != '\r' && *p != '\n' && n + 1 < cap) out[n++] = *p++;
+            out[n] = 0;
+            return (int)n;
+        }
+        if (!eol) break;
+        p = eol + 1;
+        if (*p == '\n' || *p == '\r') p++;
+    }
+    return 0;
 }
 static int lan_write_ok(const char *req)
 {
-    char host[160] = "", origin[256] = "", sfs[64] = "", want_port[16], expect[320];
+    char xhdr[16] = "", host[160] = "", origin[256] = "", sfs[64] = "", want_port[16], expect[320];
     size_t hl, pl;
-    if (!strcasestr(req, "X-E1-Request: 1")) return 0;
+    if (!header_val(req, "X-E1-Request:", xhdr, sizeof xhdr) || strcmp(xhdr, "1")) return 0;
     if (header_val(req, "Sec-Fetch-Site:", sfs, sizeof sfs) && !strcmp(sfs, "cross-site")) return 0;
     snprintf(want_port, sizeof want_port, ":%d", g_port);
     if (!header_val(req, "Host:", host, sizeof host)) return 0;
@@ -1090,6 +1420,9 @@ static const char *ctype(const char *n)
 {
     if (strstr(n, ".json")) return "application/json; charset=utf-8";
     if (strstr(n, ".css"))  return "text/css; charset=utf-8";
+    if (strstr(n, ".js"))   return "text/javascript; charset=utf-8";
+    if (strstr(n, ".svg"))  return "image/svg+xml";
+    if (strstr(n, ".png"))  return "image/png";
     return "text/html; charset=utf-8";
 }
 static int serve_file(int fd, const char *name)
@@ -1118,13 +1451,24 @@ static int serve_file(int fd, const char *name)
 static int write_resp(int fd, int code, const char *ct, const char *body)
 {
     char hdr[256];
+    const char *why = code == 200 ? "OK" : code == 400 ? "Bad Request" :
+                      code == 403 ? "Forbidden" : code == 404 ? "Not Found" :
+                      code == 408 ? "Request Timeout" : code == 409 ? "Conflict" :
+                      code == 413 ? "Payload Too Large" : code == 415 ? "Unsupported Media Type" :
+                      code == 431 ? "Request Header Fields Too Large" : code == 503 ? "Service Unavailable" : "Error";
     int n = snprintf(hdr, sizeof hdr,
         "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
         "Cache-Control: no-store\r\nConnection: close\r\n\r\n",
-        code, code == 200 ? "OK" : (code == 403 ? "Forbidden" : "Not Found"),
-        ct, strlen(body));
+        code, why, ct, strlen(body));
     if (write_all(fd, hdr, (size_t)n)) return -1;
     return write_all(fd, body, strlen(body));
+}
+/* JSON error body; `msg` is plain ASCII from this file, never user data. */
+static int write_json_error(int fd, int code, const char *msg)
+{
+    char body[160];
+    snprintf(body, sizeof body, "{\"ok\":false,\"error\":\"%s\"}\n", msg);
+    return write_resp(fd, code, "application/json", body);
 }
 static void note_activity(int fd)
 {
@@ -1149,6 +1493,140 @@ static void url_decode(char *s)
     }
     *o = 0;
 }
+static long long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+static int upload_deadline_s(void)
+{
+    const char *e = getenv("E1_DRIFT_UPLOAD_DEADLINE");
+    int s = e && *e ? atoi(e) : 30;
+    return s > 0 ? s : 30;
+}
+/* POST /upload?name=<stem>: store an MP3 as a user sound.  The body is
+ * size-capped, read under a total deadline (one trickling client must not
+ * park the single accept loop), validated as 48/44.1 kHz MP3 before anything
+ * is written, and renamed into place so a previous good file never ends up
+ * truncated. */
+static void handle_upload(int fd, char *buf, size_t len, size_t hdr_len, const char *path)
+{
+    const char *q = strchr(path, '?');
+    char name[32] = "";
+    char *cl, *cp;
+    unsigned long v = 0;
+    unsigned char *ubuf;
+    size_t ulen = 0, uwant;
+    long long deadline;
+    ssize_t r;
+    FILE *uf;
+    char dest[640], tmp[680], cache[640];
+    int existed, frames_ok, timed_out = 0;
+    drmp3 mp;
+    if (!lan_write_ok(buf)) { write_json_error(fd, 403, "bad_request_origin"); return; }
+    if (q && !strncmp(q + 1, "name=", 5)) {
+        snprintf(name, sizeof name, "%s", q + 6);
+        url_decode(name);
+    }
+    if (!valid_stem(name) || !(cl = strcasestr(buf, "Content-Length:"))) {
+        write_json_error(fd, 400, "bad_name_or_length"); return;
+    }
+    cp = cl + 15;
+    while (*cp == ' ' || *cp == '\t') cp++;
+    if (!isdigit((unsigned char)*cp)) { write_json_error(fd, 400, "bad_content_length"); return; }
+    while (isdigit((unsigned char)*cp)) {
+        v = v * 10 + (unsigned long)(*cp++ - '0');
+        if (v > 4u * 1024u * 1024u) { write_json_error(fd, 413, "upload_too_large"); return; }
+    }
+    uwant = (size_t)v;
+    if (uwant < 4) { write_json_error(fd, 400, "not_an_mp3"); return; }
+    ubuf = (unsigned char *)malloc(uwant);
+    if (!ubuf) { write_json_error(fd, 500, "oom"); return; }
+    ulen = len - hdr_len - 4;
+    if (ulen > uwant) ulen = uwant;
+    if (ulen) memcpy(ubuf, buf + hdr_len + 4, ulen);
+    deadline = now_ms() + (long long)upload_deadline_s() * 1000;
+    if (upload_deadline_s() < 5) {           /* never wait past the deadline */
+        struct timeval tv = {upload_deadline_s(), 0};
+        (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    }
+    /* Total deadline: a client trickling bytes cannot park the accept loop. */
+    while (ulen < uwant && now_ms() <= deadline) {
+        r = read(fd, ubuf + ulen, uwant - ulen);
+        if (r > 0) { ulen += (size_t)r; continue; }
+        if (r < 0 && errno == EINTR) continue;
+        timed_out = (r < 0);         /* EOF before Content-Length = truncation */
+        break;
+    }
+    if (ulen != uwant) {
+        free(ubuf);
+        timed_out = timed_out || now_ms() > deadline;
+        write_json_error(fd, timed_out ? 408 : 400,
+                         timed_out ? "upload_timeout" : "truncated_upload");
+        return;
+    }
+    if (!((ubuf[0] == 'I' && ubuf[1] == 'D' && ubuf[2] == '3') ||
+          (ubuf[0] == 0xFF && (ubuf[1] & 0xE0) == 0xE0)) ||
+        drmp3_init_memory(&mp, ubuf, ulen, NULL) != DRMP3_TRUE) {
+        free(ubuf);
+        write_json_error(fd, 415, "not_an_mp3"); return;
+    }
+    frames_ok = drmp3_get_pcm_frame_count(&mp) > 0;
+    /* decode_segment() only knows 48 kHz passthrough and 44.1 kHz resampling;
+     * anything else used to be accepted here and fail later, when the add
+     * went through the RT thread. */
+    if (!frames_ok || (mp.sampleRate != SR && mp.sampleRate != 44100) ||
+        mp.channels < 1 || mp.channels > 2) {
+        drmp3_uninit(&mp);
+        free(ubuf);
+        write_json_error(fd, 415, "unsupported_sample_rate"); return;
+    }
+    drmp3_uninit(&mp);
+    snprintf(dest, sizeof dest, "%s/%s.mp3", user_dir(), name);
+    existed = access(dest, F_OK) == 0;
+    if (!existed) {
+        user_registry_refresh();
+        if (g_nuser >= MAX_USER) {       /* listing and add only know MAX_USER sounds */
+            free(ubuf);
+            write_json_error(fd, 409, "sound_limit_reached"); return;
+        }
+    }
+    mkdir(user_dir(), 0755);
+    snprintf(tmp, sizeof tmp, "%s.tmp", dest);
+    uf = fopen(tmp, "wb");
+    if (uf && fwrite(ubuf, 1, ulen, uf) == ulen && fflush(uf) == 0 && fclose(uf) == 0) {
+        uf = NULL;
+        if (rename(tmp, dest) != 0) uf = (FILE *)-1;
+    }
+    free(ubuf);
+    if (uf) {
+        if (uf != (FILE *)-1) fclose(uf);
+        unlink(tmp);
+        write_json_error(fd, 500, "write_failed"); return;
+    }
+    if (existed) {
+        /* Replacement upload: drop the stale decode and restart a running
+         * layer so the new file is what plays. */
+        char id[40], idbuf[40];
+        SoundDef sd;
+        snprintf(id, sizeof id, "user:%s", name);
+        sd = user_sound_def(id, idbuf, sizeof idbuf);
+        cache_name(id, 0, cache, sizeof cache);
+        unlink(cache);
+        if (decode_segment(&sd, 0)) {
+            /* the slot may still be mapped with the old file: the audio
+             * thread re-maps it (it is the only one allowed to munmap) */
+            seg_request_remap(seg_get(&sd, 0));
+            queue_cmd("reload|%s", id);
+        }
+    }
+    {
+        char resp[128];
+        snprintf(resp, sizeof resp, "{\"ok\":true,\"id\":\"user:%s\"}\n", name);
+        write_resp(fd, 200, "application/json", resp);
+    }
+}
 static void handle_client(int fd)
 {
     char buf[4096], method[8] = "", path[128] = "", body[1024] = "";
@@ -1167,54 +1645,14 @@ static void handle_client(int fd)
     }
     if (!len) { close(fd); return; }
     hend = strstr(buf, "\r\n\r\n");
-    if (!hend) { write_resp(fd, 431, "text/plain", "headers too large\n"); close(fd); return; }
+    if (!hend) { write_json_error(fd, 431, "headers_too_large"); close(fd); return; }
     /* P2-08: header ends here; body never participates in auth parsing. */
     *hend = 0;
     hdr_len = (size_t)(hend - buf);
     sscanf(buf, "%7s %127s", method, path);
     is_post = !strcmp(method, "POST");
     if (is_post && !strncmp(path, "/upload", 7)) {
-        char *q = strchr(path, '?'), name[32] = "";
-        unsigned long v = 0;
-        char *cl, *cp;
-        unsigned char *ubuf;
-        size_t ulen = 0, uwant;
-        FILE *uf;
-        char dest[640];
-        if (!lan_write_ok(buf)) { write_resp(fd, 403, "text/plain", "bad request origin\n"); close(fd); return; }
-        if (q && !strncmp(q + 1, "name=", 5)) {
-            snprintf(name, sizeof name, "%s", q + 6);
-            url_decode(name);
-        }
-        if (!valid_stem(name) || !(cl = strcasestr(buf, "Content-Length:"))) {
-            write_resp(fd, 400, "text/plain", "bad name or length\n"); close(fd); return;
-        }
-        cp = cl + 15;
-        while (*cp == ' ' || *cp == '\t') cp++;
-        while (isdigit((unsigned char)*cp)) {
-            v = v * 10 + (unsigned long)(*cp++ - '0');
-            if (v > 4u * 1024u * 1024u) { write_resp(fd, 413, "text/plain", "upload too large\n"); close(fd); return; }
-        }
-        uwant = (size_t)v;
-        ubuf = uwant ? (unsigned char *)malloc(uwant) : NULL;
-        if (uwant && !ubuf) { write_resp(fd, 500, "text/plain", "oom\n"); close(fd); return; }
-        ulen = len - hdr_len - 4;
-        if (ulen > uwant) ulen = uwant;
-        if (ulen) memcpy(ubuf, hend + 4, ulen);
-        while (ulen < uwant && (r = read(fd, ubuf + ulen, uwant - ulen)) > 0) ulen += (size_t)r;
-        if (ulen < 4 || !((ubuf[0] == 'I' && ubuf[1] == 'D' && ubuf[2] == '3') ||
-                          (ubuf[0] == 0xFF && (ubuf[1] & 0xE0) == 0xE0))) {
-            free(ubuf); write_resp(fd, 400, "text/plain", "not an MP3\n"); close(fd); return;
-        }
-        mkdir(user_dir(), 0755);
-        snprintf(dest, sizeof dest, "%s/%s.mp3", user_dir(), name);
-        uf = fopen(dest, "wb");
-        if (!uf || fwrite(ubuf, 1, ulen, uf) != ulen || fclose(uf) != 0) {
-            free(ubuf); write_resp(fd, 500, "text/plain", "write failed\n"); close(fd); return;
-        }
-        free(ubuf);
-        { char resp[128]; snprintf(resp, sizeof resp, "{\"ok\":true,\"id\":\"user:%s\"}\n", name);
-          write_resp(fd, 200, "application/json", resp); }
+        handle_upload(fd, buf, len, hdr_len, path);
         close(fd);
         return;
     }
@@ -1225,12 +1663,12 @@ static void handle_client(int fd)
             unsigned long v = 0;
             while (*cp == ' ' || *cp == '\t') cp++;
             if (!isdigit((unsigned char)*cp)) {
-                write_resp(fd, 400, "text/plain", "bad Content-Length\n"); close(fd); return;
+                write_json_error(fd, 400, "bad_content_length"); close(fd); return;
             }
             while (isdigit((unsigned char)*cp)) {
                 v = v * 10 + (unsigned long)(*cp++ - '0');
                 if (v > sizeof body - 1) {
-                    write_resp(fd, 413, "text/plain", "body too large\n"); close(fd); return;
+                    write_json_error(fd, 413, "body_too_large"); close(fd); return;
                 }
             }
             want = (size_t)v;
@@ -1244,100 +1682,120 @@ static void handle_client(int fd)
     body[body_len] = 0;
     if (is_post && !lan_write_ok(buf)) {
         /* same-origin write gate: cross-site form posts cannot set this header */
-        write_resp(fd, 403, "text/plain", "bad request origin\n"); close(fd); return;
+        write_json_error(fd, 403, "bad_request_origin"); close(fd); return;
     }
     if (is_post) {
         char body_copy[1024];
+        /* zero-initialised: an empty body used to be parsed through kv[0],
+         * an uninitialised stack buffer */
+        char kv[8][80] = {{0}};
+        int nkv = 0;
+        char *save = NULL, *tok;
         snprintf(body_copy, sizeof body_copy, "%s", body);
         url_decode(body_copy);
-        {
-            char kv[8][80]; int nkv = 0;
-            char *save = NULL, *tok;
-            for (tok = strtok_r(body_copy, "&", &save); tok && nkv < 8; tok = strtok_r(NULL, "&", &save)) {
-                snprintf(kv[nkv], sizeof kv[0], "%s", tok); nkv++;
+        for (tok = strtok_r(body_copy, "&", &save); tok && nkv < 8; tok = strtok_r(NULL, "&", &save)) {
+            snprintf(kv[nkv], sizeof kv[0], "%s", tok);
+            nkv++;
+        }
+        if (!strncmp(kv[0], "add=", 4)) {
+            char variant[32] = ""; float vol = 0.5f;
+            int i;
+            const SoundDef *psd = cat_find(kv[0] + 4);
+            for (i = 1; i < nkv; i++) {
+                if (!strncmp(kv[i], "variant=", 8)) snprintf(variant, sizeof variant, "%s", kv[i] + 8);
+                if (!strncmp(kv[i], "vol=", 4)) vol = strtof(kv[i] + 4, NULL);
             }
-            if (!strncmp(kv[0], "add=", 4)) {
-                char variant[32] = ""; float vol = 0.5f;
-                int i;
-                const SoundDef *psd = cat_find(kv[0] + 4);
-                for (i = 1; i < nkv; i++) {
-                    if (!strncmp(kv[i], "variant=", 8)) snprintf(variant, sizeof variant, "%s", kv[i] + 8);
-                    if (!strncmp(kv[i], "vol=", 4)) vol = strtof(kv[i] + 4, NULL);
-                }
-                /* decode on this (non-RT) thread so the audio thread never
-                 * blocks: an add must not underrun the playing mix */
-                if (psd) decode_sound_segments(psd);
-                queue_cmd("add|%s|%s|%g", kv[0] + 4, variant, vol);
+            if (!psd) { write_json_error(fd, 404, "unknown_sound"); close(fd); return; }
+            /* decode on this (non-RT) thread so the audio thread never
+             * blocks: an add must not underrun the playing mix */
+            /* Partial audio sets still play; only a sound with nothing decoded
+             * is refused (and no command reaches the audio thread). */
+            decode_sound_segments(psd);
+            if (!seg_any_playable(psd)) {
+                write_json_error(fd, 503, "audio_unavailable"); close(fd); return;
             }
-            else if (!strncmp(kv[0], "vol=", 4)) {
-                float v = nkv > 1 ? strtof(kv[1] + 2, NULL) : 0.5f;
-                queue_cmd("vol|%s|%g", kv[0] + 4, v);
+            queue_cmd("add|%s|%s|%g", kv[0] + 4, variant, vol);
+        }
+        else if (!strncmp(kv[0], "vol=", 4)) {
+            float v = nkv > 1 ? strtof(kv[1] + 2, NULL) : 0.5f;
+            queue_cmd("vol|%s|%g", kv[0] + 4, v);
+        }
+        else if (!strncmp(kv[0], "remove=", 7)) queue_cmd("remove|%s", kv[0] + 7);
+        else if (!strncmp(kv[0], "eq=", 3)) {
+            float lo, mi, hi;
+            if (sscanf(kv[0] + 3, "%f,%f,%f", &lo, &mi, &hi) == 3)
+                queue_cmd("eq|%g|%g|%g", lo, mi, hi);
+        }
+        else if (!strncmp(kv[0], "output=", 7)) queue_cmd("output|%s", kv[0] + 7);
+        else if (!strncmp(kv[0], "mute=", 5)) queue_cmd("mute|%s", kv[0] + 5);
+        else if (!strncmp(kv[0], "stop=", 5)) queue_cmd("stop|1");
+        else if (!strncmp(kv[0], "timer=", 6)) queue_cmd("timer|%s", kv[0] + 6);
+        else if (!strncmp(kv[0], "preset_save=", 12)) {
+            char evicted[64] = "";
+            if (!valid_preset_name(kv[0] + 12)) { write_json_error(fd, 400, "bad_preset_name"); close(fd); return; }
+            if (user_preset_save(kv[0] + 12, evicted, sizeof evicted) != 0) {
+                write_json_error(fd, 500, "preset_write_failed"); close(fd); return;
             }
-            else if (!strncmp(kv[0], "remove=", 7)) queue_cmd("remove|%s", kv[0] + 7);
-            else if (!strncmp(kv[0], "eq=", 3)) {
-                float lo, mi, hi;
-                if (sscanf(kv[0] + 3, "%f,%f,%f", &lo, &mi, &hi) == 3)
-                    queue_cmd("eq|%g|%g|%g", lo, mi, hi);
+            {
+                char resp[160];
+                snprintf(resp, sizeof resp, "{\"ok\":true,\"evicted\":\"%s\"}\n", evicted);
+                write_resp(fd, 200, "application/json", resp);
             }
-            else if (!strncmp(kv[0], "output=", 7)) queue_cmd("output|%s", kv[0] + 7);
-            else if (!strncmp(kv[0], "mute=", 5)) queue_cmd("mute|%s", kv[0] + 5);
-            else if (!strncmp(kv[0], "stop=", 5)) queue_cmd("stop|1");
-            else if (!strncmp(kv[0], "timer=", 6)) queue_cmd("timer|%s", kv[0] + 6);
-            else if (!strncmp(kv[0], "preset_save=", 12)) {
-                if (valid_preset_name(kv[0] + 12)) user_preset_save(kv[0] + 12);
-            }
-            else if (!strncmp(kv[0], "preset_load=", 12)) {
-                char name[64], *q;
-                snprintf(name, sizeof name, "%s", kv[0] + 12);
-                if (valid_preset_name(name) && (q = strstr(name, "%20"))) *q = 0;
-                if (valid_preset_name(name)) {
-                    FILE *f = fopen(user_preset_path(), "r");
-                    char line[1024];
-                    if (f) {
-                        while (fgets(line, sizeof line, f)) {
-                            char fn[64], eqs[64], lays[900];
-                            if (sscanf(line, "%63[^|]|%63[^|]|%899[^\n]", fn, eqs, lays) == 3 &&
-                                !strcmp(fn, name)) {
-                                float lo = 0, mi = 0, hi = 0;
-                                char *tok, *save = NULL;
-                                if (sscanf(eqs, "%f,%f,%f", &lo, &mi, &hi) == 3)
-                                    queue_cmd("eq|%g|%g|%g", lo, mi, hi);
-                                queue_cmd("stop|1");
-                                for (tok = strtok_r(lays, ";", &save); tok; tok = strtok_r(NULL, ";", &save)) {
-                                    char id[32] = "", var[32] = "", *c1, *c2; float vol = 0.5f;
-                                    const SoundDef *psd;
-                                    /* Split from the right: user IDs contain ':' (user:<stem>). */
-                                    c2 = strrchr(tok, ':');
-                                    if (!c2) continue;
-                                    *c2 = 0; vol = strtof(c2 + 1, NULL);
-                                    c1 = strrchr(tok, ':');
-                                    if (!c1) continue;
-                                    snprintf(var, sizeof var, "%s", c1 + 1);
-                                    *c1 = 0;
-                                    snprintf(id, sizeof id, "%s", tok);
-                                    psd = cat_find(id);
-                                    if (psd) decode_sound_segments(psd);
-                                    queue_cmd("add|%s|%s|%g", id, var, vol);
-                                }
-                                break;
+            close(fd);
+            return;
+        }
+        else if (!strncmp(kv[0], "preset_load=", 12)) {
+            char name[64];
+            snprintf(name, sizeof name, "%s", kv[0] + 12);
+            if (valid_preset_name(name)) {
+                FILE *f = fopen(user_preset_path(), "r");
+                char line[1024];
+                if (f) {
+                    while (fgets(line, sizeof line, f)) {
+                        char fn[64], eqs[64], lays[900] = "";
+                        int got = sscanf(line, "%63[^|]|%63[^|]|%899[^\n]", fn, eqs, lays);
+                        /* got == 2: a preset saved with nothing playing (eq only) */
+                        if (got >= 2 && !strcmp(fn, name)) {
+                            float lo = 0, mi = 0, hi = 0;
+                            char *tok, *save = NULL;
+                            if (sscanf(eqs, "%f,%f,%f", &lo, &mi, &hi) == 3)
+                                queue_cmd("eq|%g|%g|%g", lo, mi, hi);
+                            queue_cmd("stop|1");
+                            for (tok = strtok_r(lays, ";", &save); tok; tok = strtok_r(NULL, ";", &save)) {
+                                char id[32] = "", var[32] = "", *c1, *c2; float vol = 0.5f;
+                                const SoundDef *psd;
+                                /* Split from the right: user IDs contain ':' (user:<stem>). */
+                                c2 = strrchr(tok, ':');
+                                if (!c2) continue;
+                                *c2 = 0; vol = strtof(c2 + 1, NULL);
+                                c1 = strrchr(tok, ':');
+                                if (!c1) continue;
+                                snprintf(var, sizeof var, "%s", c1 + 1);
+                                *c1 = 0;
+                                snprintf(id, sizeof id, "%s", tok);
+                                psd = cat_find(id);
+                                if (!psd) continue;            /* sound no longer exists */
+                                decode_sound_segments(psd);
+                                queue_cmd("add|%s|%s|%g", id, var, vol);
                             }
+                            break;
                         }
-                        fclose(f);
                     }
+                    fclose(f);
                 }
             }
-            else if (!strncmp(kv[0], "preset=", 7)) {
-                int i;
-                for (i = 0; i < NPRESET; i++)
-                    if (!strcmp(PRESETS[i].name, kv[0] + 7)) {
-                        const SoundDef *p1 = cat_find(PRESETS[i].l1);
-                        const SoundDef *p2 = cat_find(PRESETS[i].l2);
-                        if (p1) decode_sound_segments(p1);
-                        if (p2) decode_sound_segments(p2);
-                        break;
-                    }
-                queue_cmd("preset|%s", kv[0] + 7);
-            }
+        }
+        else if (!strncmp(kv[0], "preset=", 7)) {
+            int i;
+            for (i = 0; i < NPRESET; i++)
+                if (!strcmp(PRESETS[i].name, kv[0] + 7)) {
+                    const SoundDef *p1 = cat_find(PRESETS[i].l1);
+                    const SoundDef *p2 = cat_find(PRESETS[i].l2);
+                    if (p1) decode_sound_segments(p1);
+                    if (p2) decode_sound_segments(p2);
+                    break;
+                }
+            queue_cmd("preset|%s", kv[0] + 7);
         }
         write_resp(fd, 200, "application/json", "{\"ok\":true}\n");
         close(fd);
@@ -1347,12 +1805,10 @@ static void handle_client(int fd)
         char out[4096], *p = out, *end = out + sizeof out;
         int i;
         user_registry_refresh();
-        p += snprintf(p, (size_t)(end - p), "{\"sounds\":[");
-        for (i = 0; i < g_nuser; i++) {
-            p += snprintf(p, (size_t)(end - p), "%s{\"id\":\"user:%s\",\"name\":\"%s\"}",
-                          i ? "," : "", g_user_stems[i], g_user_stems[i]);
-        }
-        p += snprintf(p, (size_t)(end - p), "]}");
+        appendf(&p, end, "{\"sounds\":[");
+        for (i = 0; i < g_nuser; i++)
+            appendf(&p, end, "%s{\"id\":\"user:%s\",\"name\":\"%s\"}", i ? "," : "", g_user_stems[i], g_user_stems[i]);
+        appendf(&p, end, "]}");
         write_resp(fd, 200, "application/json", out);
         close(fd);
         return;
@@ -1360,18 +1816,18 @@ static void handle_client(int fd)
     if (!strncmp(path, "/user_presets.json", 18)) {
         char line[1024], out[4096], *p = out, *end = out + sizeof out;
         FILE *f = fopen(user_preset_path(), "r");
-        p += snprintf(p, (size_t)(end - p), "{\"presets\":[");
+        appendf(&p, end, "{\"presets\":[");
         if (f) {
             int first = 1;
             while (fgets(line, sizeof line, f)) {
-                char name[64]; const char *sep;
+                char name[64];
                 if (sscanf(line, "%63[^|]", name) != 1 || !valid_preset_name(name)) continue;
-                sep = first ? "" : ","; first = 0;
-                p += snprintf(p, (size_t)(end - p), "%s{\"name\":\"%s\"}", sep, name);
+                appendf(&p, end, "%s{\"name\":\"%s\"}", first ? "" : ",", name);
+                first = 0;
             }
             fclose(f);
         }
-        snprintf(p, (size_t)(end - p), "]}");
+        appendf(&p, end, "]}");
         write_resp(fd, 200, "application/json", out);
         close(fd);
         return;
@@ -1412,7 +1868,7 @@ int main(void)
     if (audio_env && *audio_env) snprintf(g_audio_dir_env, sizeof g_audio_dir_env, "%s", audio_env);
     if (web_env && *web_env) snprintf(g_web_dir, sizeof g_web_dir, "%s", web_env);
     else snprintf(g_web_dir, sizeof g_web_dir, "%s", "/mnt/sdcard/e1-linux/drift/web");
-    signal(SIGTERM, on_sig); signal(SIGINT, on_sig); signal(SIGPIPE, SIG_IGN);
+    signal(SIGPIPE, SIG_IGN);
     if (tok_env && *tok_env) snprintf(g_token, sizeof g_token, "%s", tok_env);
     else {
         tf = fopen(TOKEN_FILE, "r");
@@ -1477,6 +1933,25 @@ int main(void)
         pthread_t t;
         pthread_attr_t at;
         struct sched_param sp;
+        sigset_t block;
+        struct sigaction sa;
+        /* SIGTERM/SIGINT are for the accept loop only: block them before the
+         * audio thread is created so it inherits the mask (a handler running
+         * on the RT thread would break the periodic write), and install the
+         * handlers WITHOUT SA_RESTART so an idle accept() returns EINTR.
+         * glibc signal() sets SA_RESTART, which made driftd ignore SIGTERM
+         * while idle: driftctl.sh stop had to wait for its 6 s timeout and
+         * then SIGKILL. */
+        sigemptyset(&block);
+        sigaddset(&block, SIGTERM);
+        sigaddset(&block, SIGINT);
+        pthread_sigmask(SIG_BLOCK, &block, NULL);
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_sig;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = 0;
+        if (sigaction(SIGTERM, &sa, NULL) != 0 || sigaction(SIGINT, &sa, NULL) != 0)
+            fprintf(stderr, "driftd: cannot install signal handlers\n");
         pthread_attr_init(&at);
         memset(&sp, 0, sizeof sp);
         sp.sched_priority = 20;
@@ -1499,6 +1974,7 @@ int main(void)
         }
         pthread_attr_destroy(&at);
         pthread_detach(t);
+        pthread_sigmask(SIG_UNBLOCK, &block, NULL);
     }
     srv = socket(AF_INET, SOCK_STREAM, 0);
     if (srv < 0 || setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof opt) < 0) return 1;

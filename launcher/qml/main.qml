@@ -251,6 +251,9 @@ Window {
     property bool driftRunning: false
     property bool driftBusy: false
     property bool driftGetting: false
+    // separate in-flight flag: /status polls must not be skipped just because
+    // the 18080 /api/drift poll is in flight (the preset highlight went stale)
+    property bool driftStatusGetting: false
     property string driftErr: ""
     property string driftUrl: ""
     property int driftPort: 18099
@@ -272,7 +275,10 @@ Window {
     function driftApply(j) {
         if (!ApiGen.stateSchema(j)) return;
         if (j.activity !== undefined) win.noteNet(j.activity);
-        if (j.running !== undefined) win.driftRunning = !!j.running;
+        if (j.running !== undefined) {
+            win.driftRunning = !!j.running;
+            if (!win.driftRunning) win.driftActivePreset = "";   // stopped: nothing plays
+        }
         if (j.url !== undefined) win.driftUrl = j.url || "";
         if (j.preset !== undefined) win.driftActivePreset = j.preset || "";
         if (j.ok === false && j.error) win.driftErr = j.error;
@@ -298,18 +304,23 @@ Window {
         x.send();
     }
     function driftStatusGet() {
-        if (win.driftGetting) return;
-        win.driftGetting = true;
+        if (win.driftStatusGetting) return;
+        win.driftStatusGetting = true;
         var x = new XMLHttpRequest();
         x.timeout = 4000;
         x.onreadystatechange = function () {
             if (x.readyState !== XMLHttpRequest.DONE) return;
-            win.driftGetting = false;
+            win.driftStatusGetting = false;
             if (!win) return;
-            if (x.status !== 200) return;
+            if (x.status !== 200) {
+                // driftd gone: no preset can be playing, drop the stale ●
+                win.driftActivePreset = "";
+                return;
+            }
             var j;
             try { j = JSON.parse(x.responseText); } catch (e) { return; }
             if (j.preset !== undefined) win.driftActivePreset = j.preset || "";
+            if (j.playing === 0 && j.preset === undefined) win.driftActivePreset = "";
         };
         x.open("GET", "http://127.0.0.1:" + win.driftPort + "/status", true);
         x.send();

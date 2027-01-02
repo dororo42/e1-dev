@@ -87,6 +87,13 @@ start() {
     if [ "$(status | sed -n 's/^running=//p' | head -1)" = 1 ]; then
         status; kv changed 0; return 0
     fi
+    # Half-started state: one daemon died (or never came up), a pid file and
+    # the 172.31.240.0/24 route linger.  preflight would then fail on
+    # route_conflict forever (until a reboot): tear the leftovers down first.
+    if [ -f "$APDIR/hostapd.pid" ] || [ -f "$APDIR/dnsmasq.pid" ] || \
+       ip route 2>/dev/null | grep -q '172\.31\.240\.0/24'; then
+        sh "$BASE/tools/ap-stop.sh" >/dev/null 2>&1 || :
+    fi
     err=$(preflight 2>&1) || {
         kv running 0; kv changed 0
         kv error "$(printf '%s\n' "$err" | sed -n 's/^error=//p' | head -1)"

@@ -5,12 +5,17 @@ BASE=/mnt/sdcard/e1-linux/e1web/ap
 SSID=${1:-E1-Audio}
 PASS=${2:-e1audio2026}
 
+# 802.11 SSID: 1-32 bytes; WPA-PSK passphrase: 8-63 characters.  hostapd
+# only reports these as a failed start, after the interface was reconfigured.
 case "$SSID" in
     ''|*[!A-Za-z0-9_-]*) echo 'invalid SSID' >&2; exit 1 ;;
 esac
+[ "${#SSID}" -le 32 ] || { echo 'invalid SSID (max 32 characters)' >&2; exit 1; }
 case "$PASS" in
     ''|*[!A-Za-z0-9_-]*) echo 'invalid passphrase' >&2; exit 1 ;;
 esac
+[ "${#PASS}" -ge 8 ] && [ "${#PASS}" -le 63 ] || \
+    { echo 'invalid passphrase (8-63 characters)' >&2; exit 1; }
 
 mkdir -p "$BASE"
 

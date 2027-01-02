@@ -431,6 +431,12 @@ Item {
             src = mf.responseText
             verify(src.indexOf("win.driftStatusGet()") >= 0, "opening submenu must refresh preset status")
             verify(src.indexOf("selectedPreset: win.driftActivePreset") >= 0, "selected preset must bind to status")
+            verify(src.indexOf("if (win.driftStatusGetting) return;") >= 0,
+                   "/status poll must not share the /api/drift in-flight flag (highlight went stale)")
+            verify(src.indexOf("if (!win.driftRunning) win.driftActivePreset = \"\";") >= 0,
+                   "stopping Drift must clear the preset highlight")
+            verify(src.indexOf("win.driftActivePreset = \"\";\n                return;") >= 0,
+                   "unreachable driftd must clear the preset highlight")
             var closed = false
             dp.closeDrift.connect(function() { closed = true })
             findChild(dp, "presetCloseTap").tapped()

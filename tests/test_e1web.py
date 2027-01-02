@@ -1584,6 +1584,112 @@ class ApApiTests(unittest.TestCase):
         self.assertIn("e1web/apctl.sh|", (REPO / "launcher" / "install" / "targets.conf").read_text())
 
 
+class ApHalfStartedRecoveryTests(unittest.TestCase):
+    """I9 (2027-01-01): a half-started AP (dead daemon, lingering pid file and
+    route) used to make `apctl.sh start` fail preflight on route_conflict until
+    the next reboot.  apctl.sh runs for real against stub daemons/scripts."""
+
+    def setUp(self):
+        self.base = pathlib.Path(tempfile.mkdtemp(prefix="e1aprec-"))
+        (self.base / "token").write_text(TOKEN + "\n")
+        shutil.copy(REPO / "e1web" / "apctl.sh", self.base / "apctl.sh")
+        (self.base / "tools").mkdir()
+        (self.base / "bin").mkdir()
+        for name in ("hostapd", "dnsmasq"):          # preflight only needs them on PATH
+            f = self.base / "bin" / name
+            f.write_text("#!/bin/sh\nexit 0\n")
+            f.chmod(0o755)
+        ip = self.base / "bin" / "ip"
+        ip.write_text('#!/bin/sh\n'
+                      '[ "$(cat "$E1_AP_BASE/route" 2>/dev/null)" = 1 ] && echo "172.31.240.0/24 dev p2p0"\n'
+                      'exit 0\n')
+        ip.chmod(0o755)
+        (self.base / "tools" / "ap-start.sh").write_text(
+            '#!/bin/sh\n'
+            'echo start >> "$E1_AP_BASE/calls.log"\n'
+            'mkdir -p "$E1_AP_BASE/ap"\n'
+            # detached like the real script (a child holding the pipe open
+            # would block apctl.sh's $(...) capture)
+            'bash -c \'exec -a hostapd sleep 60\' </dev/null >/dev/null 2>&1 &\n'
+            'echo $! > "$E1_AP_BASE/ap/hostapd.pid"\n'
+            'bash -c \'exec -a dnsmasq sleep 60\' </dev/null >/dev/null 2>&1 &\n'
+            'echo $! > "$E1_AP_BASE/ap/dnsmasq.pid"\n'
+            'echo 1 > "$E1_AP_BASE/route"\n'
+            'echo "AP started: $1"\n')
+        (self.base / "tools" / "ap-stop.sh").write_text(
+            '#!/bin/sh\n'
+            'echo stop >> "$E1_AP_BASE/calls.log"\n'
+            'for f in hostapd dnsmasq; do\n'
+            '  p=$(cat "$E1_AP_BASE/ap/$f.pid" 2>/dev/null || :)\n'
+            '  [ -n "$p" ] && kill "$p" 2>/dev/null || :\n'
+            '  rm -f "$E1_AP_BASE/ap/$f.pid"\n'
+            'done\n'
+            'echo 0 > "$E1_AP_BASE/route"\n')
+        self.env = dict(os.environ, E1_AP_BASE=str(self.base), E1_AP_IFACE="lo",
+                        PATH=str(self.base / "bin") + ":" + os.environ.get("PATH", ""))
+
+    def tearDown(self):
+        self.run_ctl("stop")
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def run_ctl(self, action):
+        r = subprocess.run(["sh", str(self.base / "apctl.sh"), action], env=self.env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60)
+        return r.returncode, r.stdout
+
+    def calls(self):
+        f = self.base / "calls.log"
+        return f.read_text().split() if f.exists() else []
+
+    def test_half_started_ap_is_recovered_by_start(self):
+        hostapd = subprocess.Popen(["bash", "-c", "exec -a hostapd sleep 60"])
+        (self.base / "ap").mkdir()
+        (self.base / "ap" / "hostapd.pid").write_text("%d\n" % hostapd.pid)
+        (self.base / "ap" / "dnsmasq.pid").write_text("999999\n")   # daemon died
+        (self.base / "route").write_text("1\n")                     # route lingers
+        try:
+            rc, out = self.run_ctl("start")
+            self.assertEqual(rc, 0, out)
+            self.assertIn("running=1", out)
+            self.assertIn("changed=1", out)
+            self.assertEqual(self.calls()[:2], ["stop", "start"], "leftovers torn down before start")
+        finally:
+            hostapd.kill()
+            hostapd.wait()
+
+    def test_clean_start_does_not_call_stop_first(self):
+        rc, out = self.run_ctl("start")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("running=1", out)
+        self.assertEqual(self.calls(), ["start"])
+
+    def test_rfkill_or_missing_iface_is_reported(self):
+        env = dict(self.env, E1_AP_IFACE="nope0")
+        r = subprocess.run(["sh", str(self.base / "apctl.sh"), "start"], env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("error=no_iface", r.stdout)
+
+
+class ApStartValidationTests(unittest.TestCase):
+    """N13: SSID 1-32 / WPA passphrase 8-63 are checked before anything is written."""
+
+    def run_start(self, ssid, password):
+        return subprocess.run(["sh", str(REPO / "e1web" / "tools" / "ap-start.sh"), ssid, password],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
+
+    def test_length_checks(self):
+        for ssid, pw, msg in (("a" * 33, "e1audio2026", "invalid SSID"),
+                              ("bad ssid", "e1audio2026", "invalid SSID"),
+                              ("E1-Audio", "short", "invalid passphrase"),
+                              ("E1-Audio", "p" * 64, "invalid passphrase")):
+            r = self.run_start(ssid, pw)
+            self.assertEqual((r.returncode, msg in r.stderr), (1, True), (ssid, pw, r.stderr))
+        # the validation precedes every write: nothing is created on this host
+        self.assertFalse(pathlib.Path("/mnt/sdcard/e1-linux/e1web/ap/hostapd.conf").exists()
+                         and not os.path.ismount("/mnt/sdcard"))
+
+
 class BleMidiFilterTests(unittest.TestCase):
     """The bridge filter must demux BLE framing and drop aftertouch."""
 
@@ -2046,7 +2152,7 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertIn("rename(tmp, g_flash_path)", core)
         self.assertIn("RS_HALF_TAPS", (REPO / "drift" / "driftd.c").read_text())
         self.assertIn("PTHREAD_EXPLICIT_SCHED", (REPO / "drift" / "driftd.c").read_text())
-        self.assertIn("headers too large", (REPO / "drift" / "driftd.c").read_text())
+        self.assertIn('"headers_too_large"', (REPO / "drift" / "driftd.c").read_text())
         self.assertIn("/proc/$p/cmdline", (REPO / "e1web" / "driftctl.sh").read_text())
         self.assertIn("ef126587df400e5ed7db40712cc16eda680745a9", wf)
         self.assertIn('POST /library/catalog', src)
@@ -2108,6 +2214,38 @@ class ReportBaselineFixTests(unittest.TestCase):
         self.assertIn("remote-fm1/web/catalog.json|", targets)
         self.assertIn("remote-fm1/web/tiles.png|", targets)
         self.assertIn("remote-fm1/web/logos.png|", targets)
+
+    def test_remote_fm1_p2_05_client_deadline(self):
+        """Review 2027-01-01: stalled / half-open LAN clients must free their slot."""
+        src = (REPO / "remote-fm1" / "e1_remotefm1.c").read_text()
+        self.assertIn("#define CLIENT_DEADLINE_S 15", src)
+        self.assertIn("time_t since;", src)
+        self.assertIn("SO_KEEPALIVE", src)
+        self.assertIn("TCP_KEEPIDLE", src)
+        self.assertIn("client_set_keepalive(fd);", src)
+        self.assertIn("if (time(NULL) - c->since > CLIENT_DEADLINE_S) {", src)
+        self.assertIn("c->since = time(NULL);\n                        handle_client(c);", src)
+        self.assertIn("#include <netinet/tcp.h>", src)
+        self.assertNotIn("close(c->fd); free(c->buf);", src)       # one teardown owner (P2-06)
+
+    def test_driftd_review_20260101_static(self):
+        """Static guards for the driftd fixes that the e2e suite cannot reach."""
+        src = (REPO / "drift" / "driftd.c").read_text()
+        self.assertIn("static size_t xfade_start(size_t len)", src)         # B4 underflow
+        self.assertNotIn("len / 2 < len - cf", src)
+        self.assertIn("static void seg_gc(void)", src)
+        self.assertIn("static void seg_request_remap(Seg *s)", src)
+        self.assertIn("static int seg_any_playable(const SoundDef *sd)", src)
+        self.assertIn("MAX_USER_PRESETS 32", src)
+        self.assertIn("static void publish_status(void)", src)
+        self.assertNotIn("g_last_ids", src)                                 # HTTP-thread mixer reads
+        ctl = (REPO / "e1web" / "apctl.sh").read_text()
+        self.assertIn("Half-started state", ctl)
+        start = (REPO / "e1web" / "tools" / "ap-start.sh").read_text()
+        self.assertIn("invalid SSID (max 32 characters)", start)
+        self.assertIn("invalid passphrase (8-63 characters)", start)
+        stop = (REPO / "e1web" / "tools" / "ap-stop.sh").read_text()
+        self.assertIn("pidof hostapd dnsmasq", stop)
 
     def test_drumd_alsa_avail_scheduling(self):
         src = (REPO / "drum" / "drumd.c").read_text()
